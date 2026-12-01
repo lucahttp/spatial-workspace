@@ -9,6 +9,7 @@ export function useMicLevel() {
   const [level, setLevel] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const ctxRef = useRef<AudioContext | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
   const rafRef = useRef(0)
 
   useEffect(() => {
@@ -22,8 +23,12 @@ export function useMicLevel() {
           stream.getTracks().forEach((t) => t.stop())
           return
         }
+        streamRef.current = stream
         const ctx = new AudioContext()
         ctxRef.current = ctx
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {})
+        }
         const analyser = ctx.createAnalyser()
         analyser.fftSize = 512
         ctx.createMediaStreamSource(stream).connect(analyser)
@@ -47,6 +52,8 @@ export function useMicLevel() {
     return () => {
       cancelled = true
       cancelAnimationFrame(rafRef.current)
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       ctxRef.current?.close()
       ctxRef.current = null
     }

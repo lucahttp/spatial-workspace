@@ -3,8 +3,10 @@
  * Connects the 3D Voice Orb as Supervisory Agent to Azure AI Foundry,
  * delegating coding and workspace tasks to the wZed Subagent.
  * 
- * Supports secure client-side storage via localStorage and URL hash (#endpoint=...&key=...)
- * ensuring NO secrets or API keys are ever stored in GitHub repository or public build bundles.
+ * Credentials are provided at runtime by the user (settings UI or URL hash
+ * #endpoint=...&key=...) and the API key is kept only in sessionStorage, so it
+ * is never baked into the public build bundle. Note: a fully secret key requires
+ * a server-side proxy — anything reachable by the browser is ultimately readable.
  */
 
 import { executeWzedTool } from './aiCodingBridge'
@@ -40,11 +42,11 @@ function loadInitialConfig(): AzureFoundryConfig {
           }
           if (hashKey) {
             apiKey = hashKey
-            localStorage.setItem('AZURE_AI_KEY', hashKey)
+            sessionStorage.setItem('AZURE_AI_KEY', hashKey)
           }
           if (hashWs) {
             wsEndpoint = hashWs
-            localStorage.setItem('AZURE_FOUNDRY_WS', hashWs)
+            sessionStorage.setItem('AZURE_FOUNDRY_WS', hashWs)
           }
           // Immediately wipe the hash from address bar for security
           window.history.replaceState(null, '', window.location.pathname + window.location.search)
@@ -58,18 +60,27 @@ function loadInitialConfig(): AzureFoundryConfig {
     if (!projectEndpoint) {
       projectEndpoint = localStorage.getItem('AZURE_FOUNDRY_ENDPOINT') || ''
     }
+    // Secret values live only in sessionStorage. Migrate anything left behind
+    // by older builds in localStorage and scrub it from persistent storage.
+    const legacyKey = localStorage.getItem('AZURE_AI_KEY')
+    if (legacyKey) localStorage.removeItem('AZURE_AI_KEY')
+    const legacyWs = localStorage.getItem('AZURE_FOUNDRY_WS')
+    if (legacyWs) localStorage.removeItem('AZURE_FOUNDRY_WS')
+
     if (!apiKey) {
-      apiKey = localStorage.getItem('AZURE_AI_KEY') || ''
+      apiKey = sessionStorage.getItem('AZURE_AI_KEY') || legacyKey || ''
+      if (apiKey) sessionStorage.setItem('AZURE_AI_KEY', apiKey)
     }
     if (!wsEndpoint) {
-      wsEndpoint = localStorage.getItem('AZURE_FOUNDRY_WS') || ''
+      wsEndpoint = sessionStorage.getItem('AZURE_FOUNDRY_WS') || legacyWs || ''
+      if (wsEndpoint) sessionStorage.setItem('AZURE_FOUNDRY_WS', wsEndpoint)
     }
   }
 
-  // 3. Fallback to build-time env vars if provided
+  // 3. Only the endpoint may come from build-time env (it is not a secret).
+  //    Never read the API key / WS secret from import.meta.env: that would ship
+  //    the secret inside the public bundle.
   if (!projectEndpoint) projectEndpoint = import.meta.env.VITE_AZURE_FOUNDRY_ENDPOINT || ''
-  if (!apiKey) apiKey = import.meta.env.VITE_AZURE_AI_KEY || ''
-  if (!wsEndpoint) wsEndpoint = import.meta.env.VITE_AZURE_FOUNDRY_WS || ''
 
   return { projectEndpoint, apiKey, wsEndpoint }
 }
@@ -112,13 +123,13 @@ class AzureFoundryVoiceService {
     if (newCfg.apiKey !== undefined) {
       this.config.apiKey = newCfg.apiKey.trim()
       if (typeof window !== 'undefined') {
-        localStorage.setItem('AZURE_AI_KEY', this.config.apiKey)
+        sessionStorage.setItem('AZURE_AI_KEY', this.config.apiKey)
       }
     }
     if (newCfg.wsEndpoint !== undefined) {
       this.config.wsEndpoint = newCfg.wsEndpoint.trim()
       if (typeof window !== 'undefined') {
-        localStorage.setItem('AZURE_FOUNDRY_WS', this.config.wsEndpoint)
+        sessionStorage.setItem('AZURE_FOUNDRY_WS', this.config.wsEndpoint)
       }
     }
     this.notify('idle', 'Configuración de Azure Foundry actualizada en el cliente.')
@@ -130,6 +141,8 @@ class AzureFoundryVoiceService {
       localStorage.removeItem('AZURE_FOUNDRY_ENDPOINT')
       localStorage.removeItem('AZURE_AI_KEY')
       localStorage.removeItem('AZURE_FOUNDRY_WS')
+      sessionStorage.removeItem('AZURE_AI_KEY')
+      sessionStorage.removeItem('AZURE_FOUNDRY_WS')
     }
     this.notify('idle', 'Credenciales de Azure Foundry eliminadas de este dispositivo.')
   }
