@@ -17,9 +17,9 @@ import { wakeWordService } from './services/wakeWordService'
 const store = createXRStore({
   foveation: 0,
   offerSession: true,
-  layers: false,
+  layers: true,
   handTracking: true,
-  anchors: false,
+  anchors: true,
   meshDetection: false,
   planeDetection: false,
   emulate: false,
