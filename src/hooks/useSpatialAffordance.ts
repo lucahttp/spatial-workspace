@@ -46,10 +46,11 @@ export function useSpatialAffordance(
 
   const hoverStartRef = useRef<number | null>(null)
   const hoverTotalRef = useRef(0)
+  const reportedProgressRef = useRef(0)
   const targetWorldPos = useRef(new Vector3())
 
   // Dwell timer animation and proximity check per frame
-  useFrame(({ camera }) => {
+  useFrame(({ camera }, delta) => {
     // 1. Proximity check
     if (targetRef.current) {
       targetRef.current.getWorldPosition(targetWorldPos.current)
@@ -61,20 +62,29 @@ export function useSpatialAffordance(
     }
 
     // 2. Dwell progress — decays instead of resetting so XR ray jitter
-    //    does not restart the countdown from zero.
+    //    does not restart the countdown from zero. Only publish React state
+    //    when the value changes by >=5% to avoid a setState every frame.
+    const publish = (progress: number) => {
+      const atBoundary = progress <= 0 || progress >= 1
+      if (!atBoundary && Math.abs(progress - reportedProgressRef.current) < 0.05) return
+      if (progress === reportedProgressRef.current) return
+      reportedProgressRef.current = progress
+      setDwellProgress(progress)
+    }
+
     if (isHovered && hoverStartRef.current) {
       const elapsed = Date.now() - hoverStartRef.current
       hoverTotalRef.current = elapsed
       const progress = Math.min(1, elapsed / dwellMs)
-      setDwellProgress(progress)
+      publish(progress)
       if (progress >= 1 && !isDwell) {
         setIsDwell(true)
       }
-    } else if (!isHovered && dwellProgress > 0) {
-      // Decay over ~2s instead of snapping to zero
-      hoverTotalRef.current = Math.max(0, hoverTotalRef.current - dwellMs * 0.5)
+    } else if (!isHovered && reportedProgressRef.current > 0) {
+      // Decay at 0.5x dwell per second (~2s) using the real frame delta.
+      hoverTotalRef.current = Math.max(0, hoverTotalRef.current - delta * 1000 * 0.5)
       const progress = Math.min(1, hoverTotalRef.current / dwellMs)
-      setDwellProgress(progress)
+      publish(progress)
       if (progress <= 0 && isDwell) {
         setIsDwell(false)
       }
@@ -92,7 +102,7 @@ export function useSpatialAffordance(
   const onPointerLeave = useCallback(() => {
     setIsHovered(false)
     setIsDwell(false)
-    // Keep hoverStartRef so the decay can continue; total is preserved
+    hoverStartRef.current = null
   }, [])
 
   const onPointerDown = useCallback((e?: any) => {

@@ -464,6 +464,7 @@ function CardItem({
             scale={true}
             rotate={true}
             multitouch={true}
+            filter={canStartDrag}
             apply={(state, target) => {
               if (state.first) {
                 dragging.current = true
@@ -482,6 +483,7 @@ function CardItem({
             }}
           >
             <mesh
+              userData={{ [GRAB_USERDATA]: true }}
               onPointerEnter={affordance.onPointerEnter}
               onPointerLeave={affordance.onPointerLeave}
               onPointerDown={affordance.onPointerDown}
@@ -564,7 +566,7 @@ function DetachedCardItem({
             width={CARD_W}
             height={CARD_H}
             overflow="hidden"
-            backgroundColor="rgba(15, 23, 42, 0.92)"
+            backgroundColor={color.glassCard}
             borderColor={selected ? color.borderActive : hovered ? color.borderHover : 'rgba(14, 165, 233, 0.5)'}
             borderTopWidth={2}
             borderBottomWidth={2}
@@ -970,6 +972,7 @@ export function Carousel() {
               rotate={true}
               scale={true}
               multitouch={true}
+              filter={canStartDrag}
               apply={(state, target) => {
                 if (state.first) carouselAffordance.setIsDragging(true)
                 target.position.copy(state.current.position)
@@ -979,6 +982,7 @@ export function Carousel() {
               }}
             >
               <mesh
+                userData={{ [GRAB_USERDATA]: true }}
                 onPointerEnter={carouselAffordance.onPointerEnter}
                 onPointerLeave={carouselAffordance.onPointerLeave}
                 onPointerDown={carouselAffordance.onPointerDown}

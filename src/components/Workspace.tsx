@@ -1,7 +1,6 @@
 import { ContactShadows, Environment, Lightformer, SoftShadows } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useXR, XROrigin } from '@react-three/xr'
-import { GripRayPointers } from './SpatialXRInput'
 import { Container, Text } from '@react-three/uikit'
 import { MicIcon, SparklesIcon } from '@react-three/uikit-lucide'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -188,14 +187,18 @@ function AnimatedDroplet({ droplet, onComplete }: { droplet: Droplet; onComplete
 }
 
 function EqualizerBar({ index, active }: { index: number; active: boolean }) {
-  const [h, setH] = useState(6)
-  useFrame(() => {
-    if (!active) {
-      setH(4)
-      return
+  const [h, setH] = useState(active ? 6 : 4)
+  const elapsedRef = useRef(0)
+  const lastRef = useRef(h)
+  useFrame((_, delta) => {
+    elapsedRef.current += delta
+    if (elapsedRef.current < 0.08) return
+    elapsedRef.current = 0
+    const val = active ? Math.round(4 + Math.abs(Math.sin(Date.now() * 0.008 + index * 1.2)) * 14) : 4
+    if (val !== lastRef.current) {
+      lastRef.current = val
+      setH(val)
     }
-    const val = 4 + Math.abs(Math.sin(Date.now() * 0.008 + index * 1.2)) * 14
-    setH(Math.round(val))
   })
 
   return (
@@ -499,7 +502,6 @@ export function Workspace() {
       <GLBridge />
       <BlendMode />
       <XROrigin />
-      <GripRayPointers />
 
       <FontProvider>
         {/* Soft Studio Environment for Glass Translucency */}
