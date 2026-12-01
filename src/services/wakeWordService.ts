@@ -70,6 +70,8 @@ type TranscriptCallback = (transcript: string, isFinal: boolean) => void
 class WakeWordService {
   private isWakeWordActive = false
   private isCommandActive = false
+  private recognitionReady = false
+  private wakeWordReady = false
   private recognition: SpeechRecognitionInstance | null = null
   private heyBuddy: HeyBuddy | null = null
   private wakeWordCallbacks: Set<WakeWordCallback> = new Set()
@@ -77,8 +79,16 @@ class WakeWordService {
   private silenceTimer: number | null = null
   private accumulatedCommand = ''
 
-  constructor() {
+  private ensureRecognition() {
+    if (this.recognitionReady) return
+    this.recognitionReady = true
     this.initRecognition()
+  }
+
+  private ensureWakeWord() {
+    this.ensureRecognition()
+    if (this.wakeWordReady) return
+    this.wakeWordReady = true
     this.initHeyBuddy()
   }
 
@@ -246,6 +256,7 @@ class WakeWordService {
    * Start hands-free continuous wake-word listening
    */
   public startWakeWordListening() {
+    this.ensureWakeWord()
     this.isWakeWordActive = true
     this.isCommandActive = false
     this.heyBuddy?.start().catch((err) => {
@@ -282,6 +293,7 @@ class WakeWordService {
    * Directly triggers command listening (e.g. when user clicks/taps 3D Orb)
    */
   public startCommandMode() {
+    this.ensureRecognition()
     playClickSound()
     this.heyBuddy?.pause()
     this.isCommandActive = true
@@ -332,6 +344,7 @@ class WakeWordService {
    * Toggles command mode on/off (perfect for touching the 3D Orb)
    */
   public toggleOrbListening() {
+    this.ensureRecognition()
     const { voiceListening } = useWorkspace.getState()
     if (voiceListening) {
       this.stopCommandMode()

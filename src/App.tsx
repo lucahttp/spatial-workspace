@@ -135,8 +135,6 @@ function CanvasDebug() {
   const scene = useThree((s) => s.scene)
   useEffect(() => {
     console.log('>>> CanvasDebug mounted! gl:', !!gl, 'gl.xr:', !!gl?.xr, 'scene children:', scene.children.length)
-    ;(window as any).__gl = gl
-    ;(window as any).__scene = scene
   }, [gl, scene])
   return null
 }
@@ -227,7 +225,7 @@ export function App() {
       console.warn('App: error verificando soporte de sesion:', checkErr)
     }
 
-    const gl = glRef.current || (window as any).__gl
+    const gl = glRef.current
     if (gl?.xr) {
       try {
         gl.xr.enabled = true
@@ -708,13 +706,12 @@ export function App() {
           resize={{ polyfill: ImmediateResizeObserver as any }}
           style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }}
           events={noEvents}
-          shadows="soft"
+          shadows={inXR ? false : 'soft'}
           dpr={[1, 2]}
           camera={{ position: [0, 1.28, 0.18], fov: 60, near: 0.05, far: 50 }}
-          gl={{ antialias: true, alpha: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }}
+          gl={{ antialias: true, alpha: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }}
           onCreated={({ gl }) => {
             console.log('>>> Canvas onCreated! gl.xr:', !!gl?.xr)
-            ;(window as any).__gl = gl
             glRef.current = gl
             try {
               store.setWebXRManager(gl.xr)

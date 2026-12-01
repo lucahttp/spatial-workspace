@@ -131,10 +131,15 @@ export function Orb({ radius = 0.065, level = 0 }: { radius?: number; level?: nu
 
   const stateColor = useMemo(() => new Color(ORB_COLORS[state] || '#38bdf8'), [state])
 
+  // Resolve the preset only when the state changes, not on every frame
+  const preset = useMemo(() => resolvePreset(state, 64), [state])
+
+  // Inside an XR session we render a reduced particle budget for the headset GPU
+  const inXR = useXR((s) => !!s.session)
+
   // Animate particles using Libraries.dev mathematical models
   useFrame((_, delta) => {
     const now = performance.now() / 1000
-    const preset = resolvePreset(state, 64)
     const mode = preset.mode
     const speed = preset.speed || 1.8
     const opts = preset.opts
@@ -145,7 +150,7 @@ export function Orb({ radius = 0.065, level = 0 }: { radius?: number; level?: nu
     // Evaluate frame from thinking-orbs mathematical engine
     const frame = frameFn(64, now * speed, opts)
     const dots = frame.dots || []
-    const count = Math.min(dots.length, MAX_DOTS)
+    const count = Math.min(dots.length, inXR ? 420 : MAX_DOTS)
 
     // Voice reactive pulse expansion
     const scale = (radius / 32) * (1.0 + level * 0.35)
@@ -196,7 +201,7 @@ export function Orb({ radius = 0.065, level = 0 }: { radius?: number; level?: nu
 
     // Handle connecting lines if present
     const lines = frame.lines || []
-    const lineCount = Math.min(lines.length, MAX_LINES)
+    const lineCount = Math.min(lines.length, inXR ? 120 : MAX_LINES)
     if (lineCount > 0 && linesRef.current) {
       const linePosAttr = lineGeometry.getAttribute('position') as BufferAttribute
       const lineColAttr = lineGeometry.getAttribute('color') as BufferAttribute

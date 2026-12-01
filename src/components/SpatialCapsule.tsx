@@ -1,3 +1,4 @@
+import { useThree } from '@react-three/fiber'
 import { Container, Text } from '@react-three/uikit'
 import {
   CompassIcon,
@@ -43,6 +44,7 @@ export function SpatialCapsule({
   const [internalVisible, setInternalVisible] = useState(visible)
   const timerRef = useRef<NodeJS.Timeout | null>(null)
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null)
+  const camera = useThree((s) => s.camera)
 
   // Auto-hide timeout management
   useEffect(() => {
@@ -71,7 +73,7 @@ export function SpatialCapsule({
     const worldPos = new Vector3()
     g.getWorldPosition(worldPos)
     // Find camera position in world space
-    const cam = (window as any).__gl?.camera || (window as any).__scene?.parent?.camera
+    const cam = camera
     if (cam) {
       const camPos = new Vector3()
       cam.getWorldPosition(camPos)

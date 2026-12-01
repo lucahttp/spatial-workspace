@@ -91,11 +91,18 @@ class SpatialRuntime {
       error: (...args: unknown[]) => this.addLog('error', args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')),
     }
 
+    let timerId: ReturnType<typeof setTimeout> | undefined
     try {
       // AsyncFunction constructor for execution
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
       const runner = new AsyncFunction('console', 'vfs', code)
-      const res = await runner(customConsole, vfs)
+      // Watchdog: reject the race if the script never settles
+      const timeout = new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('Execution timeout (5000ms)')), 5000)
+      })
+      const res = await Promise.race([runner(customConsole, vfs), timeout]).finally(() => {
+        clearTimeout(timerId)
+      })
       const elapsed = Math.round(performance.now() - start)
 
       if (res !== undefined) {
@@ -116,6 +123,10 @@ class SpatialRuntime {
   }
 
   public async runFile(path: string): Promise<ExecutionResult> {
+    if (path.includes('..') || !path.startsWith('/project')) {
+      this.addLog('error', `Ruta inválida: ${path}`)
+      return { ok: false, error: 'Invalid path', elapsedMs: 0 }
+    }
     const content = vfs.readFile(path)
     if (content === undefined) {
       this.addLog('error', `Archivo no encontrado: ${path}`)

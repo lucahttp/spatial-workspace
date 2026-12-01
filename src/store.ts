@@ -193,7 +193,7 @@ export const useWorkspace = create<Workspace>((set, get) => ({
   voiceListening: false,
   voiceTranscript: '',
   voiceResponse: null,
-  wakeWordEnabled: true,
+  wakeWordEnabled: false,
 
   select: (id) => {
     playClickSound()

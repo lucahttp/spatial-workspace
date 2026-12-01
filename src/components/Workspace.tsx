@@ -24,12 +24,10 @@ import { cleanText, FontProvider } from './Ui'
 
 function GLBridge() {
   const gl = useThree((s) => s.gl)
-  const scene = useThree((s) => s.scene)
   useEffect(() => {
     gl.xr.enabled = true
     glRef.current = gl
-    ;(window as unknown as { __scene: unknown }).__scene = scene
-  }, [gl, scene])
+  }, [gl])
   return null
 }
 
