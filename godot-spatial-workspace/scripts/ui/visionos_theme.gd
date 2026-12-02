@@ -134,7 +134,7 @@ static func make_slider_theme(accent: Color) -> Theme:
 	grab_hover.content_margin_top = 3.0
 	grab_hover.content_margin_right = 7.0
 	grab_hover.content_margin_bottom = 3.0
-	theme.set_stylebox("grabber_hover", "HSlider", grab_hover)
+	theme.set_stylebox("grabber_highlight", "HSlider", grab_hover)
 
 	var grab_disabled := StyleBoxFlat.new()
 	grab_disabled.bg_color = Color(0.5, 0.5, 0.5, 0.5)
@@ -170,12 +170,12 @@ static func make_slider_theme(accent: Color) -> Theme:
 	fill.content_margin_top = 6.0
 	fill.content_margin_right = 0.0
 	fill.content_margin_bottom = 6.0
-	theme.set_stylebox("fill", "HSlider", fill)
+	theme.set_stylebox("grabber_area", "HSlider", fill)
 
 	theme.set_color("accent_color", "HSlider", accent)
 
 	theme.set_stylebox("grabber", "VSlider", grab_normal)
-	theme.set_stylebox("grabber_hover", "VSlider", grab_hover)
+	theme.set_stylebox("grabber_highlight", "VSlider", grab_hover)
 	theme.set_stylebox("grabber_disabled", "VSlider", grab_disabled)
 	theme.set_color("accent_color", "VSlider", accent)
 
