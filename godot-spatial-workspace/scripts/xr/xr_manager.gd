@@ -26,6 +26,7 @@ signal session_stopped()
 signal passthrough_changed(enabled: bool)
 signal grip_changed(hand: int, pressed: bool)
 signal trigger_changed(hand: int, pressed: bool)
+signal voice_trigger_pressed()
 
 enum Runtime { NONE, OPENXR, REALITYKIT }
 enum Hand { LEFT = 0, RIGHT = 1 }
@@ -52,6 +53,16 @@ var _passthrough_enabled := false
 var _controllers: Array = [null, null]
 var _grip_down: Array[bool] = [false, false]
 var _trigger_down: Array[bool] = [false, false]
+var _primary_down: Array[bool] = [false, false]
+var _grip_owners: Array = [null, null]
+
+# Desktop simulation properties
+var _desktop_camera: Camera3D = null
+var _desktop_grip: bool = false
+var _desktop_trigger: bool = false
+var _mouse_look_active: bool = false
+var _initial_cam_transform: Transform3D = Transform3D.IDENTITY
+var _cam_initialized: bool = false
 
 
 func _ready() -> void:
@@ -64,10 +75,17 @@ func _ready() -> void:
 		start_session()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if runtime == Runtime.NONE:
+		_process_desktop_controls(delta)
+		return
 	if _controllers[0] == null and _controllers[1] == null:
 		_collect_controllers()
 		return
+	_process_xr_controllers()
+
+
+func _process_xr_controllers() -> void:
 	for hand: int in [Hand.LEFT, Hand.RIGHT]:
 		var controller := _controllers[hand] as XRController3D
 		if controller == null:
@@ -75,11 +93,91 @@ func _process(_delta: float) -> void:
 		var grip := _read_grip(controller)
 		if grip != _grip_down[hand]:
 			_grip_down[hand] = grip
+			if not grip:
+				_grip_owners[hand] = null
 			grip_changed.emit(hand, grip)
 		var trigger := _read_trigger(controller)
 		if trigger != _trigger_down[hand]:
 			_trigger_down[hand] = trigger
 			trigger_changed.emit(hand, trigger)
+		var primary := controller.is_button_pressed("ax_button") or controller.is_button_pressed("primary_click")
+		if primary != _primary_down[hand]:
+			_primary_down[hand] = primary
+			if primary:
+				voice_trigger_pressed.emit()
+
+
+func _process_desktop_controls(delta: float) -> void:
+	var cam := _get_desktop_camera()
+	if cam == null:
+		return
+	
+	# WASD Navigation
+	var move := Vector3.ZERO
+	if Input.is_key_pressed(KEY_W): move.z -= 1.0
+	if Input.is_key_pressed(KEY_S): move.z += 1.0
+	if Input.is_key_pressed(KEY_A): move.x -= 1.0
+	if Input.is_key_pressed(KEY_D): move.x += 1.0
+	if Input.is_key_pressed(KEY_E): move.y += 1.0
+	if Input.is_key_pressed(KEY_Q): move.y -= 1.0
+	
+	if move != Vector3.ZERO:
+		cam.translate(move.normalized() * 2.0 * delta)
+	
+	# Desktop Grip detection (G key or Middle Mouse)
+	var is_gripping := Input.is_key_pressed(KEY_G) or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)
+	if is_gripping != _desktop_grip:
+		_desktop_grip = is_gripping
+		_grip_down[Hand.RIGHT] = is_gripping
+		if not is_gripping:
+			_grip_owners[Hand.RIGHT] = null
+		grip_changed.emit(Hand.RIGHT, is_gripping)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if runtime != Runtime.NONE:
+		return
+	
+	# Desktop Mouse Look (Hold Right Mouse Button)
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+		_mouse_look_active = event.pressed
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if event.pressed else Input.MOUSE_MODE_VISIBLE
+	elif event is InputEventMouseMotion and _mouse_look_active:
+		var cam := _get_desktop_camera()
+		if cam != null:
+			cam.rotate_y(-event.relative.x * 0.003)
+			cam.rotate_object_local(Vector3.RIGHT, -event.relative.y * 0.003)
+	
+	# Desktop Left Click Trigger
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		_desktop_trigger = event.pressed
+		_trigger_down[Hand.RIGHT] = event.pressed
+		trigger_changed.emit(Hand.RIGHT, event.pressed)
+	
+	# Desktop Keyboard Shortcuts: V or Space for Voice, R for Recenter
+	elif event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_V or event.keycode == KEY_SPACE:
+			voice_trigger_pressed.emit()
+		elif event.keycode == KEY_R:
+			_reset_desktop_camera()
+
+
+func _get_desktop_camera() -> Camera3D:
+	if _desktop_camera != null and is_instance_valid(_desktop_camera):
+		return _desktop_camera
+	_desktop_camera = get_viewport().get_camera_3d()
+	if _desktop_camera == null:
+		var cam_node := get_tree().get_first_node_in_group("xr_camera")
+		_desktop_camera = cam_node as Camera3D
+	if _desktop_camera != null and not _cam_initialized:
+		_initial_cam_transform = _desktop_camera.transform
+		_cam_initialized = true
+	return _desktop_camera
+
+
+func _reset_desktop_camera() -> void:
+	if _desktop_camera != null and _cam_initialized:
+		_desktop_camera.transform = _initial_cam_transform
 
 
 # --- Runtime detection -----------------------------------------------------
@@ -135,10 +233,14 @@ func start_session() -> bool:
 			xr_interface = XRServer.find_interface(INTERFACE_OPENXR)
 	if xr_interface == null:
 		push_warning("XR: no interface available (OpenXR or RealityKit).")
+		runtime = Runtime.NONE
+		runtime_detected.emit(runtime)
 		return false
 	if not xr_interface.is_initialized():
 		if not xr_interface.initialize():
 			push_warning("XR: interface failed to initialize.")
+			runtime = Runtime.NONE
+			runtime_detected.emit(runtime)
 			return false
 	# OpenXR drives the frame timing on the headset, so the desktop v-sync has
 	# to go or the compositor stutters.
@@ -220,39 +322,107 @@ func get_controller(hand: int) -> XRController3D:
 	return _controllers[hand] as XRController3D
 
 
+func is_controller_active(hand: int) -> bool:
+	if runtime == Runtime.NONE:
+		return hand == Hand.RIGHT
+	var controller := get_controller(hand)
+	return controller != null and controller.get_is_active()
+
+
 func is_grip_pressed(hand: int) -> bool:
+	if runtime == Runtime.NONE:
+		return hand == Hand.RIGHT and _desktop_grip
+	if not is_controller_active(hand):
+		return false
 	return hand >= 0 and hand < _grip_down.size() and _grip_down[hand]
 
 
+## Attempts to claim exclusive grip ownership of the given hand for an object.
+## Returns true if claimed successfully or if already owned by this object.
+func claim_grip(hand: int, owner: Object) -> bool:
+	if hand < 0 or hand >= _grip_owners.size() or owner == null:
+		return false
+	if _grip_owners[hand] == null or _grip_owners[hand] == owner:
+		_grip_owners[hand] = owner
+		return true
+	return false
+
+
+## Releases grip ownership of the given hand if owned by the caller.
+func release_grip(hand: int, owner: Object) -> void:
+	if hand >= 0 and hand < _grip_owners.size() and _grip_owners[hand] == owner:
+		_grip_owners[hand] = null
+
+
+## Returns the current owner of the grip on the given hand, or null.
+func get_grip_owner(hand: int) -> Object:
+	if hand >= 0 and hand < _grip_owners.size():
+		return _grip_owners[hand]
+	return null
+
+
+## Returns true if the grip is pressed AND not claimed by another object.
+func can_claim_grip(hand: int, claimant: Object) -> bool:
+	if not is_grip_pressed(hand):
+		return false
+	var owner: Object = get_grip_owner(hand)
+	return owner == null or owner == claimant
+
+
 func is_trigger_pressed(hand: int) -> bool:
+	if runtime == Runtime.NONE:
+		return hand == Hand.RIGHT and _desktop_trigger
+	if not is_controller_active(hand):
+		return false
 	return hand >= 0 and hand < _trigger_down.size() and _trigger_down[hand]
 
 
 ## World space origin of the aim ray for the given hand.
 func get_aim_origin(hand: int) -> Vector3:
+	if runtime == Runtime.NONE:
+		if hand == Hand.RIGHT:
+			var cam := _get_desktop_camera()
+			if cam != null:
+				return cam.project_ray_origin(get_viewport().get_mouse_position())
+		return Vector3.ZERO
 	var controller := get_controller(hand)
-	if controller == null:
+	if controller == null or not controller.get_is_active():
 		return Vector3.ZERO
 	return controller.global_position
 
 
 ## World space direction of the aim ray for the given hand.
 func get_aim_direction(hand: int) -> Vector3:
+	if runtime == Runtime.NONE:
+		if hand == Hand.RIGHT:
+			var cam := _get_desktop_camera()
+			if cam != null:
+				return cam.project_ray_normal(get_viewport().get_mouse_position())
+		return Vector3.ZERO
 	var controller := get_controller(hand)
-	if controller == null:
+	if controller == null or not controller.get_is_active():
 		return Vector3.ZERO
 	return -controller.global_basis.z.normalized()
 
 
 func _read_grip(controller: XRController3D) -> bool:
-	# Godot's OpenXR action map exposes the grip as a float axis; the runtime
-	# converts the digital button for us. The docs recommend float + own
-	# threshold over the bool variant, so we only read the float.
-	return controller.get_float(ACTION_GRIP) > GRIP_THRESHOLD
+	if not controller.get_is_active():
+		return false
+	if controller.get_float(ACTION_GRIP) > GRIP_THRESHOLD:
+		return true
+	if controller.is_button_pressed("grip_click") or controller.is_button_pressed("grip"):
+		return true
+	return false
 
 
 func _read_trigger(controller: XRController3D) -> bool:
-	return controller.get_float(ACTION_TRIGGER) > TRIGGER_THRESHOLD
+	if not controller.get_is_active():
+		return false
+	if controller.get_float(ACTION_TRIGGER) > TRIGGER_THRESHOLD:
+		return true
+	if controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger"):
+		return true
+	return false
 
 
 # --- Shared raycast helper ------------------------------------------------

@@ -14,6 +14,10 @@ config/description="Native Godot XR port of the spatial workspace. Grip moves ob
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.3", "Forward Plus")
 
+[audio]
+
+driver/enable_input=true
+
 [display]
 
 window/size/viewport_width=1280
@@ -26,9 +30,15 @@ renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="mobile"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d.mobile=0
 
 [xr]
 
 openxr/enabled=true
 openxr/startup_alert=false
+openxr/foveation_level=0
+openxr/foveation_dynamic=false
+openxr/foveation_eye_tracked=false
+openxr/foveation_with_subsampled_images=false
+openxr/extensions/hand_tracking=true
 shaders/enabled=true
