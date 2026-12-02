@@ -72,7 +72,7 @@ light_energy = 0.8
 [node name="XRManager" type="Node" parent="." groups=["xr_manager"]]
 script = ExtResource("1_xr")
 auto_start_session = true
-start_in_ar = false
+start_in_ar = true
 
 [node name="Coordinator" type="Node" parent="."]
 script = ExtResource("10_workspace")
