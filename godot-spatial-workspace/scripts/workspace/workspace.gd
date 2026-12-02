@@ -10,6 +10,8 @@ signal status_changed(status: String)
 
 const PANEL_SCENE := preload("res://scenes/ui/spatial_panel_3d.tscn")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
+const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 
 @export var studio_panel_path: NodePath
 @export var preview_panel_path: NodePath
@@ -32,6 +34,8 @@ var _transcript: Node3D
 var _debug_label: Label
 var _detached: Dictionary = {}
 var _initial_transforms: Dictionary = {}
+var _xr_manager: XRManagerScript
+var _reduced_motion: bool = false
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -609,3 +613,73 @@ func _animate_node(tween: Tween, node: Node3D, target_pos: Vector3, target_rot: 
 		node.position = target_pos
 		node.rotation = target_rot
 		node.scale = target_scale
+
+
+# --- Comfort, Passthrough and Space Recenter -------------------------------
+
+## Turns the global reduced-motion preference on or off for the spatial UI.
+func set_reduced_motion(enabled: bool) -> void:
+	VisionOSMotionScript.reduced_motion = enabled
+	_reduced_motion = enabled
+	_status("Movimiento reducido: %s" % ("activado" if enabled else "desactivado"))
+
+
+## True while the workspace runs with reduced motion enabled.
+func get_reduced_motion() -> bool:
+	return _reduced_motion
+
+
+## Switches AR passthrough through the XR manager. False when unavailable.
+func set_passthrough(enabled: bool) -> bool:
+	var xr_mgr := _get_xr_manager()
+	if xr_mgr == null:
+		return false
+	return xr_mgr.set_passthrough(enabled)
+
+
+## Recenters the XR origin on the active camera through the XR manager.
+func recenter_space() -> void:
+	var xr_mgr := _get_xr_manager()
+	if xr_mgr == null:
+		return
+	var origin := _find_xr_origin()
+	var camera := _find_xr_camera()
+	if origin == null or camera == null:
+		return
+	if not xr_mgr.has_method("reset_origin_to_camera"):
+		return
+	xr_mgr.call("reset_origin_to_camera", origin, camera)
+	_status("Espacio XR recentrado")
+
+
+## Returns the XR manager: group first, sibling node second. Null when absent.
+func _get_xr_manager() -> XRManagerScript:
+	if _xr_manager != null and is_instance_valid(_xr_manager):
+		return _xr_manager
+	if not is_inside_tree():
+		return null
+	var found: XRManagerScript = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
+	if found == null:
+		found = get_node_or_null(^"../XRManager") as XRManagerScript
+	_xr_manager = found
+	return _xr_manager
+
+
+## First XROrigin3D found in the running scene tree.
+func _find_xr_origin() -> XROrigin3D:
+	if not is_inside_tree():
+		return null
+	var matches := get_tree().root.find_children("*", "XROrigin3D", true, false)
+	if matches.is_empty():
+		return null
+	return matches[0] as XROrigin3D
+
+
+## First XRCamera3D found in the running scene tree.
+func _find_xr_camera() -> XRCamera3D:
+	if not is_inside_tree():
+		return null
+	var matches := get_tree().root.find_children("*", "XRCamera3D", true, false)
+	if matches.is_empty():
+		return null
+	return matches[0] as XRCamera3D

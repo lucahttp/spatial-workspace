@@ -39,6 +39,9 @@ const INTERFACE_REALITYKIT := "RealityKit"
 const ACTION_GRIP := "grip"
 const ACTION_TRIGGER := "trigger"
 
+## Tracker path used by the OpenXR runtime for the tracked hands.
+const HAND_TRACKER_PATH := "/user/hand_tracker/"
+
 ## Analog inputs above this threshold count as pressed.
 const GRIP_THRESHOLD := 0.55
 const TRIGGER_THRESHOLD := 0.55
@@ -266,30 +269,47 @@ func is_session_active() -> bool:
 	return xr_interface != null and xr_interface.is_initialized()
 
 
+## The interface that owns the running session. OpenXR registers itself as
+## the primary interface when it initializes, but the RealityKit plugin only
+## exposes its own interface, so the cached one is kept as a fallback.
+func _active_interface() -> XRInterface:
+	var primary := XRServer.primary_interface
+	if primary != null and primary.is_initialized():
+		return primary
+	if xr_interface != null and xr_interface.is_initialized():
+		return xr_interface
+	return null
+
+
 # --- Passthrough -----------------------------------------------------------
 
 ## Enables AR passthrough when the runtime supports it.
 ## Opaque  -> VR. Additive -> AR on see-through optics. Alpha -> AR with
 ## video passthrough (needs a transparent viewport background).
 func set_passthrough(enabled: bool) -> bool:
-	if xr_interface == null or not xr_interface.is_initialized():
+	var interface := _active_interface()
+	if interface == null:
 		return false
 	var viewport := get_viewport()
-	var modes := xr_interface.get_supported_environment_blend_modes()
+	if viewport == null:
+		return false
+	var modes := interface.get_supported_environment_blend_modes()
 	if enabled:
 		if XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes:
-			xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
+			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
 			viewport.transparent_bg = true
 		elif XRInterface.XR_ENV_BLEND_MODE_ADDITIVE in modes:
-			xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ADDITIVE
+			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ADDITIVE
 			viewport.transparent_bg = false
 		else:
 			push_warning("XR: no passthrough blend mode supported.")
 			return false
+		# Black (transparent) background: additive blends over it, alpha lets
+		# the camera feed through.
 		_clear_environment()
 	else:
 		if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in modes:
-			xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 		viewport.transparent_bg = false
 	_passthrough_enabled = enabled
 	passthrough_changed.emit(enabled)
@@ -312,6 +332,61 @@ func _clear_environment() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0, 0, 0, 0)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+
+
+# --- Origin / play space ---------------------------------------------------
+
+## Room-scale recenter: adjusts the play space so the user's head ends up
+## centered on the XZ axis, like the "reset view" of a headset. The height
+## is preserved, so the eye level relative to the floor does not move and the
+## panels keep their vertical placement.
+##
+## In Godot 4.3 the runtime applies the head pose through the reference frame,
+## not through the camera node's transform. Moving the origin does not recenter
+## the content relative to the user because both the view and the content move
+## together. The only way to truly recenter is `center_on_hmd`, which re-anchors
+## the reference frame. The `origin` and `camera` parameters are kept for API
+## compatibility and for desktop simulation.
+func reset_origin_to_camera(origin: XROrigin3D, camera: XRCamera3D) -> void:
+	var interface := _active_interface()
+	if interface != null:
+		XRServer.center_on_hmd(XRServer.RESET_FULL_ROTATION, true)
+	else:
+		# Desktop simulation: use the camera node's transform.
+		if origin != null and camera != null and is_instance_valid(origin) and is_instance_valid(camera):
+			var offset := origin.to_local(camera.global_position)
+			var correction := origin.global_basis * Vector3(offset.x, 0.0, offset.z)
+			origin.global_position = origin.global_position - correction
+
+
+# --- Hand tracking ---------------------------------------------------------
+
+## True while the runtime streams tracked data for the given hand.
+func is_hand_tracking_active(hand: String = "left") -> bool:
+	var tracker := _hand_tracker(hand)
+	if tracker == null:
+		return false
+	return tracker.has_tracking_data
+
+
+## Where the pose of the given hand comes from: the runtime hand tracking, the
+## emulated controllers or nothing at all. Returns -1 when the runtime does
+## not report it.
+func hand_tracking_source(hand: String = "left") -> int:
+	var tracker := _hand_tracker(hand)
+	if tracker == null:
+		return -1
+	return tracker.hand_tracking_source
+
+
+## The hand tracker of the given hand, or null when the runtime does not
+## expose hand tracking for it.
+func _hand_tracker(hand: String) -> XRHandTracker:
+	var hand_name := hand.strip_edges().to_lower()
+	if hand_name != "left" and hand_name != "right":
+		return null
+	var tracker := XRServer.get_tracker(HAND_TRACKER_PATH + hand_name)
+	return tracker as XRHandTracker
 
 
 # --- Controller state ------------------------------------------------------

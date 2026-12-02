@@ -41,7 +41,7 @@ static func spring_to(node: Node, property: String, target: Variant, duration: f
 	node.set_meta(_META_TWEEN_PREFIX + "spring_" + property, t)
 	if reduced_motion:
 		t.set_trans(Tween.TRANS_LINEAR)
-		t.set_ease(Tween.EASE_LINEAR)
+		t.set_ease(Tween.EASE_IN_OUT)
 		t.tween_property(node, NodePath(property), target, 0.12)
 	else:
 		t.set_trans(Tween.TRANS_BACK)
@@ -89,23 +89,23 @@ static func elevate(node: Node3D, amount: float, duration: float = 0.2) -> Tween
 	if node == null:
 		return null
 	if not node.is_inside_tree():
-		var base := node.get_meta(_META_BASE_Y, node.position.y)
+		var base: float = node.get_meta(_META_BASE_Y, node.position.y)
 		node.position.y = base + amount
 		if amount == 0.0:
 			node.set_meta(_META_BASE_Y, null)
 		else:
 			node.set_meta(_META_BASE_Y, base)
 		return null
-	var base := node.get_meta(_META_BASE_Y, node.position.y)
+	var base: float = node.get_meta(_META_BASE_Y, node.position.y)
 	node.set_meta(_META_BASE_Y, base)
 	_kill_previous_tween(node, "elevate")
-	var target_y := base + amount
+	var target_y: float = base + amount
 	var d := _duration(duration)
 	var t := node.create_tween()
 	node.set_meta(_META_TWEEN_PREFIX + "elevate", t)
 	if reduced_motion:
 		t.set_trans(Tween.TRANS_LINEAR)
-		t.set_ease(Tween.EASE_LINEAR)
+		t.set_ease(Tween.EASE_IN_OUT)
 	else:
 		t.set_trans(Tween.TRANS_CUBIC)
 		t.set_ease(Tween.EASE_OUT)

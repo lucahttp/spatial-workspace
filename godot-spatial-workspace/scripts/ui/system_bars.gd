@@ -19,6 +19,7 @@ signal settings_pressed()
 signal dock_item_pressed(id: String)
 
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
+const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 
 const DOCK_ITEMS := [
 	{"id": "all", "label": "Inicio"},
@@ -43,9 +44,17 @@ var _passthrough_button: Button
 var _top_viewport: SubViewport
 var _dock_viewport: SubViewport
 
+var _shared_button_theme: Theme
+var _bar_hover_count: Dictionary = {"top": 0, "dock": 0}
+var _top_bar_node: Node3D
+var _dock_bar_node: Node3D
+
 
 func _ready() -> void:
 	_xr = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
+	_shared_button_theme = _make_shared_button_theme()
+	_top_bar_node = get_node_or_null("TopBar")
+	_dock_bar_node = get_node_or_null("Dock")
 	_build_top_bar()
 	_build_dock()
 
@@ -63,7 +72,7 @@ func _build_top_bar() -> void:
 	var root := viewport.get_node_or_null("Root") as Control
 	if root == null:
 		return
-	root.theme = load("res://assets/themes/vaporwave_sunset.tres")
+	root.theme = _shared_button_theme
 
 	var row := root.get_node_or_null("Row") as HBoxContainer
 	if row == null:
@@ -72,11 +81,13 @@ func _build_top_bar() -> void:
 	_passthrough_button = Button.new()
 	_passthrough_button.text = "Passthrough MR / VR"
 	_passthrough_button.pressed.connect(_on_passthrough_pressed)
+	_style_visionos_button(_passthrough_button, "top")
 	row.add_child(_passthrough_button)
 
 	var settings_button := Button.new()
 	settings_button.text = "Ajustes"
 	settings_button.pressed.connect(func() -> void: settings_pressed.emit())
+	_style_visionos_button(settings_button, "top")
 	row.add_child(settings_button)
 
 
@@ -91,7 +102,7 @@ func _build_dock() -> void:
 	var root := viewport.get_node_or_null("Root") as Control
 	if root == null:
 		return
-	root.theme = load("res://assets/themes/vaporwave_sunset.tres")
+	root.theme = _shared_button_theme
 
 	var row := root.get_node_or_null("Row") as HBoxContainer
 	if row == null:
@@ -100,6 +111,7 @@ func _build_dock() -> void:
 		var button := Button.new()
 		button.text = item["label"]
 		button.pressed.connect(_on_dock_pressed.bind(item["id"]))
+		_style_visionos_button(button, "dock")
 		row.add_child(button)
 
 
@@ -114,6 +126,30 @@ func _bind_texture(surface: MeshInstance3D, viewport: SubViewport) -> void:
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		surface.material_override = material
 	material.albedo_texture = viewport.get_texture()
+
+
+func _make_shared_button_theme() -> Theme:
+	var theme := VisionOSThemeScript.make_button_theme(Color("#0ea5e9"))
+	theme.set_font_size("font_size", "Button", 20)
+	return theme
+
+
+func _style_visionos_button(button: Button, context: String) -> void:
+	if button == null:
+		return
+	if context == "top":
+		button.custom_minimum_size = Vector2(180, 56)
+	else:
+		button.custom_minimum_size = Vector2(84, 56)
+	button.add_theme_font_size_override("font_size", 20)
+	button.mouse_entered.connect(_on_button_hover.bind(button, true))
+	button.mouse_exited.connect(_on_button_hover.bind(button, false))
+
+
+func _on_button_hover(button: Button, entered: bool) -> void:
+	if button == null:
+		return
+	button.modulate = Color(1.0, 1.0, 1.0, 1.0) if entered else Color(0.94, 0.96, 1.0, 1.0)
 
 
 # --- Actions ---------------------------------------------------------------

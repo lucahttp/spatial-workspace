@@ -13,6 +13,13 @@ extends Node3D
 ##
 ## The drag uses a stable drag plane: the depth of the grip along the ray is
 ## recorded on grab, so moving the panel never makes the grip "fall off".
+##
+## The panel also wears the visionOS look and feel:
+##
+##   * its buttons use VisionOSTheme
+##   * hovering or focusing one of them lifts the panel a few millimetres
+##   * showing and hiding fades the content in and out
+##   * the window traffic lights live in the panel's own SubViewport
 
 signal close_requested()
 
@@ -22,6 +29,27 @@ const GRIP_MIN_DISTANCE := 0.05
 # a headless run without the editor's class cache.
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
+const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
+const VisionOSWindowControlsScript := preload("res://scripts/ui/window_controls.gd")
+
+## Accent shared by the buttons and the window traffic lights.
+const ACCENT_COLOR := Color("#0ea5e9")
+## Height (meters) the panel rises while a control is hovered or focused.
+const HOVER_ELEVATION := 0.008
+## Scale applied by the resize traffic light.
+const RESIZE_SCALE := 1.12
+
+const WINDOW_CONTROLS_MARGIN := 12.0
+## Traffic light size in SubViewport pixels. The panel viewport maps 940 px to
+## 0.94 m, so 56 px is a ~5.6 cm target: safe to hit with a controller.
+const WINDOW_CONTROLS_BUTTON := 56.0
+const WINDOW_CONTROLS_HEIGHT := 56.0
+const WINDOW_CONTROLS_WIDTH := 184.0
+
+# Internal meta keys used by VisionOSMotion to remember the resting height.
+const _ELEVATION_BASE_META := "_visionos_motion_base_y"
+const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 
 @export var panel_size := Vector2(0.94, 0.58)
 @export var surface_path: NodePath
@@ -39,6 +67,20 @@ var _collider: Area3D
 var _bottom_bar: Node3D
 var _xr_manager: XRManagerScript
 var _affordance: Node3D
+
+# visionOS integration
+var _panel_root: Control
+var _content_root: Control
+var _bar_root: Control
+var _window_controls: VisionOSWindowControlsScript
+var _hovered_buttons: Array[Button] = []
+var _focused_buttons: Array[Button] = []
+var _bound_buttons: Array[Button] = []
+var _elevation_amount := 0.0
+var _bottom_bar_visible := true
+var _panel_visible := true
+var _resize_base_scale := Vector3.ZERO
+var _visionos_ui_ready := false
 
 var _dragging := false
 var _dragging_hand := -1
@@ -71,6 +113,7 @@ func _ready() -> void:
 		var close_btn := _bottom_bar.get_node_or_null("BarViewport/BarRoot/BarRow/CloseButton") as Button
 		if close_btn != null:
 			close_btn.pressed.connect(request_close)
+	_setup_visionos_ui()
 
 
 ## Instantiates the 2D content inside the panel viewport when one is set.
@@ -182,6 +225,8 @@ func _start_drag(hand: int, hit: Dictionary = {}) -> void:
 		hit = _hit_on_panel(hand)
 	if hit.is_empty():
 		return
+	# The grip owns the panel height while it is dragged.
+	_cancel_elevation()
 	var position: Vector3 = hit["position"]
 	_dragging = true
 	_dragging_hand = hand
@@ -216,6 +261,8 @@ func _end_drag() -> void:
 	_offset.clear()
 	_set_affordance_dragging(false)
 	SpatialAudioScript.play_release(get_tree(), global_position)
+	# The pointer may still rest on a control: lift the panel again.
+	_update_elevation()
 
 
 ## Smoothly rotates the panel so its normal faces directly toward the user's headset.
@@ -341,8 +388,30 @@ func _point_on_drag_plane(hand: int) -> Dictionary:
 
 ## Shows or hides the floating bottom bar (visionOS style).
 func set_bottom_bar_visible(value: bool) -> void:
+	if _bottom_bar == null:
+		return
+	_bottom_bar_visible = value
+	if value:
+		_bottom_bar.visible = true
+		if _bar_root != null:
+			_bar_root.visible = true
+			VisionOSMotionScript.fade_in(_bar_root)
+		return
+	if _bar_root == null:
+		_bottom_bar.visible = false
+		return
+	var tween := VisionOSMotionScript.fade_out(_bar_root)
+	if tween == null:
+		_bottom_bar.visible = false
+		return
+	tween.finished.connect(_on_bottom_bar_fade_out_finished)
+
+
+func _on_bottom_bar_fade_out_finished() -> void:
+	if _bottom_bar_visible:
+		return
 	if _bottom_bar != null:
-		_bottom_bar.visible = value
+		_bottom_bar.visible = false
 
 
 ## Emits close_requested; the workspace decides what to do with it.
@@ -360,3 +429,267 @@ func _apply_surface_size() -> void:
 ## True while the panel is being dragged with the grip.
 func is_dragging() -> bool:
 	return _dragging
+
+
+# --- visionOS integration ---------------------------------------------------
+
+## Wires the visionOS helpers into the panel: button theme, hover elevation,
+## fades and the window traffic lights. Safe to call when the scene has no
+## SubViewport: every step is optional.
+func _setup_visionos_ui() -> void:
+	if _visionos_ui_ready:
+		return
+	_visionos_ui_ready = true
+	_panel_root = _find_viewport_root()
+	_content_root = _find_content_root()
+	_bar_root = _find_bar_root()
+	_apply_visionos_theme()
+	_bind_control_feedback()
+	_mount_window_controls()
+
+
+## Root Control of the panel SubViewport, when the scene exposes one.
+func _find_viewport_root() -> Control:
+	var viewport := get_node_or_null(viewport_path) as SubViewport
+	if viewport == null:
+		return null
+	var named := viewport.get_node_or_null("PanelRoot") as Control
+	if named != null:
+		return named
+	for child in viewport.get_children():
+		if child is Control:
+			return child as Control
+	return null
+
+
+## Host of the 2D content inside the panel SubViewport, when one is used.
+func _find_content_root() -> Control:
+	var viewport := get_node_or_null(viewport_path) as SubViewport
+	if viewport == null:
+		return null
+	return viewport.get_node_or_null("Content") as Control
+
+
+## Root Control of the bottom bar SubViewport, when the scene exposes one.
+func _find_bar_root() -> Control:
+	if _bottom_bar == null:
+		return null
+	var viewport := _bottom_bar.get_node_or_null("BarViewport") as SubViewport
+	if viewport == null:
+		return null
+	var named := viewport.get_node_or_null("BarRoot") as Control
+	if named != null:
+		return named
+	for child in viewport.get_children():
+		if child is Control:
+			return child as Control
+	return null
+
+
+## Gives every button of the panel and of the bottom bar the visionOS theme.
+func _apply_visionos_theme() -> void:
+	var theme := VisionOSThemeScript.make_button_theme(ACCENT_COLOR)
+	if theme == null:
+		return
+	for button in _panel_buttons():
+		button.theme = theme
+
+
+## Every button of the panel and of the bottom bar.
+func _panel_buttons() -> Array[Button]:
+	var out: Array[Button] = []
+	_collect_buttons(_panel_root, out)
+	_collect_buttons(_bar_root, out)
+	return out
+
+
+## Every button rendered inside the panel: the panel chrome and the optional
+## content scene.
+func _viewport_buttons() -> Array[Button]:
+	var out: Array[Button] = []
+	_collect_buttons(_panel_root, out)
+	_collect_buttons(_content_root, out)
+	_collect_buttons(_bar_root, out)
+	return out
+
+
+## Collects the buttons under a node. The window controls are skipped: they
+## carry their own traffic light styling.
+func _collect_buttons(node: Node, out: Array[Button]) -> void:
+	if node == null or node == _window_controls:
+		return
+	for child in node.get_children():
+		if child is Button:
+			out.append(child as Button)
+		_collect_buttons(child, out)
+
+
+## Hovering or focusing any panel control lifts the panel a little.
+func _bind_control_feedback() -> void:
+	for button in _viewport_buttons():
+		_bind_button_feedback(button)
+
+
+func _bind_button_feedback(button: Button) -> void:
+	if button == null or _bound_buttons.has(button):
+		return
+	_bound_buttons.append(button)
+	button.mouse_entered.connect(_on_control_hover_entered.bind(button))
+	button.mouse_exited.connect(_on_control_hover_exited.bind(button))
+	button.focus_entered.connect(_on_control_focus_entered.bind(button))
+	button.focus_exited.connect(_on_control_focus_exited.bind(button))
+
+
+func _on_control_hover_entered(button: Button) -> void:
+	if button == null or _hovered_buttons.has(button):
+		return
+	_hovered_buttons.append(button)
+	_update_elevation()
+
+
+func _on_control_hover_exited(button: Button) -> void:
+	_hovered_buttons.erase(button)
+	_update_elevation()
+
+
+func _on_control_focus_entered(button: Button) -> void:
+	if button == null or _focused_buttons.has(button):
+		return
+	_focused_buttons.append(button)
+	_update_elevation()
+
+
+func _on_control_focus_exited(button: Button) -> void:
+	_focused_buttons.erase(button)
+	_update_elevation()
+
+
+## Raises the panel while a control is hovered or focused, lowers it again
+## when the interaction ends. VisionOSMotion keeps the animation calm when
+## reduced motion is requested.
+func _update_elevation() -> void:
+	if _dragging:
+		return
+	var target := 0.0
+	if not _hovered_buttons.is_empty() or not _focused_buttons.is_empty():
+		target = HOVER_ELEVATION
+	if is_equal_approx(target, _elevation_amount):
+		return
+	_set_elevation(target)
+
+
+func _set_elevation(amount: float) -> void:
+	_elevation_amount = amount
+	if amount > 0.0:
+		# Keep the resting height in sync with the panel after a drag.
+		var base := position.y
+		if has_meta(_ELEVATION_BASE_META):
+			var stored: Variant = get_meta(_ELEVATION_BASE_META)
+			if stored is float or stored is int:
+				base = float(stored)
+		set_meta(_ELEVATION_BASE_META, base)
+	VisionOSMotionScript.elevate(self, amount)
+
+
+## Drops the lift immediately: while the panel is dragged the grip owns its
+## height and no animation may fight with it.
+func _cancel_elevation() -> void:
+	_elevation_amount = 0.0
+	var tween := get_meta(_ELEVATION_TWEEN_META, null) as Tween
+	if tween != null and tween.is_valid():
+		tween.kill()
+	if has_meta(_ELEVATION_BASE_META):
+		var stored: Variant = get_meta(_ELEVATION_BASE_META)
+		if stored is float or stored is int:
+			position.y = float(stored)
+	if has_meta(_ELEVATION_BASE_META):
+		remove_meta(_ELEVATION_BASE_META)
+	if has_meta(_ELEVATION_TWEEN_META):
+		remove_meta(_ELEVATION_TWEEN_META)
+
+
+## Mounts the visionOS traffic lights on top of the panel content and wires
+## them to the panel actions.
+func _mount_window_controls() -> void:
+	if _panel_root == null:
+		return
+	if _window_controls != null and is_instance_valid(_window_controls):
+		return
+	var controls: VisionOSWindowControlsScript = VisionOSWindowControlsScript.new()
+	if controls == null:
+		return
+	controls.name = "WindowControls"
+	controls.set_accent(ACCENT_COLOR)
+	controls.button_size = Vector2(WINDOW_CONTROLS_BUTTON, WINDOW_CONTROLS_BUTTON)
+	controls.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_panel_root.add_child(controls)
+	var width := controls.get_combined_minimum_size().x
+	if width <= 0.0:
+		width = WINDOW_CONTROLS_WIDTH
+	controls.offset_left = -width - WINDOW_CONTROLS_MARGIN
+	controls.offset_right = -WINDOW_CONTROLS_MARGIN
+	controls.offset_top = WINDOW_CONTROLS_MARGIN
+	controls.offset_bottom = WINDOW_CONTROLS_MARGIN + WINDOW_CONTROLS_HEIGHT
+	controls.z_index = 100
+	_window_controls = controls
+	controls.close_pressed.connect(_on_window_close_pressed)
+	controls.minimize_pressed.connect(_on_window_minimize_pressed)
+	controls.resize_started.connect(_begin_resize)
+	# The traffic lights lift the panel too when the pointer reaches them.
+	_bind_button_feedback(controls.get_close_button())
+	_bind_button_feedback(controls.get_minimize_button())
+	_bind_button_feedback(controls.get_resize_button())
+
+
+func _on_window_close_pressed() -> void:
+	request_close()
+
+
+## The panel has no separate window: minimizing folds its floating bar away.
+## Pressing it again brings the bar back.
+func _on_window_minimize_pressed() -> void:
+	set_bottom_bar_visible(not _bottom_bar_visible)
+
+
+## Simple resize: the traffic light grows (or restores) the panel.
+func _begin_resize() -> void:
+	if _resize_base_scale == Vector3.ZERO:
+		_resize_base_scale = scale
+	var grown := _resize_base_scale * RESIZE_SCALE
+	var target := _resize_base_scale
+	if not scale.is_equal_approx(grown):
+		target = grown
+	VisionOSMotionScript.spring_to(self, "scale", target, 0.28)
+
+
+## Shows or hides the whole panel with a soft fade.
+func set_panel_visible(value: bool) -> void:
+	_panel_visible = value
+	if value:
+		_set_surface_shown(true)
+		if _panel_root != null:
+			_panel_root.visible = true
+			VisionOSMotionScript.fade_in(_panel_root)
+		return
+	if _panel_root == null:
+		_set_surface_shown(false)
+		return
+	var tween := VisionOSMotionScript.fade_out(_panel_root)
+	if tween == null:
+		_set_surface_shown(false)
+		return
+	tween.finished.connect(_on_panel_fade_out_finished)
+
+
+func _on_panel_fade_out_finished() -> void:
+	if _panel_visible:
+		return
+	_set_surface_shown(false)
+
+
+## Shows or hides the quad and the collider together.
+func _set_surface_shown(value: bool) -> void:
+	if _surface != null:
+		_surface.visible = value
+	if _collider != null:
+		_collider.visible = value
