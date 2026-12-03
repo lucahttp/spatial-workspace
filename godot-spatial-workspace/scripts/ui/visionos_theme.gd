@@ -21,9 +21,10 @@ static func make_platter_style(color: Color, radius: int = 22) -> StyleBoxFlat:
 	style.set_border_width_all(2)
 	style.set_border_color(BORDER_SPECULAR)
 	style.set_corner_radius_all(radius)
-	style.set_content_margin_individual(
-		CONTENT_MARGIN, CONTENT_MARGIN, CONTENT_MARGIN, CONTENT_MARGIN
-	)
+	style.content_margin_left = CONTENT_MARGIN
+	style.content_margin_top = CONTENT_MARGIN
+	style.content_margin_right = CONTENT_MARGIN
+	style.content_margin_bottom = CONTENT_MARGIN
 	style.set_anti_aliased(true)
 	style.set_corner_detail(4)
 	return style
@@ -34,9 +35,10 @@ static func make_glass_style(color: Color, alpha: float = 0.55, radius: int = 28
 	style.set_border_width_all(1)
 	style.set_border_color(BORDER_SUBTLE)
 	style.set_corner_radius_all(radius)
-	style.set_content_margin_individual(
-		CONTENT_MARGIN + 4.0, CONTENT_MARGIN + 4.0, CONTENT_MARGIN + 4.0, CONTENT_MARGIN + 4.0
-	)
+	style.content_margin_left = CONTENT_MARGIN + 4.0
+	style.content_margin_top = CONTENT_MARGIN + 4.0
+	style.content_margin_right = CONTENT_MARGIN + 4.0
+	style.content_margin_bottom = CONTENT_MARGIN + 4.0
 	style.set_anti_aliased(true)
 	style.set_corner_detail(6)
 	return style
@@ -53,7 +55,10 @@ static func _flat_style(
 	style.set_border_width_all(border_width)
 	style.set_border_color(border)
 	style.set_corner_radius_all(radius)
-	style.set_content_margin_individual(margin.x, margin.y, margin.z, margin.w)
+	style.content_margin_left = margin.x
+	style.content_margin_top = margin.y
+	style.content_margin_right = margin.z
+	style.content_margin_bottom = margin.w
 	style.set_anti_aliased(true)
 	style.set_corner_detail(4)
 	return style

@@ -42,6 +42,7 @@ const ACTION_TRIGGER := "trigger"
 ## Tracker path used by the OpenXR runtime for the tracked hands.
 const HAND_TRACKER_PATH := "/user/hand_tracker/"
 const HandVisualsScript := preload("res://scripts/xr/hand_visuals.gd")
+const SpatialEnvironmentScript := preload("res://scripts/xr/spatial_environment.gd")
 
 ## Analog inputs above this threshold count as pressed.
 const GRIP_THRESHOLD := 0.55
@@ -252,6 +253,7 @@ func start_session() -> bool:
 	get_viewport().use_xr = true
 	_collect_controllers()
 	_setup_hand_visuals()
+	_setup_spatial_environment()
 	if start_in_ar:
 		set_passthrough(true)
 	session_started.emit(runtime)
@@ -265,6 +267,15 @@ func _setup_hand_visuals() -> void:
 	var visuals := HandVisualsScript.new()
 	visuals.name = "XRHandVisuals"
 	origin.add_child(visuals)
+
+
+func _setup_spatial_environment() -> void:
+	var origin := get_tree().root.find_child("XROrigin3D", true, false)
+	if origin == null or origin.has_node("SpatialEnvironment"):
+		return
+	var environment_manager := SpatialEnvironmentScript.new()
+	environment_manager.name = "SpatialEnvironment"
+	origin.add_child(environment_manager)
 
 
 func stop_session() -> void:
