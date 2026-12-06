@@ -1,20 +1,54 @@
 class_name SpatialEnvironment
 extends Node3D
-## Turns OpenXR plane trackers (floor, walls, ceiling, tables) into scene
-## meshes and colliders so the workspace can occlude virtual objects behind
-## real surfaces and place content on the room.
+## Turns OpenXR plane trackers (floor, walls, ceiling, tables) and live PICO
+## Spatial Mesh (`XR_BD_spatial_mesh`) into scene meshes and colliders so the
+## workspace can occlude virtual objects behind real surfaces and interact with
+## room geometry.
 ##
-## Relies on the built-in plane detection from the OpenXR spatial entities
-## extension. Attach this node under XROrigin3D.
+## Attach this node under XROrigin3D.
+
+const PicoSpatialMeshManagerScript := preload("res://scripts/xr/pico_spatial_mesh_manager.gd")
+
+@export var prefer_pico_spatial_mesh := true
 
 var _planes: Dictionary = {}
+var _pico_mesh_manager: Node3D = null
 
 
 func _ready() -> void:
+	_setup_pico_mesh_manager()
 	XRServer.tracker_added.connect(_on_tracker_added)
 	XRServer.tracker_removed.connect(_on_tracker_removed)
 	for tracker_name in XRServer.get_trackers(XRServer.TRACKER_ANCHOR):
 		_add_plane(tracker_name)
+
+
+func _setup_pico_mesh_manager() -> void:
+	if has_node("PicoSpatialMeshManager"):
+		_pico_mesh_manager = get_node("PicoSpatialMeshManager") as Node3D
+		return
+	var mgr := PicoSpatialMeshManagerScript.new()
+	mgr.name = "PicoSpatialMeshManager"
+	mgr.first_mesh_received.connect(_on_pico_first_mesh_received)
+	add_child(mgr)
+	_pico_mesh_manager = mgr
+
+
+func get_pico_mesh_manager() -> Node3D:
+	return _pico_mesh_manager
+
+
+func _on_pico_first_mesh_received() -> void:
+	if prefer_pico_spatial_mesh:
+		# Live 3D mesh now owns occlusion & collision on PICO; hide coarse planes to avoid Z-fighting.
+		for tracker_name in _planes.keys():
+			var entry: Dictionary = _planes[tracker_name]
+			var anchor: Node3D = entry["anchor"]
+			if is_instance_valid(anchor):
+				anchor.visible = false
+			var collision: CollisionShape3D = entry["collision"]
+			if is_instance_valid(collision):
+				collision.disabled = true
 
 
 func _exit_tree() -> void:
@@ -61,9 +95,14 @@ func _add_plane(tracker_name: StringName) -> void:
 
 	var material := ShaderMaterial.new()
 	var shader := Shader.new()
-	shader.code = "shader_type spatial;\nrender_mode unshaded, shadow_to_opacity;\nvoid fragment() { ALBEDO = vec3(0.0); }\n"
+	shader.code = "shader_type spatial;\nrender_mode unshaded, depth_draw_always, shadow_to_opacity;\nvoid fragment() { ALBEDO = vec3(0.0); }\n"
 	material.shader = shader
+	material.render_priority = -10
 	mesh_instance.material_override = material
+
+	if prefer_pico_spatial_mesh and _pico_mesh_manager != null and bool(_pico_mesh_manager.call("has_mesh_blocks")):
+		anchor.visible = false
+		collision.disabled = true
 
 	_planes[tracker_name] = {
 		"anchor": anchor,

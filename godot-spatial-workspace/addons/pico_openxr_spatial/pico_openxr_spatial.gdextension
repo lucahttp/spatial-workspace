@@ -1,0 +1,11 @@
+[configuration]
+
+entry_symbol = "pico_openxr_spatial_init"
+compatibility_minimum = "4.6"
+
+[libraries]
+
+android.debug.arm64 = "res://addons/pico_openxr_spatial/bin/android/template_debug/arm64/libpico_openxr_spatial.so"
+android.release.arm64 = "res://addons/pico_openxr_spatial/bin/android/template_release/arm64/libpico_openxr_spatial.so"
+linux.debug.x86_64 = "res://addons/pico_openxr_spatial/bin/linux/template_debug/x86_64/libpico_openxr_spatial.so"
+linux.release.x86_64 = "res://addons/pico_openxr_spatial/bin/linux/template_release/x86_64/libpico_openxr_spatial.so"

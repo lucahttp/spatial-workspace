@@ -36,3 +36,10 @@ live_model_config.json
 
 # Tipografia licenciada (SF Pro es de Apple, no redistribuible)
 godot-spatial-workspace/assets/fonts/*.ttf
+
+# Compiled GDExtension binaries & thirdparty build clones
+godot-spatial-workspace/addons/pico_openxr_spatial/bin/
+godot-spatial-workspace/addons/pico_openxr_spatial/thirdparty/
+**/.sconsign.dblite
+**/__pycache__/
+*.pyc

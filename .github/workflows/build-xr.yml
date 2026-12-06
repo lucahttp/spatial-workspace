@@ -110,7 +110,7 @@ jobs:
       - name: Install Godot OpenXR Vendors Plugin & Android Build Template
         run: |
           echo "=== Downloading Godot OpenXR Vendors Plugin ==="
-          curl -sL "https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.1.0-stable/godotopenxrvendorsaddon.zip" -o /tmp/vendors.zip
+          curl -sL "https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.2.0-stable/godotopenxrvendorsaddon.zip" -o /tmp/vendors.zip
           unzip -q /tmp/vendors.zip -d /tmp/vendors
           mkdir -p godot-spatial-workspace/addons
           cp -r /tmp/vendors/asset/addons/godotopenxrvendors godot-spatial-workspace/addons/
@@ -142,14 +142,68 @@ jobs:
               with open(p, 'w') as f: f.write(content)
           "
 
+      - name: Set up Python for SCons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PICO GDExtension C++ Dependencies
+        uses: actions/cache@v4
+        with:
+          path: /tmp/pico_ext_deps
+          key: pico-ext-deps-godotcpp-10.0.0-openxr-1.1.63
+
+      - name: Build PICO OpenXR Spatial GDExtension (arm64)
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK_DIR" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "ERROR: Android NDK not found under ANDROID_HOME=$ANDROID_HOME"
+            exit 1
+          fi
+          NDK_VER=$(basename "$NDK_DIR")
+          export ANDROID_NDK_ROOT="$NDK_DIR"
+          echo "Using Android NDK: $ANDROID_NDK_ROOT (version $NDK_VER)"
+
+          python -m pip install --quiet scons==4.4.0
+
+          mkdir -p /tmp/pico_ext_deps
+          if [ ! -d "/tmp/pico_ext_deps/godot-cpp/.git" ]; then
+            git clone --branch 10.0.0-stable --depth 1 https://github.com/godotengine/godot-cpp.git /tmp/pico_ext_deps/godot-cpp
+          fi
+          if [ ! -d "/tmp/pico_ext_deps/OpenXR-SDK/.git" ]; then
+            git clone --branch release-1.1.63 --depth 1 https://github.com/KhronosGroup/OpenXR-SDK.git /tmp/pico_ext_deps/OpenXR-SDK
+          fi
+
+          mkdir -p godot-spatial-workspace/addons/pico_openxr_spatial/thirdparty
+          ln -sfn /tmp/pico_ext_deps/godot-cpp godot-spatial-workspace/addons/pico_openxr_spatial/thirdparty/godot-cpp
+          ln -sfn /tmp/pico_ext_deps/OpenXR-SDK godot-spatial-workspace/addons/pico_openxr_spatial/thirdparty/openxr
+
+          SCONS_ANDROID_ARGS="ndk_version=$NDK_VER"
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VER" ]; then
+            SCONS_ANDROID_ARGS="ANDROID_HOME="
+          fi
+
+          cd godot-spatial-workspace/addons/pico_openxr_spatial
+          scons platform=android target=template_debug arch=arm64 android_api_level=24 $SCONS_ANDROID_ARGS -j$(nproc)
+          test -s bin/android/template_debug/arm64/libpico_openxr_spatial.so
+          rm -rf thirdparty
+
       - name: Export PICO 4 Ultra APK
         run: |
           mkdir -p godot-spatial-workspace/builds/pico
           cd godot-spatial-workspace
           godot --headless --import || true
+          mkdir -p .godot
+          touch .godot/extension_list.cfg
+          grep -q "pico_openxr_spatial.gdextension" .godot/extension_list.cfg || echo "res://addons/pico_openxr_spatial/pico_openxr_spatial.gdextension" >> .godot/extension_list.cfg
+          echo "=== .godot/extension_list.cfg ==="
+          cat .godot/extension_list.cfg
           godot --headless --verbose --export-debug "PICO 4 Ultra" builds/pico/SpatialWorkspace-Pico4Ultra.apk
 
-      - name: Align and Sign APK (Android 11+ & PICO OS Compatibility)
+      - name: Align, Sign and Verify PICO APK
         run: |
           BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           echo "Using Android Build Tools at $BUILD_TOOLS_DIR"
@@ -169,6 +223,11 @@ jobs:
           
           # Verify signature
           $BUILD_TOOLS_DIR/apksigner verify --verbose "$APK"
+
+          # Verify native XR libraries are bundled
+          unzip -l "$APK" | grep -E "libpico_openxr_spatial\.so|libgodotopenxrvendors\.so"
+          unzip -l "$APK" | grep -q "libpico_openxr_spatial\.so"
+          unzip -l "$APK" | grep -q "libgodotopenxrvendors\.so"
 
       - name: Upload PICO 4 Ultra APK
         uses: actions/upload-artifact@v4
@@ -241,7 +300,7 @@ jobs:
       - name: Install Godot OpenXR Vendors Plugin & Android Build Template
         run: |
           echo "=== Downloading Godot OpenXR Vendors Plugin ==="
-          curl -sL "https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.1.0-stable/godotopenxrvendorsaddon.zip" -o /tmp/vendors.zip
+          curl -sL "https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.2.0-stable/godotopenxrvendorsaddon.zip" -o /tmp/vendors.zip
           unzip -q /tmp/vendors.zip -d /tmp/vendors
           mkdir -p godot-spatial-workspace/addons
           cp -r /tmp/vendors/asset/addons/godotopenxrvendors godot-spatial-workspace/addons/
@@ -252,26 +311,6 @@ jobs:
           unzip -q $HOME/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable/android_source.zip -d godot-spatial-workspace/android/build
           echo "${{ env.GODOT_VERSION }}.stable" > godot-spatial-workspace/android/.build_version
           touch godot-spatial-workspace/android/build/.gdignore
-
-          echo "=== Injecting PICO 4 Ultra VR, Hand Tracking & Passthrough Metadata ==="
-          python3 -c "
-          p = 'godot-spatial-workspace/android/build/src/main/AndroidManifest.xml'
-          with open(p, 'r') as f: content = f.read()
-          meta = '''
-                  <!-- PICO 4 Ultra VR, Hand Tracking & Passthrough Support -->
-                  <meta-data android:name=\"pvr.app.type\" android:value=\"vr\" />
-                  <meta-data android:name=\"pvr.sdk.version\" android:value=\"OpenXR\" />
-                  <meta-data android:name=\"pvr.app.inputType\" android:value=\"controller|hand\" />
-                  <meta-data android:name=\"pvr.app.handtrackingSupport\" android:value=\"1\" />
-                  <meta-data android:name=\"handtracking\" android:value=\"1\" />
-                  <meta-data android:name=\"pvr.supportedDevices\" android:value=\"pico_4_ultra|pico_4|pico_neo3|pico_g3\" />
-                  <meta-data android:name=\"com.pvr.see-through.supported\" android:value=\"true\" />
-                  <meta-data android:name=\"pico_advance_interface\" android:value=\"true\" />
-          '''
-          if 'pvr.app.inputType' not in content:
-              content = content.replace('</application>', meta + '\n    </application>')
-              with open(p, 'w') as f: f.write(content)
-          "
 
       - name: Export Meta Quest APK
         run: |

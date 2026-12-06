@@ -1,0 +1,35 @@
+#!/usr/bin/env python
+import os
+
+godot_cpp_dir = os.environ.get("GODOT_CPP_DIR", "thirdparty/godot-cpp")
+openxr_headers_dir = os.environ.get("OPENXR_HEADERS_DIR", "thirdparty/openxr/include")
+
+env = SConscript(os.path.join(godot_cpp_dir, "SConstruct"), {"api_version": "4.6"})
+
+env.Append(
+    CPPPATH=[
+        "#src",
+        openxr_headers_dir,
+    ]
+)
+
+if env["platform"] in ["linux", "android"]:
+    env.Append(
+        LINKFLAGS=[
+            "-Wl,--no-undefined",
+            "-static-libgcc",
+            "-static-libstdc++",
+        ]
+    )
+
+sources = Glob("src/*.cpp")
+
+target_path = "bin/{}/{}/{}/libpico_openxr_spatial{}".format(
+    env["platform"],
+    env["target"],
+    env["arch"],
+    env["SHLIBSUFFIX"],
+)
+
+library = env.SharedLibrary(target_path, source=sources)
+Default(library)
