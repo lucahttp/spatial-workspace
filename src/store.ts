@@ -45,6 +45,26 @@ export type Droplet = {
 
 export type Mode = 'carousel' | 'focus'
 
+/** Scene Mesh render mode produced by the synthetic room scan. */
+export type MeshMode = 'off' | 'semantic' | 'occlusion' | 'reskin'
+
+/** Scene Mesh level of detail (wireframe subdivision density). */
+export type MeshLod = 'coarse' | 'medium' | 'fine'
+
+/** NPU pipeline currently running on device. */
+export type NpuMode = 'off' | 'depth' | 'yolo'
+
+/** SpatialLM refined room layout overlay. */
+export type RefinedLayoutMode = 'off' | 'wireframe' | 'occlusion' | 'reskin'
+
+/** A 3D sticky note anchored in world space. */
+export type SpatialNoteItem = {
+  id: string
+  text: string
+  color: string
+  position: [number, number, number]
+}
+
 type Workspace = {
   cards: Card[]
   selectedId: string | null
@@ -81,6 +101,30 @@ type Workspace = {
   voiceResponse: string | null
   wakeWordEnabled: boolean
 
+  /** --- Spatial Lab Demo (synthetic scene mesh / NPU / SpatialLM) --- */
+  /** master switch for the whole Spatial Lab demo */
+  demoMode: boolean
+  /** Scene Mesh render mode */
+  meshMode: MeshMode
+  /** Scene Mesh level of detail */
+  meshLod: MeshLod
+  /** freeze the live scan sweep animation */
+  meshFrozen: boolean
+  /** passthrough camera feed visible */
+  cameraOn: boolean
+  /** on-device NPU pipeline */
+  npuMode: NpuMode
+  /** SpatialLM refined layout overlay */
+  refinedLayoutMode: RefinedLayoutMode
+  /** latest multimodal analysis produced by the NIM VLM */
+  nimAnalysis: string | null
+  /** 3D spatial notes anchored in the scene */
+  spatialNotes: SpatialNoteItem[]
+  /** feature key -> already exercised at least once */
+  testedFeatures: Record<string, boolean>
+  /** true while the automated 14-step tour is running */
+  demoTourRunning: boolean
+
   select: (id: string) => void
   toggleFavorite: (id: string) => void
   setRating: (id: string, rating: number) => void
@@ -113,6 +157,21 @@ type Workspace = {
   toggleHidden: (id: string) => void
   showAll: () => void
   recenter: () => void
+
+  /** --- Spatial Lab Demo actions --- */
+  setDemoMode: (on: boolean) => void
+  setMeshMode: (mode: MeshMode) => void
+  setMeshLod: (lod: MeshLod) => void
+  toggleMeshFrozen: () => void
+  setCameraOn: (on: boolean) => void
+  setNpuMode: (mode: NpuMode) => void
+  setRefinedLayoutMode: (mode: RefinedLayoutMode) => void
+  triggerNimDemo: () => void
+  spawnSpatialNote: (text?: string) => void
+  clearSpatialNotes: () => void
+  markFeatureTested: (key: string) => void
+  setDemoTourRunning: (running: boolean) => void
+  resetDemoState: () => void
 }
 
 const SEED: Card[] = [
@@ -194,6 +253,18 @@ export const useWorkspace = create<Workspace>((set, get) => ({
   voiceTranscript: '',
   voiceResponse: null,
   wakeWordEnabled: false,
+
+  demoMode: false,
+  meshMode: 'off',
+  meshLod: 'medium',
+  meshFrozen: false,
+  cameraOn: false,
+  npuMode: 'off',
+  refinedLayoutMode: 'off',
+  nimAnalysis: null,
+  spatialNotes: [],
+  testedFeatures: {},
+  demoTourRunning: false,
 
   select: (id) => {
     playClickSound()
@@ -397,4 +468,182 @@ export const useWorkspace = create<Workspace>((set, get) => ({
   toggleMode: (mode) => set({ mode }),
   toggleHidden: (id) => set({ hidden: { ...get().hidden, [id]: !get().hidden[id] } }),
   showAll: () => set({ hidden: {} }),
+
+  /* ------------------------------------------------------------------ *
+   * Spatial Lab Demo actions
+   * ------------------------------------------------------------------ */
+
+  setDemoMode: (on) => {
+    if (on) {
+      set({
+        demoMode: true,
+        meshMode: 'semantic',
+        testedFeatures: { ...get().testedFeatures, scene_mesh: true },
+        status: 'Spatial Lab: Scene Mesh semántico activo',
+        transcript: ['Scene Mesh sintético cargado: planta + muros + mobiliario segmentado.'],
+      })
+      return
+    }
+    set({
+      demoMode: false,
+      meshMode: 'off',
+      cameraOn: false,
+      npuMode: 'off',
+      refinedLayoutMode: 'off',
+      status: 'Spatial Lab: demo desactivada',
+    })
+  },
+
+  setMeshMode: (mode) => {
+    set({
+      meshMode: mode,
+      demoMode: mode === 'off' ? false : true,
+      testedFeatures:
+        mode === 'off'
+          ? get().testedFeatures
+          : { ...get().testedFeatures, scene_mesh: true },
+    })
+  },
+
+  setMeshLod: (lod) => {
+    set({
+      meshLod: lod,
+      testedFeatures: { ...get().testedFeatures, mesh_lod: true },
+      status: `Scene Mesh LOD: ${lod}`,
+    })
+  },
+
+  toggleMeshFrozen: () => {
+    const next = !get().meshFrozen
+    set({
+      meshFrozen: next,
+      status: next ? 'Escaneo congelado' : 'Escaneo reanudado',
+    })
+  },
+
+  setCameraOn: (on) => {
+    set({
+      cameraOn: on,
+      testedFeatures: on ? { ...get().testedFeatures, camera_feed: true } : get().testedFeatures,
+      status: on ? 'Feed passthrough de cámara activo' : 'Feed passthrough de cámara apagado',
+    })
+  },
+
+  setNpuMode: (mode) => {
+    set({
+      npuMode: mode,
+      testedFeatures:
+        mode === 'off'
+          ? get().testedFeatures
+          : {
+              ...get().testedFeatures,
+              ...(mode === 'depth' ? { depth_npu: true } : { yolo_3d: true }),
+            },
+      status:
+        mode === 'depth'
+          ? 'Depth-Anything-V2 corriendo en la NPU'
+          : mode === 'yolo'
+            ? 'YOLOv11 3D corriendo en la NPU'
+            : 'NPU en reposo',
+    })
+  },
+
+  setRefinedLayoutMode: (mode) => {
+    set({
+      refinedLayoutMode: mode,
+      testedFeatures:
+        mode === 'off'
+          ? get().testedFeatures
+          : { ...get().testedFeatures, spatiallm_layout: true },
+      status:
+        mode === 'off'
+          ? 'Layout refinado SpatialLM oculto'
+          : `Layout refinado SpatialLM: ${mode}`,
+    })
+  },
+
+  triggerNimDemo: () => {
+    const analysis =
+      'Análisis multimodal (NIM VLM + Depth + YOLO): escritorio de trabajo en un home office. ' +
+      'Se detectan 1 mesa de comedor, 1 silla, 1 laptop, 1 televisor, 1 sofá y 1 planta en maceta. ' +
+      'Profundidad estimada entre 1.1 m y 2.4 m; luz lateral cálida entrando por la ventana derecha. ' +
+      'Layout SpatialLM sugerido: liberar 0.9 m de pasillo central, rotar la silla 15° hacia el ASA ' +
+      'y reubicar la planta junto a la ventana para ganar luz natural. ' +
+      'Confianza del análisis: 92%. Objetos sin ocluir: 6/6.'
+    set({
+      nimAnalysis: analysis,
+      testedFeatures: { ...get().testedFeatures, nim_vlm: true },
+      status: 'NIM VLM: análisis multimodal listo',
+      transcript: ['NIM VLM: 6 objetos COCO detectados y layout refinado propuesto.'],
+    })
+  },
+
+  spawnSpatialNote: (text) => {
+    const notes = get().spatialNotes
+    const index = notes.length
+    const palette = [
+      '#ffe6a7',
+      '#bff0d8',
+      '#c7dcff',
+      '#ffd0e8',
+      '#e3d2ff',
+      '#ffe0bd',
+      '#c9f2f5',
+      '#e4f5b8',
+    ]
+    const seeds = [
+      'Mover la planta a la ventana para capturar más luz natural.',
+      'Probar el modo oclusión: valida la profundidad real del pasillo.',
+      'El escritorio queda despejado: ideal para el modo wireframe.',
+      'Anotar la distancia mínima: 0.9 m de pasillo central.',
+      'Validar el layout refinado con el sofá a la derecha.',
+      'Probar la exportación .PLY y abrirla en un visor externo.',
+      'Chequear que el feed de cámara no sature la NPU.',
+      'Marcar esta nota como lista para la revisión del equipo.',
+    ]
+    const note: SpatialNoteItem = {
+      id: `note-${Date.now()}-${index}`,
+      text: text && text.trim().length > 0 ? text.trim() : seeds[index % seeds.length],
+      color: palette[index % palette.length],
+      position: [
+        -0.45 + ((index * 0.16) % 0.9),
+        1.12 + ((index % 4) * 0.11),
+        -0.78 + ((index % 3) * 0.02),
+      ],
+    }
+    const next = [...notes, note]
+    set({
+      spatialNotes: next.length > 24 ? next.slice(next.length - 24) : next,
+      testedFeatures: { ...get().testedFeatures, spatial_notes: true },
+      status: `Nota 3D añadida (${next.length})`,
+    })
+  },
+
+  clearSpatialNotes: () => {
+    set({ spatialNotes: [], status: 'Notas 3D limpiadas' })
+  },
+
+  markFeatureTested: (key) => {
+    if (get().testedFeatures[key]) return
+    set({ testedFeatures: { ...get().testedFeatures, [key]: true } })
+  },
+
+  setDemoTourRunning: (running) => set({ demoTourRunning: running }),
+
+  resetDemoState: () => {
+    set({
+      demoMode: false,
+      meshMode: 'off',
+      meshLod: 'medium',
+      meshFrozen: false,
+      cameraOn: false,
+      npuMode: 'off',
+      refinedLayoutMode: 'off',
+      nimAnalysis: null,
+      spatialNotes: [],
+      testedFeatures: {},
+      demoTourRunning: false,
+      status: 'Spatial Lab: estado reiniciado',
+    })
+  },
 }))

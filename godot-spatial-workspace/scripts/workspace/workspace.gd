@@ -10,8 +10,20 @@ signal status_changed(status: String)
 
 const PANEL_SCENE := preload("res://scenes/ui/spatial_panel_3d.tscn")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const SpatialNoteScript := preload("res://scripts/workspace/spatial_notes.gd")
 const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
+
+## Seconds between two steps of the full demo showcase.
+const DEMO_TOUR_STEP_DELAY := 1.8
+
+## Texts used by the spatial notes spawned during the demo.
+const DEMO_NOTE_TEXTS := [
+	"Demo 100% local: mesh + cámara + NPU en el dispositivo",
+	"SpatialLM: layout refinado de la habitación",
+	"Nota ancla: se queda en el espacio, no en la pantalla",
+	"Depth + YOLOv11 corriendo en la NPU Hexagon",
+]
 
 @export var studio_panel_path: NodePath
 @export var preview_panel_path: NodePath
@@ -38,6 +50,12 @@ var _detached: Dictionary = {}
 var _initial_transforms: Dictionary = {}
 var _xr_manager: XRManagerScript
 var _reduced_motion: bool = false
+var _spatial_notes: Array[Node3D] = []
+var _notes_host: Node3D = null
+var _demo_tour_running: bool = false
+var _demo_tour_step: int = 0
+var _demo_tour_timer: Timer = null
+var _note_counter: int = 0
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -119,6 +137,14 @@ func _ready() -> void:
 
 	_connect_studio_content.call_deferred()
 	_connect_transcript_content.call_deferred()
+
+	_demo_tour_timer = Timer.new()
+	_demo_tour_timer.name = "DemoTourTimer"
+	_demo_tour_timer.wait_time = DEMO_TOUR_STEP_DELAY
+	_demo_tour_timer.one_shot = false
+	_demo_tour_timer.autostart = false
+	_demo_tour_timer.timeout.connect(_on_demo_tour_tick)
+	add_child(_demo_tour_timer)
 
 
 ## Wires CodeStudio 2D signals (detach views, run code).
@@ -439,6 +465,10 @@ func _on_dock_item_pressed(id: String) -> void:
 			if _spatial_lab != null:
 				_spatial_lab.visible = not _spatial_lab.visible
 				_status("Spatial Lab %s" % ("abierto" if _spatial_lab.visible else "cerrado"))
+		"demo_tour":
+			run_full_demo_showcase()
+		"note":
+			spawn_spatial_note()
 		"voice":
 			_on_controller_voice_pressed()
 		"recenter":
@@ -531,6 +561,271 @@ func _unhandled_input(event: InputEvent) -> void:
 				apply_device_profile(DeviceProfile.TV, true)
 			KEY_5:
 				apply_device_profile(DeviceProfile.MR_XR_VR, true)
+			KEY_F9:
+				run_full_demo_showcase()
+			KEY_N:
+				spawn_spatial_note()
+
+
+# --- Spatial Notes and Demo Showcase --------------------------------------
+
+## Spawns an anchored spatial note in front of the user and keeps track of it.
+## Empty text picks one of the demo texts; the color tints the card.
+func spawn_spatial_note(text: String = "", color: Color = Color("#fef3c7")) -> Node3D:
+	if not is_inside_tree():
+		return null
+	var note: SpatialNoteScript = SpatialNoteScript.new()
+	_note_counter += 1
+	note.name = "SpatialNote%d" % _note_counter
+	if text.is_empty():
+		text = DEMO_NOTE_TEXTS[_note_counter % DEMO_NOTE_TEXTS.size()]
+	note.note_text = text
+	note.set_color(color)
+	_notes_host().add_child(note)
+	note.global_position = _note_spawn_position()
+	note.global_rotation = _note_spawn_rotation()
+	_spatial_notes.append(note)
+	SpatialAudioScript.play_chime(get_tree(), note.global_position)
+	return note
+
+
+## Removes every spatial note spawned by the workspace.
+func clear_spatial_notes() -> void:
+	for note in _spatial_notes:
+		if is_instance_valid(note):
+			note.queue_free()
+	_spatial_notes.clear()
+
+
+## Runs the full demo showcase: demo mode, room refinement, the three layout
+## visual modes, NIM analysis, PLY export, a spatial note and back to normal.
+func run_full_demo_showcase() -> void:
+	if _demo_tour_running:
+		_status("Demo Tour ya está en marcha")
+		return
+	if not is_inside_tree() or _demo_tour_timer == null:
+		return
+	if _spatial_lab != null and is_instance_valid(_spatial_lab):
+		_spatial_lab.visible = true
+	_demo_tour_running = true
+	_demo_tour_step = 0
+	_demo_tour_timer.start()
+	_status("Demo Tour: 8 pasos en marcha (F9)")
+
+
+## One step of the demo showcase, driven by the tour timer.
+func _on_demo_tour_tick() -> void:
+	match _demo_tour_step:
+		0:
+			_tour_step_demo_mode()
+		1:
+			_tour_step_refinement()
+		2:
+			_tour_step_layout_mode(1)
+		3:
+			_tour_step_layout_mode(2)
+		4:
+			_tour_step_nim()
+		5:
+			_tour_step_ply()
+		6:
+			_tour_step_note()
+		7:
+			_tour_step_layout_mode(0)
+			_tour_finish()
+			return
+		_:
+			_tour_finish()
+			return
+	_demo_tour_step += 1
+
+
+## Ends the demo showcase and leaves the workspace in occlusion mode.
+func _tour_finish() -> void:
+	_demo_tour_running = false
+	if _demo_tour_timer != null:
+		_demo_tour_timer.stop()
+	var counts := Vector2i.ZERO
+	var panel := _find_spatial_lab_panel()
+	if panel != null and panel.has_method("capability_count"):
+		var raw = panel.call("capability_count")
+		if raw is Vector2i:
+			counts = raw
+	if counts.y > 0:
+		_status("Demo Tour completado · %d/%d capacidades probadas" % [counts.x, counts.y])
+	else:
+		_status("Demo Tour completado")
+
+
+## Step 1: switches the spatial environment into demo mode.
+func _tour_step_demo_mode() -> void:
+	var panel := _find_spatial_lab_panel()
+	if panel != null and panel.has_method("enable_demo_mode"):
+		panel.call("enable_demo_mode", true)
+	else:
+		var env := _find_spatial_environment()
+		if env != null:
+			if env.has_method("enable_demo_mode"):
+				env.call("enable_demo_mode", true)
+			elif env.has_method("get_pico_mesh_manager"):
+				var mgr := env.call("get_pico_mesh_manager") as Node3D
+				if mgr != null and mgr.has_method("set_demo_mode"):
+					mgr.call("set_demo_mode", true)
+	_status("Demo Tour 1/8 · Modo Demo activado")
+
+
+## Step 2: asks the environment for a refined room layout (SpatialLM).
+func _tour_step_refinement() -> void:
+	var env := _find_spatial_environment()
+	if env == null:
+		_status("Demo Tour 2/8 · SpatialEnvironment no disponible")
+		return
+	if env.has_method("trigger_demo_room_refinement"):
+		env.call("trigger_demo_room_refinement")
+		_tour_mark_capability("Layout")
+		_status("Demo Tour 2/8 · Refinado de layout (SpatialLM)")
+		return
+	_status("Demo Tour 2/8 · Refinado de layout no disponible")
+
+
+## Steps 3, 4 and 8: switches the layout visual mode and mirrors it in the panel.
+func _tour_step_layout_mode(mode: int) -> void:
+	_tour_apply_layout_mode(mode)
+	var panel := _find_spatial_lab_panel()
+	if panel != null and panel.has_method("set_layout_mode_display"):
+		panel.call("set_layout_mode_display", mode)
+	_tour_mark_capability("Layout")
+	var names := ["Oclusión MR", "Wireframe Debug", "Reskin Neón"]
+	var label := "Oclusión MR"
+	if mode >= 0 and mode < names.size():
+		label = names[mode]
+	_status("Demo Tour · Layout visual: %s" % label)
+
+
+## Step 5: runs the NIM VLM analysis of the current view.
+func _tour_step_nim() -> void:
+	var env := _find_spatial_environment()
+	if env == null:
+		_status("Demo Tour 5/8 · NIM VLM no disponible")
+		return
+	if env.has_method("trigger_demo_nim_analysis"):
+		env.call("trigger_demo_nim_analysis")
+		_tour_mark_capability("NIM")
+		_status("Demo Tour 5/8 · NIM VLM analizando la vista")
+		return
+	_status("Demo Tour 5/8 · NIM VLM no disponible")
+
+
+## Step 6: exports the local room mesh as PLY.
+func _tour_step_ply() -> void:
+	var env := _find_spatial_environment()
+	if env == null or not env.has_method("export_local_room_ply"):
+		_status("Demo Tour 6/8 · Export PLY no disponible")
+		return
+	var result: Dictionary = env.call("export_local_room_ply", "room_scan.ply")
+	if bool(result.get("ok", false)):
+		_tour_mark_capability("PLY")
+		_status("Demo Tour 6/8 · PLY exportado (%d bytes)" % int(result.get("bytes", 0)))
+	else:
+		_status("Demo Tour 6/8 · PLY: %s" % String(result.get("error", "sin mesh local")))
+
+
+## Step 7: anchors a spatial note in the room.
+func _tour_step_note() -> void:
+	var note := spawn_spatial_note()
+	if note == null:
+		_status("Demo Tour 7/8 · No se pudo crear la nota 3D")
+		return
+	_tour_mark_capability("Nota3D")
+	_status("Demo Tour 7/8 · Nota 3D anclada en el espacio")
+
+
+## Applies a layout visual mode on the environment or on the layout builder.
+func _tour_apply_layout_mode(mode: int) -> void:
+	var env := _find_spatial_environment()
+	if env == null:
+		return
+	if env.has_method("set_refined_layout_mode"):
+		env.call("set_refined_layout_mode", mode)
+		return
+	if not env.has_method("get_room_layout_builder"):
+		return
+	var builder := env.call("get_room_layout_builder") as Node3D
+	if builder != null and builder.has_method("set_visual_mode"):
+		builder.call("set_visual_mode", mode)
+
+
+## Marks a capability in the Spatial Lab panel, when the panel is loaded.
+func _tour_mark_capability(cap_name: String) -> void:
+	var panel := _find_spatial_lab_panel()
+	if panel != null and panel.has_method("mark_capability"):
+		panel.call("mark_capability", cap_name)
+
+
+## The 2D Spatial Lab panel hosted by the 3D panel, when it is loaded.
+func _find_spatial_lab_panel() -> Node:
+	if _spatial_lab == null or not is_instance_valid(_spatial_lab):
+		return null
+	var viewport := _spatial_lab.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return null
+	for child in host.get_children():
+		if child.has_method("mark_capability"):
+			return child
+	return null
+
+
+## The SpatialEnvironment of the running scene, when there is one.
+func _find_spatial_environment() -> Node3D:
+	if not is_inside_tree():
+		return null
+	var found := get_tree().get_first_node_in_group("spatial_environment") as Node3D
+	if found != null:
+		return found
+	if get_tree().root == null:
+		return null
+	return get_tree().root.find_child("SpatialEnvironment", true, false) as Node3D
+
+
+## Container for the spatial notes: parented to the XR origin when there is one.
+func _notes_host() -> Node3D:
+	if _notes_host != null and is_instance_valid(_notes_host):
+		return _notes_host
+	_notes_host = Node3D.new()
+	_notes_host.name = "SpatialNotes"
+	var origin := _find_xr_origin()
+	if origin != null:
+		origin.add_child(_notes_host)
+	else:
+		add_child(_notes_host)
+	return _notes_host
+
+
+## A position in front of the user; notes spread sideways so they never overlap.
+func _note_spawn_position() -> Vector3:
+	var camera := _find_xr_camera()
+	if camera == null:
+		return Vector3(0.0, 1.2, -0.9)
+	var cam_basis := camera.global_transform.basis
+	var side := float((_note_counter - 1) % 3 - 1) * 0.32
+	var spawn_position := camera.global_position - cam_basis.z * 0.9 + cam_basis.x * side
+	spawn_position.y = camera.global_position.y - 0.12
+	return spawn_position
+
+
+## Yaw that turns the note face towards the user.
+func _note_spawn_rotation() -> Vector3:
+	var camera := _find_xr_camera()
+	if camera == null:
+		return Vector3.ZERO
+	var to_camera := camera.global_position - _note_spawn_position()
+	to_camera.y = 0.0
+	if to_camera.length_squared() < 0.001:
+		return Vector3.ZERO
+	return Vector3(0.0, atan2(to_camera.x, to_camera.z), 0.0)
 
 
 func apply_device_profile(profile: int, animated: bool = true) -> void:

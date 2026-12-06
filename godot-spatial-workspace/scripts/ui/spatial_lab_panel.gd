@@ -3,10 +3,27 @@ extends Control
 ##   - Live Scene Mesh visual modes (Semantic / Occlusion / Reskin), LOD, Freeze, Clear, Room Capture, PLY export
 ##   - Live Camera Passthrough preview (`XR_BD_camera_image`)
 ##   - On-device Hexagon NPU execution (`XR_PICO_secure_mixed_reality`): Depth-Anything heatmap & YOLOv11 3D markers
+##   - Demo mode, full demo tour and the nine-capability counter used by the pitch
 
 const MODE_OCCLUSION := 0
 const MODE_SEMANTIC := 1
 const MODE_RESKIN := 2
+
+## The nine capabilities the demo proves, in the order they are reported.
+const CAPABILITIES := [
+	"Mesh",
+	"LOD",
+	"PLY",
+	"Cam",
+	"Depth",
+	"YOLO",
+	"Layout",
+	"NIM",
+	"Nota3D",
+]
+
+## Visual modes of the refined layout (RoomLayoutBuilder.VisualMode).
+const LAYOUT_MODE_NAMES := ["Oclusión MR", "Wireframe Debug", "Reskin Neón"]
 
 @onready var _diag_label: Label = %DiagLabel
 @onready var _btn_mode_semantic: Button = %BtnModeSemantic
@@ -32,6 +49,14 @@ const MODE_RESKIN := 2
 @onready var _status_label: Label = %StatusLabel
 @onready var _btn_cloud_refine: Button = %BtnCloudRefine
 
+@onready var _btn_demo_mode: Button = %BtnDemoMode
+@onready var _btn_demo_tour: Button = %BtnDemoTour
+@onready var _btn_spawn_note: Button = %BtnSpawnNote
+@onready var _btn_layout_demo: Button = %BtnLayoutDemo
+@onready var _btn_layout_mode: Button = %BtnLayoutMode
+@onready var _btn_nim_demo: Button = %BtnNimDemo
+@onready var _capability_label: Label = %CapabilityLabel
+
 var _spatial_env: Node3D = null
 var _mesh_mgr: Node3D = null
 var _ai_mgr: Node3D = null
@@ -40,16 +65,29 @@ var _signals_bound := false
 var _preview_tex: ImageTexture = null
 var _poll_timer: Timer = null
 var _log_lines: Array[String] = []
+var _capabilities: Dictionary = {}
+var _demo_mode := false
+var _layout_visual_mode := 0
 
 
 func _ready() -> void:
+	_init_capabilities()
 	_bind_buttons()
+	_update_demo_button()
+	_update_layout_button()
+	_update_capability_label()
 	_poll_timer = Timer.new()
 	_poll_timer.wait_time = 0.5
 	_poll_timer.autostart = true
 	_poll_timer.timeout.connect(_refresh_diagnostics)
 	add_child(_poll_timer)
 	call_deferred("_refresh_diagnostics")
+
+
+func _init_capabilities() -> void:
+	_capabilities.clear()
+	for cap_name in CAPABILITIES:
+		_capabilities[cap_name] = false
 
 
 func _bind_buttons() -> void:
@@ -72,6 +110,13 @@ func _bind_buttons() -> void:
 	_btn_stop_npu.pressed.connect(_on_stop_npu_pressed)
 	_btn_scan_models.pressed.connect(_on_scan_models_pressed)
 	_btn_cloud_refine.pressed.connect(_on_cloud_refine_pressed)
+
+	_btn_demo_mode.pressed.connect(_on_demo_mode_pressed)
+	_btn_demo_tour.pressed.connect(_on_demo_tour_pressed)
+	_btn_spawn_note.pressed.connect(_on_spawn_note_pressed)
+	_btn_layout_demo.pressed.connect(_on_layout_demo_pressed)
+	_btn_layout_mode.pressed.connect(_on_layout_mode_pressed)
+	_btn_nim_demo.pressed.connect(_on_nim_demo_pressed)
 
 
 func _ensure_spatial_env() -> bool:
@@ -122,6 +167,12 @@ func _connect_env_signals() -> void:
 	if _cloud_client != null:
 		if not _cloud_client.is_connected("request_failed", _on_cloud_failed):
 			_cloud_client.connect("request_failed", _on_cloud_failed)
+		if not _cloud_client.is_connected("room_layout_received", _on_room_layout_received):
+			_cloud_client.connect("room_layout_received", _on_room_layout_received)
+		if not _cloud_client.is_connected("room_glb_received", _on_room_glb_received):
+			_cloud_client.connect("room_glb_received", _on_room_glb_received)
+		if not _cloud_client.is_connected("vlm_analysis_received", _on_vlm_analysis_received):
+			_cloud_client.connect("vlm_analysis_received", _on_vlm_analysis_received)
 
 
 func _refresh_diagnostics() -> void:
@@ -130,6 +181,8 @@ func _refresh_diagnostics() -> void:
 	if not _ensure_spatial_env():
 		_diag_label.text = "Modo Desktop / sin sesión XR activa. En PICO 4 Ultra aquí verás telemetría live OpenXR."
 		return
+
+	_sync_demo_mode_from_env()
 
 	var mesh_summary := "Mesh: N/D"
 	if _mesh_mgr != null:
@@ -184,6 +237,7 @@ func _set_mesh_lod(lod: int, label_name: String) -> void:
 		_set_status("SpatialEnvironment no disponible en esta vista.")
 		return
 	_mesh_mgr.call("set_lod", lod)
+	_mark_capability("LOD")
 	_append_log("[color=#a78bfa]Mesh LOD -> %s[/color]" % label_name)
 	_set_status("LOD cambiado a %s" % label_name)
 
@@ -233,6 +287,7 @@ func _on_export_ply_pressed() -> void:
 		var path := String(res.get("path", ""))
 		var bytes := int(res.get("bytes", 0))
 		var blocks := int(res.get("blocks", 0))
+		_mark_capability("PLY")
 		_append_log("[color=#34d399]PLY guardado (%d bloques, %d bytes):[/color]\n%s" % [blocks, bytes, path])
 		_set_status("PLY exportado (%d bytes)" % bytes)
 	else:
@@ -252,6 +307,7 @@ func _on_camera_toggle_pressed() -> void:
 	else:
 		var ok := bool(_ai_mgr.call("start_camera_stream", 2, 640, 480, 15, true))
 		if ok:
+			_mark_capability("Cam")
 			_append_log("[color=#34d399]Iniciando flujo cámara XR_BD_camera_image (640x480 @ 15fps)...[/color]")
 			_set_status("Iniciando cámara...")
 		else:
@@ -265,6 +321,7 @@ func _on_depth_npu_pressed() -> void:
 		return
 	var ok := bool(_ai_mgr.call("start_depth_anything_npu"))
 	if ok:
+		_mark_capability("Depth")
 		_append_log("[color=#22d3ee]Depth-Anything-V2-Small activo en NPU Hexagon (SecureMR).[/color]")
 		_set_status("Depth NPU corriendo...")
 	else:
@@ -278,6 +335,7 @@ func _on_yolo_npu_pressed() -> void:
 		return
 	var ok := bool(_ai_mgr.call("start_yolo_npu"))
 	if ok:
+		_mark_capability("YOLO")
 		_append_log("[color=#22d3ee]YOLOv11 3D activo en NPU Hexagon (SecureMR).[/color]")
 		_set_status("YOLOv11 NPU corriendo...")
 	else:
@@ -321,12 +379,258 @@ func _on_cloud_refine_pressed() -> void:
 	_set_status("Solicitud Cloud enviada..." if ok else "Mesh vacío para Cloud.")
 
 
+# --- Demo mode, demo tour and capability counter ----------------------------
+
+## True while the local demo mode is active.
+func is_demo_mode() -> bool:
+	return _demo_mode
+
+
+## Turns the demo mode on or off and mirrors it to the SpatialEnvironment.
+## When the environment does not own the demo mode, the Pico spatial mesh
+## manager is used instead: it serves the procedural demo room.
+func enable_demo_mode(enabled: bool) -> void:
+	_demo_mode = enabled
+	if _ensure_spatial_env():
+		if _spatial_env.has_method("enable_demo_mode"):
+			_spatial_env.call("enable_demo_mode", enabled)
+		elif _mesh_mgr != null and _mesh_mgr.has_method("set_demo_mode"):
+			_mesh_mgr.call("set_demo_mode", enabled)
+	_update_demo_button()
+	_append_log("[color=#a78bfa]Modo Demo: %s[/color]" % ("ON" if enabled else "OFF"))
+	_set_status("Modo Demo %s." % ("activado" if enabled else "desactivado"))
+
+
+## Marks one of the nine demo capabilities as exercised.
+func mark_capability(cap_name: String) -> void:
+	_mark_capability(cap_name)
+
+
+## Exercises count as (done, total) for the nine demo capabilities.
+func capability_count() -> Vector2i:
+	var done := 0
+	for value in _capabilities.values():
+		if bool(value):
+			done += 1
+	return Vector2i(done, CAPABILITIES.size())
+
+
+## Reflects the layout visual mode selected elsewhere (demo tour).
+func set_layout_mode_display(mode: int) -> void:
+	_layout_visual_mode = posmod(mode, LAYOUT_MODE_NAMES.size())
+	_update_layout_button()
+
+
+## The workspace coordinator, when this panel runs inside the main scene.
+func _find_coordinator() -> Node:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var current := tree.current_scene
+	if current != null:
+		var direct := current.get_node_or_null(^"Coordinator") as Node
+		if direct != null:
+			return direct
+	if tree.root != null:
+		return tree.root.find_child("Coordinator", true, false) as Node
+	return null
+
+
+func _mark_capability(cap_name: String) -> void:
+	if not _capabilities.has(cap_name):
+		return
+	if bool(_capabilities[cap_name]):
+		return
+	_capabilities[cap_name] = true
+	_update_capability_label()
+
+
+func _update_capability_label() -> void:
+	if _capability_label == null:
+		return
+	var counts := capability_count()
+	_capability_label.text = "Probadas: %d/%d" % [counts.x, counts.y]
+
+
+func _update_demo_button() -> void:
+	if _btn_demo_mode != null:
+		_btn_demo_mode.text = "Modo Demo: ON" if _demo_mode else "Modo Demo: OFF"
+
+
+func _update_layout_button() -> void:
+	if _btn_layout_mode != null:
+		_btn_layout_mode.text = "Layout: %s" % LAYOUT_MODE_NAMES[_layout_visual_mode]
+
+
+## Mirrors the demo mode owned by the SpatialEnvironment or, when the
+## environment does not expose one, by the Pico spatial mesh manager.
+func _sync_demo_mode_from_env() -> void:
+	if _spatial_env == null:
+		return
+	var env_demo := false
+	if _spatial_env.has_method("is_demo_mode"):
+		env_demo = bool(_spatial_env.call("is_demo_mode"))
+	elif _is_manager_demo_mode():
+		env_demo = true
+	else:
+		return
+	if env_demo == _demo_mode:
+		return
+	_demo_mode = env_demo
+	_update_demo_button()
+
+
+## True when the Pico spatial mesh manager serves the procedural demo room.
+func _is_manager_demo_mode() -> bool:
+	if _mesh_mgr == null or not _mesh_mgr.has_method("is_demo_mode"):
+		return false
+	return bool(_mesh_mgr.call("is_demo_mode"))
+
+
+func _on_demo_mode_pressed() -> void:
+	enable_demo_mode(not _demo_mode)
+
+
+func _on_demo_tour_pressed() -> void:
+	var coordinator := _find_coordinator()
+	if coordinator == null or not coordinator.has_method("run_full_demo_showcase"):
+		_set_status("Coordinator no disponible para el Demo Tour.")
+		return
+	coordinator.call("run_full_demo_showcase")
+	_append_log("[color=#38bdf8]Demo Tour: secuencia completa iniciada (8 pasos).[/color]")
+	_set_status("Demo Tour en marcha...")
+
+
+func _on_spawn_note_pressed() -> void:
+	var coordinator := _find_coordinator()
+	if coordinator == null or not coordinator.has_method("spawn_spatial_note"):
+		_set_status("Coordinator no disponible para notas 3D.")
+		return
+	var note := coordinator.call("spawn_spatial_note") as Node3D
+	if note == null:
+		_set_status("No se pudo crear la nota 3D.")
+		return
+	_mark_capability("Nota3D")
+	_append_log("[color=#f472b6]Nota 3D creada en el espacio.[/color]")
+	_set_status("Nota 3D creada.")
+
+
+func _on_layout_demo_pressed() -> void:
+	if not _ensure_spatial_env():
+		_set_status("SpatialEnvironment no disponible.")
+		return
+	if _spatial_env.has_method("trigger_demo_room_refinement"):
+		_spatial_env.call("trigger_demo_room_refinement")
+		_mark_capability("Layout")
+		_append_log("[color=#34d399]Refinado de layout (SpatialLM) solicitado.[/color]")
+		_set_status("Layout Demo en marcha...")
+		return
+	if _cloud_client != null and bool(_cloud_client.call("is_spatial_endpoint_configured")):
+		var sent := bool(_spatial_env.call("request_cloud_room_refinement", "Indoor room layout"))
+		if sent:
+			_mark_capability("Layout")
+			_append_log("[color=#38bdf8]Refinado de layout enviado al endpoint Cloud.[/color]")
+			_set_status("Layout Demo (Cloud) en marcha...")
+		else:
+			_append_log("[color=#fbbf24]Escaneá el Scene Mesh antes de refinar el layout.[/color]")
+			_set_status("Mesh vacío para refinar.")
+		return
+	var builder := _room_layout_builder()
+	if builder != null and builder.has_method("load_saved_layout"):
+		if bool(builder.call("load_saved_layout")):
+			_mark_capability("Layout")
+			_append_log("[color=#34d399]Layout refinado local recargado desde disco.[/color]")
+			_set_status("Layout local recargado.")
+			return
+	_append_log("[color=#94a3b8]Sin refinador de layout disponible en este runtime.[/color]")
+	_set_status("Refinado de layout no disponible.")
+
+
+func _on_layout_mode_pressed() -> void:
+	if not _ensure_spatial_env():
+		_set_status("SpatialEnvironment no disponible.")
+		return
+	_layout_visual_mode = posmod(_layout_visual_mode + 1, LAYOUT_MODE_NAMES.size())
+	_apply_layout_visual_mode(_layout_visual_mode)
+	_mark_capability("Layout")
+	_append_log("[color=#a78bfa]Modo layout -> %s[/color]" % LAYOUT_MODE_NAMES[_layout_visual_mode])
+	_set_status("Layout visual: %s" % LAYOUT_MODE_NAMES[_layout_visual_mode])
+
+
+func _on_nim_demo_pressed() -> void:
+	if not _ensure_spatial_env():
+		_set_status("SpatialEnvironment no disponible.")
+		return
+	if _spatial_env.has_method("trigger_demo_nim_analysis"):
+		_spatial_env.call("trigger_demo_nim_analysis")
+		_mark_capability("NIM")
+		_set_status("NIM VLM: análisis solicitado.")
+		return
+	if _cloud_client == null or not bool(_cloud_client.call("is_nim_configured")):
+		_append_log("[color=#94a3b8]NIM VLM necesita un endpoint Vision Cloud (Fase 2). El resto del pipeline ya corre 100% on-device.[/color]")
+		_set_status("NIM VLM sin endpoint configurado.")
+		return
+	var jpeg := _latest_keyframe_jpeg()
+	if jpeg.is_empty():
+		_set_status("Sin keyframes de cámara para analizar.")
+		return
+	var sent := bool(_cloud_client.call("analyze_view_with_nim", jpeg, "Describe this indoor room for a spatial computing demo."))
+	if sent:
+		_mark_capability("NIM")
+		_set_status("NIM VLM: análisis en marcha...")
+	else:
+		_set_status("NIM VLM: la solicitud falló.")
+
+
+## Applies a layout visual mode to the refined layout, when one is available.
+func _apply_layout_visual_mode(mode: int) -> void:
+	if not _ensure_spatial_env():
+		return
+	if _spatial_env.has_method("set_refined_layout_mode"):
+		_spatial_env.call("set_refined_layout_mode", mode)
+		return
+	var builder := _room_layout_builder()
+	if builder != null and builder.has_method("set_visual_mode"):
+		builder.call("set_visual_mode", mode)
+
+
+## The RoomLayoutBuilder of the SpatialEnvironment, when it exposes one.
+func _room_layout_builder() -> Node3D:
+	if _spatial_env == null or not _spatial_env.has_method("get_room_layout_builder"):
+		return null
+	return _spatial_env.call("get_room_layout_builder") as Node3D
+
+
+## JPEG bytes of the most recent camera keyframe, empty when there is none.
+func _latest_keyframe_jpeg() -> PackedByteArray:
+	if _ai_mgr == null or not _ai_mgr.has_method("get_cached_keyframes"):
+		return PackedByteArray()
+	var frames: Variant = _ai_mgr.call("get_cached_keyframes")
+	if not (frames is Array):
+		return PackedByteArray()
+	var list: Array = frames
+	for i in range(list.size() - 1, -1, -1):
+		var frame: Variant = list[i]
+		if not (frame is Dictionary):
+			continue
+		var frame_data: Dictionary = frame
+		var img := frame_data.get("image", null) as Image
+		if img == null or img.is_empty():
+			continue
+		return img.save_jpg_to_buffer(0.8)
+	return PackedByteArray()
+
+
 func _on_mesh_started() -> void:
 	_append_log("[color=#34d399]XR_BD_spatial_mesh iniciado correctamente.[/color]")
+	if _is_manager_demo_mode():
+		_mark_capability("Mesh")
+		_append_log("[color=#a78bfa]Malla demo procedural servida por el manager.[/color]")
 	_refresh_diagnostics()
 
 
 func _on_first_mesh_received() -> void:
+	_mark_capability("Mesh")
 	_append_log("[color=#22d3ee]Primeros bloques de Scene Mesh recibidos en tiempo real.[/color]")
 	_refresh_diagnostics()
 
@@ -353,6 +657,7 @@ func _on_keyframe_captured(frame: Dictionary) -> void:
 
 
 func _on_depth_map_ready(image: Image, stats: Dictionary) -> void:
+	_mark_capability("Depth")
 	var src_w := int(stats.get("src_width", 0))
 	var src_h := int(stats.get("src_height", 0))
 	var c_val := float(stats.get("center", 0.0))
@@ -364,6 +669,7 @@ func _on_detections_ready(detections: Array) -> void:
 	if detections.is_empty():
 		_set_status("YOLOv11 NPU: 0 objetos visibles")
 		return
+	_mark_capability("YOLO")
 	var lines := PackedStringArray()
 	var limit := mini(6, detections.size())
 	for i in range(limit):
@@ -391,6 +697,25 @@ func _on_error_reported(msg: String) -> void:
 
 func _on_cloud_failed(endpoint: String, err: String) -> void:
 	_append_log("[color=#f87171]Cloud (%s):[/color] %s" % [endpoint, err])
+
+
+func _on_room_layout_received(layout: Dictionary) -> void:
+	_mark_capability("Layout")
+	_append_log("[color=#34d399]Layout refinado recibido del Cloud (%d claves).[/color]" % layout.size())
+	_set_status("Layout refinado recibido.")
+
+
+func _on_room_glb_received(scene_root: Node3D) -> void:
+	if scene_root == null:
+		return
+	_append_log("[color=#34d399]Escena GLB de la sala reconstruida y colocada en el espacio.[/color]")
+	_set_status("GLB de la sala recibido.")
+
+
+func _on_vlm_analysis_received(text: String, _raw: Dictionary) -> void:
+	_mark_capability("NIM")
+	_append_log("[color=#22d3ee]NIM VLM:[/color]\n%s" % text)
+	_set_status("Análisis NIM recibido.")
 
 
 func _update_preview_image(img: Image, title: String) -> void:

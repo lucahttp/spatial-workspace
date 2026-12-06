@@ -7,6 +7,7 @@ import { BorderBeam } from 'border-beam'
 import { ThinkingOrb } from 'thinking-orbs'
 import { gsap } from 'gsap'
 import { Workspace } from './components/Workspace'
+import { SpatialLabDemoHud } from './components/SpatialLabDemoHud'
 import { GripRayPointers } from './components/SpatialXRInput'
 import { glRef } from './glRef'
 import { OrbState, useWorkspace } from './store'
@@ -429,6 +430,9 @@ export function App() {
             </div>
           )}
         </header>
+
+        {/* SPATIAL LAB DEMO HUD (floating drawer, mounted OUTSIDE the top header) */}
+        <SpatialLabDemoHud />
 
         {/* SPOTLIGHT MODAL (Boceto 2: 'Spotlight nuevo serch docs google') */}
         {showModal && (

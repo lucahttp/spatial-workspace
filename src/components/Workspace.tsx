@@ -18,6 +18,7 @@ import { Panel } from './Panel'
 import { Preview } from './Preview'
 import { SparklingControllerRay } from './SparklingControllerRay'
 import { SpatialCodeStudio } from './SpatialCodeStudio'
+import { SpatialLabRoom3D } from './SpatialLabRoom3D'
 import { FloatingAiPanel, FloatingExplorerPanel, FloatingTerminalPanel } from './FloatingStudioPanels'
 import { azureFoundryVoice } from '../services/azureFoundryVoice'
 import { cleanText, FontProvider } from './Ui'
@@ -526,6 +527,9 @@ export function Workspace() {
           {!hidden.preview && <Preview />}
           {!hidden.graph && <IdeaGraph />}
           {!hidden.archive && <Pads />}
+
+          {/* Spatial Lab Demo: synthetic Scene Mesh, YOLO 3D, SpatialLM layout, spatial notes */}
+          <SpatialLabRoom3D />
 
           {/* Undocked Floating Spatial Panels (Operated by User & GPT Live) */}
           {undockedViews.terminal && <FloatingTerminalPanel />}

@@ -3,8 +3,9 @@ extends Node3D
 ##
 ## Top bar
 ## -------
-## Two primary buttons: "Passthrough MR / VR" (switches the XR session
-## between mixed reality and virtual reality) and "Ajustes".
+## Three primary buttons: "Passthrough MR / VR" (switches the XR session
+## between mixed reality and virtual reality), "Demo" (runs the full Spatial
+## Lab showcase) and "Ajustes".
 ##
 ## Bottom dock
 ## ------------
@@ -35,9 +36,9 @@ const DOCK_ITEMS := [
 
 ## Top bar and dock are rebuilt from code so the theme and the button set
 ## live in one place.
-const TOP_BAR_SIZE := Vector2(0.46, 0.062)
+const TOP_BAR_SIZE := Vector2(0.62, 0.062)
 const DOCK_SIZE := Vector2(0.68, 0.052)
-const TOP_BAR_PIXELS := Vector2i(760, 100)
+const TOP_BAR_PIXELS := Vector2i(1000, 100)
 const DOCK_PIXELS := Vector2i(1160, 90)
 
 var _xr: XRManagerScript
@@ -84,6 +85,12 @@ func _build_top_bar() -> void:
 	_passthrough_button.pressed.connect(_on_passthrough_pressed)
 	_style_visionos_button(_passthrough_button, "top")
 	row.add_child(_passthrough_button)
+
+	var demo_button := Button.new()
+	demo_button.text = "Demo"
+	demo_button.pressed.connect(func() -> void: dock_item_pressed.emit("demo_tour"))
+	_style_visionos_button(demo_button, "top")
+	row.add_child(demo_button)
 
 	var settings_button := Button.new()
 	settings_button.text = "Ajustes"

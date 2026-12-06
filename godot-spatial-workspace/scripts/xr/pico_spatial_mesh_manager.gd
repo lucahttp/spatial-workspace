@@ -21,6 +21,10 @@ enum VisualMode {
 
 const SPATIAL_DATA_PERMISSION := "com.picovr.permission.SPATIAL_DATA"
 
+## Offline demo generator. It replaces the PICO extension with a procedural
+## semantic room so the whole pipeline can be exercised on a Desktop build.
+const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.gd")
+
 @export var visual_mode: VisualMode = VisualMode.OCCLUSION
 @export_range(0, 2, 1) var mesh_lod: int = 1
 @export var enable_semantics: bool = true
@@ -40,10 +44,14 @@ var _mesh_active := false
 var _first_mesh_emitted := false
 var _waiting_for_permission := false
 var _retry_timer: Timer = null
+var _demo_mode := false
 
 
 func _ready() -> void:
 	_build_materials()
+	if _demo_mode:
+		start_demo_mesh()
+		return
 	if not Engine.has_singleton("OpenXRBdSpatialSensingExtension"):
 		return
 	_ext = Engine.get_singleton("OpenXRBdSpatialSensingExtension")
@@ -66,7 +74,55 @@ func _exit_tree() -> void:
 
 
 func is_supported() -> bool:
+	if _demo_mode:
+		return true
 	return _ext != null and bool(_ext.call("is_spatial_mesh_supported"))
+
+
+## True when the manager serves the procedural demo room instead of the live
+## PICO spatial mesh.
+func is_demo_mode() -> bool:
+	return _demo_mode
+
+
+## Switches the manager between the live PICO mesh and the offline demo room.
+func set_demo_mode(enabled: bool) -> void:
+	if _demo_mode == enabled:
+		return
+	_demo_mode = enabled
+	if _demo_mode:
+		clear_meshes()
+		visual_mode = VisualMode.SEMANTIC_DEBUG
+		start_demo_mesh()
+	else:
+		clear_meshes()
+		_mesh_active = false
+		_start_requested = false
+
+
+## Builds the procedural demo room and feeds it through the regular block
+## pipeline, so the resulting scene graph is identical to a live capture.
+func start_demo_mesh(lod: int = -1) -> void:
+	if not _demo_mode:
+		return
+	if lod >= 0:
+		mesh_lod = clampi(lod, 0, 2)
+	clear_meshes()
+	var blocks: Array[Dictionary] = DemoSimulator.generate_demo_mesh_blocks(mesh_lod)
+	for i in range(blocks.size()):
+		var block: Dictionary = blocks[i]
+		_on_mesh_block_updated(String(block["uuid"]), block)
+	_mesh_active = true
+	mesh_started.emit()
+	snapshot_updated.emit(blocks.size(), blocks.size(), 0)
+
+
+## Removes the procedural demo room.
+func stop_demo_mesh() -> void:
+	if not _demo_mode:
+		return
+	clear_meshes()
+	_mesh_active = false
 
 
 func is_active() -> bool:
@@ -94,6 +150,9 @@ func set_lod(lod: int) -> void:
 	if clamped == mesh_lod and _mesh_active:
 		return
 	mesh_lod = clamped
+	if _demo_mode:
+		start_demo_mesh()
+		return
 	if _ext != null and is_supported() and (_mesh_active or _start_requested):
 		_ext.call("stop_spatial_mesh")
 		_mesh_active = false
@@ -102,6 +161,9 @@ func set_lod(lod: int) -> void:
 
 
 func start_scanning() -> void:
+	if _demo_mode:
+		start_demo_mesh()
+		return
 	if _ext == null or not is_supported():
 		return
 	_start_requested = false
@@ -119,6 +181,8 @@ func set_visual_mode(mode: VisualMode) -> void:
 
 
 func freeze_scanning() -> void:
+	if _demo_mode:
+		return
 	if _ext == null:
 		return
 	_ext.call("set_keep_out_of_range_blocks", true)
@@ -127,6 +191,9 @@ func freeze_scanning() -> void:
 
 
 func resume_scanning() -> void:
+	if _demo_mode:
+		start_demo_mesh()
+		return
 	if _ext == null:
 		return
 	_ext.call("set_keep_out_of_range_blocks", keep_out_of_range_blocks)
@@ -147,6 +214,8 @@ func clear_meshes() -> void:
 
 
 func trigger_room_capture() -> bool:
+	if _demo_mode:
+		return true
 	if _ext == null or not bool(_ext.call("is_spatial_scene_supported")):
 		return false
 	if int(_ext.call("get_scene_provider_state")) != 1:
@@ -189,6 +258,7 @@ func get_stats() -> Dictionary:
 		"triangles": tris,
 		"mesh_active": _mesh_active,
 		"extension": diag,
+		"demo_mode": _demo_mode,
 	}
 
 

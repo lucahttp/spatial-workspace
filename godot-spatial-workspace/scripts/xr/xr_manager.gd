@@ -50,6 +50,9 @@ const TRIGGER_THRESHOLD := 0.55
 
 @export var auto_start_session := false
 @export var start_in_ar := false
+## Builds the spatial stack with the offline demo pipeline when no XR runtime
+## is available, so the whole pipeline can be rehearsed on Desktop.
+@export var enable_spatial_demo_on_desktop := true
 
 var runtime: Runtime = Runtime.NONE
 var xr_interface: XRInterface = null
@@ -76,6 +79,9 @@ func _ready() -> void:
 	runtime = _detect_runtime()
 	runtime_detected.emit(runtime)
 	_collect_controllers()
+	if runtime == Runtime.NONE and enable_spatial_demo_on_desktop:
+		# No headset: bring the spatial stack up in offline demo mode.
+		_setup_spatial_environment(true)
 	if auto_start_session:
 		start_session()
 
@@ -253,7 +259,10 @@ func start_session() -> bool:
 	get_viewport().use_xr = true
 	_collect_controllers()
 	_setup_hand_visuals()
-	_setup_spatial_environment()
+	var spatial_env := _setup_spatial_environment()
+	if spatial_env != null and spatial_env.has_method("enable_demo_mode"):
+		# A real headset always drives the live pipeline.
+		spatial_env.call("enable_demo_mode", false)
 	if start_in_ar:
 		set_passthrough(true)
 	session_started.emit(runtime)
@@ -269,13 +278,48 @@ func _setup_hand_visuals() -> void:
 	origin.add_child(visuals)
 
 
-func _setup_spatial_environment() -> void:
+func _setup_spatial_environment(demo: bool = false) -> Node3D:
 	var origin := get_tree().root.find_child("XROrigin3D", true, false)
-	if origin == null or origin.has_node("SpatialEnvironment"):
-		return
-	var environment_manager := SpatialEnvironmentScript.new()
-	environment_manager.name = "SpatialEnvironment"
-	origin.add_child(environment_manager)
+	if origin == null:
+		return null
+	var environment_manager := origin.get_node_or_null("SpatialEnvironment") as Node3D
+	if environment_manager == null:
+		environment_manager = SpatialEnvironmentScript.new()
+		environment_manager.name = "SpatialEnvironment"
+		origin.add_child(environment_manager)
+	if demo and environment_manager.has_method("enable_demo_mode"):
+		environment_manager.call("enable_demo_mode", true)
+	return environment_manager
+
+
+## Turns the offline demo pipeline on or off at runtime. Returns true when the
+## spatial stack accepted the change.
+func set_spatial_demo(enabled: bool) -> bool:
+	var origin := get_tree().root.find_child("XROrigin3D", true, false)
+	if origin == null:
+		return false
+	var environment_manager := origin.get_node_or_null("SpatialEnvironment") as Node3D
+	if environment_manager == null:
+		if not enabled:
+			# There is nothing to switch off yet, so the stack is not built here.
+			return false
+		environment_manager = _setup_spatial_environment(true)
+	if environment_manager == null or not environment_manager.has_method("enable_demo_mode"):
+		return false
+	if bool(environment_manager.call("is_demo_mode")) != enabled:
+		environment_manager.call("enable_demo_mode", enabled)
+	return true
+
+
+## True while the spatial stack serves the offline demo room.
+func is_spatial_demo_enabled() -> bool:
+	var origin := get_tree().root.find_child("XROrigin3D", true, false)
+	if origin == null:
+		return false
+	var environment_manager := origin.get_node_or_null("SpatialEnvironment") as Node3D
+	if environment_manager == null or not environment_manager.has_method("is_demo_mode"):
+		return false
+	return bool(environment_manager.call("is_demo_mode"))
 
 
 func stop_session() -> void:

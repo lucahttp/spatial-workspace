@@ -18,11 +18,16 @@ const ANDROID_EXT_CONFIG_PATH := "/storage/emulated/0/Android/data/com.spatialwo
 const DEFAULT_NIM_URL := "https://integrate.api.nvidia.com/v1/chat/completions"
 const DEFAULT_NIM_MODEL := "meta/llama-3.2-11b-vision-instruct"
 
+const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.gd")
+
 @export var spatial_endpoint_url := ""
 @export var spatial_api_token := ""
 @export var nim_api_url := DEFAULT_NIM_URL
 @export var nim_api_key := ""
 @export var nim_model := DEFAULT_NIM_MODEL
+## When true the client answers with the offline demo simulator instead of
+## calling the remote SpatialLM / MapAnything / NVIDIA NIM endpoints.
+@export var demo_mode := false
 
 
 func _ready() -> void:
@@ -80,7 +85,20 @@ func is_nim_configured() -> bool:
 	return not nim_api_url.is_empty() and not nim_api_key.is_empty()
 
 
+# --- Offline demo mode ------------------------------------------------------
+
+func is_demo_mode() -> bool:
+	return demo_mode
+
+
+func set_demo_mode(enabled: bool) -> void:
+	demo_mode = enabled
+
+
 func refine_room_layout_from_ply(ply_bytes: PackedByteArray, prompt_hint: String = "") -> bool:
+	if demo_mode:
+		call_deferred("_emit_demo_room_layout")
+		return true
 	if ply_bytes.is_empty():
 		request_failed.emit("spatiallm_layout", "Empty PLY payload.")
 		return false
@@ -104,6 +122,9 @@ func refine_room_layout_from_ply(ply_bytes: PackedByteArray, prompt_hint: String
 
 
 func reconstruct_room_glb_from_frames(keyframes: Array[Dictionary], jpeg_quality: float = 0.80) -> bool:
+	if demo_mode:
+		call_deferred("_emit_demo_room_glb")
+		return true
 	if keyframes.is_empty():
 		request_failed.emit("mapanything_reconstruct", "No keyframes provided.")
 		return false
@@ -125,6 +146,9 @@ func reconstruct_room_glb_from_frames(keyframes: Array[Dictionary], jpeg_quality
 
 
 func analyze_view_with_nim(jpeg_bytes: PackedByteArray, prompt: String) -> bool:
+	if demo_mode:
+		call_deferred("_emit_demo_nim_analysis")
+		return true
 	if jpeg_bytes.is_empty():
 		request_failed.emit("nvidia_nim", "Empty JPEG image.")
 		return false
@@ -154,6 +178,102 @@ func analyze_view_with_nim(jpeg_bytes: PackedByteArray, prompt: String) -> bool:
 		"Authorization: Bearer " + nim_api_key,
 	])
 	return _post_json(nim_api_url, headers, payload, _on_nim_response)
+
+
+func _emit_demo_room_layout() -> void:
+	room_layout_received.emit(DemoSimulator.generate_demo_room_layout())
+
+
+func _emit_demo_nim_analysis() -> void:
+	var text := DemoSimulator.generate_demo_nim_analysis()
+	vlm_analysis_received.emit(text, {
+		"model": "demo://spatial-nim",
+		"source": "demo_simulator",
+		"choices": [{"message": {"role": "assistant", "content": text}}],
+	})
+
+
+## Builds a procedural stand-in for the MapAnything GLB reconstruction.
+func _emit_demo_room_glb() -> void:
+	var layout: Dictionary = DemoSimulator.generate_demo_room_layout()
+	var scene_root := Node3D.new()
+	scene_root.name = "DemoReconstructedRoom"
+
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.78, 0.80, 0.84, 0.35)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	var walls: Array = layout.get("walls", [])
+	for i in range(walls.size()):
+		var wall: Dictionary = walls[i]
+		var start_v: Vector3 = _demo_vec3(wall.get("start", Vector3.ZERO))
+		var end_v: Vector3 = _demo_vec3(wall.get("end", Vector3.ZERO))
+		min_x = minf(min_x, minf(start_v.x, end_v.x))
+		max_x = maxf(max_x, maxf(start_v.x, end_v.x))
+		min_z = minf(min_z, minf(start_v.z, end_v.z))
+		max_z = maxf(max_z, maxf(start_v.z, end_v.z))
+		var height := float(wall.get("height", 2.8))
+		var thickness := float(wall.get("thickness", 0.1))
+		var delta := end_v - start_v
+		var length := Vector2(delta.x, delta.z).length()
+		if length <= 0.001:
+			continue
+		var yaw := atan2(-delta.z, delta.x)
+		var center := Vector3((start_v.x + end_v.x) * 0.5, height * 0.5, (start_v.z + end_v.z) * 0.5)
+		_demo_add_box(scene_root, center, Vector3(length, height, thickness), yaw, mat)
+
+	if min_x < max_x and min_z < max_z:
+		_demo_add_box(
+			scene_root,
+			Vector3((min_x + max_x) * 0.5, -0.02, (min_z + max_z) * 0.5),
+			Vector3(max_x - min_x, 0.04, max_z - min_z),
+			0.0,
+			mat
+		)
+
+	var objects: Array = layout.get("objects", [])
+	for i in range(objects.size()):
+		var obj: Dictionary = objects[i]
+		var center := _demo_vec3(obj.get("center", Vector3.ZERO))
+		var size := _demo_vec3(obj.get("size", Vector3.ONE))
+		var yaw := deg_to_rad(float(obj.get("yaw_deg", 0.0)))
+		_demo_add_box(scene_root, center, size, yaw, mat)
+
+	for group in ["doors", "windows"]:
+		var openings: Array = layout.get(group, [])
+		for i in range(openings.size()):
+			var opening: Dictionary = openings[i]
+			var center := _demo_vec3(opening.get("center", Vector3.ZERO))
+			var size := _demo_vec3(opening.get("size", Vector3.ONE))
+			var yaw := deg_to_rad(float(opening.get("yaw_deg", 0.0)))
+			_demo_add_box(scene_root, center, size, yaw, mat)
+
+	room_glb_received.emit(scene_root)
+
+
+func _demo_add_box(parent: Node3D, center: Vector3, size: Vector3, yaw: float, mat: Material) -> void:
+	var mesh_instance := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh_instance.mesh = box
+	mesh_instance.material_override = mat
+	mesh_instance.transform = Transform3D(Basis(Vector3.UP, yaw), center)
+	parent.add_child(mesh_instance)
+
+
+func _demo_vec3(value: Variant) -> Vector3:
+	if value is Vector3:
+		return value
+	if value is Array:
+		var arr: Array = value
+		if arr.size() >= 3:
+			return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+	return Vector3.ZERO
 
 
 func _spatial_headers() -> PackedStringArray:

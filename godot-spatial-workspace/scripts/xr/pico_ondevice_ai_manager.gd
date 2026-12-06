@@ -9,6 +9,7 @@ extends Node3D
 ## keep parsing cleanly without native PICO libraries.
 
 const OnDeviceTensorDecodersScript := preload("res://scripts/spatial_ai/ondevice_tensor_decoders.gd")
+const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.gd")
 
 signal camera_started(success: bool, xr_result: int)
 signal keyframe_captured(frame_data: Dictionary)
@@ -23,6 +24,10 @@ const USER_MODELS_DIR := "user://models"
 const ANDROID_EXT_MODELS_DIR := "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/models"
 const RES_MODELS_DIR := "res://models"
 const ANDROID_EXT_EXPORTS_DIR := "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/exports"
+## Demo pacing: the simulated camera never runs faster than 5 fps and the
+## simulated NPU inference runs at 4 Hz, which reads well on a demo capture.
+const DEMO_CAMERA_INTERVAL_SEC := 0.2
+const DEMO_NPU_INTERVAL_SEC := 0.25
 
 @export var max_keyframes_cached := 16
 
@@ -45,6 +50,20 @@ var _active_model_path: String = ""
 var _last_detections: Array[Dictionary] = []
 var _markers_root: Node3D = null
 
+# --- Offline demo mode ------------------------------------------------------
+# When enabled the manager simulates the PICO camera and the SecureMR NPU
+# readback so the whole pipeline can be exercised on Desktop, without the
+# native PICO extensions and without the QNN `.serialized.bin` models.
+var _demo_mode: bool = false
+var _demo_time: float = 0.0
+var _demo_camera_on: bool = false
+var _demo_cam_elapsed: float = 0.0
+var _demo_cam_interval: float = DEMO_CAMERA_INTERVAL_SEC
+var _demo_frame_width: int = DemoSimulator.CAMERA_FRAME_WIDTH
+var _demo_frame_height: int = DemoSimulator.CAMERA_FRAME_HEIGHT
+var _demo_frames_acquired: int = 0
+var _demo_npu_executions: int = 0
+
 
 func _ready() -> void:
 	if Engine.has_singleton("OpenXRBdCameraImageExtension"):
@@ -58,6 +77,9 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _demo_mode:
+		_process_demo(delta)
+		return
 	if _npu_mode.is_empty():
 		return
 	if _npu_readback_in_flight:
@@ -90,10 +112,14 @@ func _exit_tree() -> void:
 
 
 func is_camera_supported() -> bool:
+	if _demo_mode:
+		return true
 	return _camera_ext != null and bool(_camera_ext.call("is_camera_image_supported"))
 
 
 func is_camera_capturing() -> bool:
+	if _demo_mode:
+		return _demo_camera_on
 	if _camera_ext == null:
 		return false
 	var diag: Dictionary = _camera_ext.call("get_diagnostics")
@@ -101,6 +127,9 @@ func is_camera_capturing() -> bool:
 
 
 func is_secure_mr_supported() -> bool:
+	if _demo_mode:
+		# The demo simulates the SecureMR NPU and its readback path.
+		return true
 	return _securemr_ext != null and bool(_securemr_ext.call("is_secure_mr_supported"))
 
 
@@ -113,8 +142,24 @@ func get_last_detections() -> Array[Dictionary]:
 
 
 func get_diagnostics() -> Dictionary:
-	var cam_diag: Dictionary = _camera_ext.call("get_diagnostics") if _camera_ext != null else {}
-	var smr_diag: Dictionary = _securemr_ext.call("get_diagnostics") if _securemr_ext != null else {}
+	var cam_diag: Dictionary = {}
+	var smr_diag: Dictionary = {}
+	if _demo_mode:
+		cam_diag = {
+			"supported": true,
+			"capturing": _demo_camera_on,
+			"frames_acquired": _demo_frames_acquired,
+			"source": "demo_simulator",
+		}
+		smr_diag = {
+			"supported": true,
+			"executions_count": _demo_npu_executions,
+			"mode": _npu_mode,
+			"source": "demo_simulator",
+		}
+	else:
+		cam_diag = _camera_ext.call("get_diagnostics") if _camera_ext != null else {}
+		smr_diag = _securemr_ext.call("get_diagnostics") if _securemr_ext != null else {}
 	return {
 		"camera_supported": is_camera_supported(),
 		"camera": cam_diag,
@@ -126,7 +171,66 @@ func get_diagnostics() -> Dictionary:
 		"available_models": list_available_models(),
 		"keyframes_cached": _keyframes.size(),
 		"detections_count": _last_detections.size(),
+		"demo_mode": _demo_mode,
+		"demo_frames_acquired": _demo_frames_acquired,
+		"demo_npu_executions": _demo_npu_executions,
 	}
+
+
+# --- Offline demo mode ------------------------------------------------------
+
+func is_demo_mode() -> bool:
+	return _demo_mode
+
+
+func set_demo_mode(enabled: bool) -> void:
+	if _demo_mode == enabled:
+		return
+	_demo_mode = enabled
+	_demo_time = 0.0
+	_demo_cam_elapsed = 0.0
+	_demo_frames_acquired = 0
+	_demo_npu_executions = 0
+	if not enabled:
+		_demo_camera_on = false
+		stop_npu()
+
+
+func _process_demo(delta: float) -> void:
+	_demo_time += delta
+
+	if _demo_camera_on:
+		_demo_cam_elapsed += delta
+		if _demo_cam_elapsed >= _demo_cam_interval:
+			_demo_cam_elapsed = 0.0
+			_emit_demo_camera_frame()
+
+	if _npu_mode.is_empty() or not _npu_auto_run:
+		return
+	_npu_elapsed += delta
+	if _npu_elapsed >= _npu_interval_sec:
+		_npu_elapsed = 0.0
+		_emit_demo_npu_tensor()
+
+
+func _emit_demo_camera_frame() -> void:
+	var frame: Dictionary = DemoSimulator.generate_demo_camera_frame(
+		_demo_time, _demo_frame_width, _demo_frame_height
+	)
+	_demo_frames_acquired += 1
+	_on_frame_received(frame)
+
+
+func _emit_demo_npu_tensor() -> void:
+	var payload: Dictionary = {}
+	if _npu_mode == "depth":
+		payload = DemoSimulator.generate_demo_depth_tensor(_demo_time)
+	elif _npu_mode == "yolo":
+		payload = DemoSimulator.generate_demo_yolo_tensor(_demo_time)
+	else:
+		return
+	_demo_npu_executions += 1
+	_handle_tensor(_npu_output_tensor, payload["data"], payload["meta"])
 
 
 func resolve_model_path(model_name_or_path: String) -> String:
@@ -179,6 +283,8 @@ func _read_model_sidecar(resolved_bin_path: String) -> Dictionary:
 
 
 func start_camera_stream(position: int = 2, width: int = 640, height: int = 480, fps: int = 15, auto_emit: bool = false) -> bool:
+	if _demo_mode:
+		return _start_demo_camera_stream(width, height, fps)
 	if not is_camera_supported():
 		error_reported.emit("XR_BD_camera_image not supported on this device/OS (requires PICO OS >= 5.15.0).")
 		return false
@@ -191,12 +297,35 @@ func start_camera_stream(position: int = 2, width: int = 640, height: int = 480,
 	return ok
 
 
+func _start_demo_camera_stream(width: int, height: int, fps: int) -> bool:
+	_demo_frame_width = clampi(width, 64, 640)
+	_demo_frame_height = clampi(height, 64, 480)
+	# The demo room is simulated at a calm, readable pace: never faster than
+	# DEMO_CAMERA_INTERVAL_SEC, but a slower request is honoured as-is.
+	_demo_cam_interval = maxf(1.0 / float(maxi(1, fps)), DEMO_CAMERA_INTERVAL_SEC)
+	_demo_cam_elapsed = 0.0
+	_demo_camera_on = true
+	camera_started.emit(true, 0)
+	return true
+
+
 func stop_camera_stream() -> void:
+	if _demo_mode:
+		_demo_camera_on = false
+		return
 	if _camera_ext != null:
 		_camera_ext.call("stop_camera")
 
 
 func capture_keyframe() -> Dictionary:
+	if _demo_mode:
+		var demo_frame: Dictionary = DemoSimulator.generate_demo_camera_frame(
+			_demo_time, _demo_frame_width, _demo_frame_height
+		)
+		_demo_frames_acquired += 1
+		_cache_keyframe(demo_frame)
+		keyframe_captured.emit(demo_frame)
+		return demo_frame
 	if _camera_ext == null:
 		return {"valid": false}
 	var frame: Dictionary = _camera_ext.call("acquire_latest_frame")
@@ -215,6 +344,8 @@ func clear_cached_keyframes() -> void:
 
 
 func start_depth_anything_npu(model_path: String = "user://models/depth_anything_v2_small.serialized.bin", width: int = 518, height: int = 518) -> bool:
+	if _demo_mode:
+		return _start_demo_npu("depth", "depth_map")
 	var resolved := resolve_model_path(model_path)
 	if resolved.is_empty():
 		error_reported.emit(
@@ -260,6 +391,8 @@ func start_depth_anything_npu(model_path: String = "user://models/depth_anything
 
 
 func start_yolo_npu(model_path: String = "user://models/yolov11_det.serialized.bin", width: int = 640, height: int = 640, num_boxes: int = 8400, box_channels: int = 84) -> bool:
+	if _demo_mode:
+		return _start_demo_npu("yolo", "yolo_out")
 	var resolved := resolve_model_path(model_path)
 	if resolved.is_empty():
 		error_reported.emit(
@@ -305,6 +438,23 @@ func start_yolo_npu(model_path: String = "user://models/yolov11_det.serialized.b
 	return true
 
 
+func _start_demo_npu(mode: String, output_tensor: String) -> bool:
+	if mode == "depth":
+		clear_yolo_3d_markers()
+	_active_model_width = DemoSimulator.CAMERA_FRAME_WIDTH
+	_active_model_height = DemoSimulator.CAMERA_FRAME_HEIGHT
+	_active_model_path = "demo://simulated_npu"
+	_npu_mode = mode
+	_npu_output_tensor = output_tensor
+	_npu_auto_run = true
+	_npu_interval_sec = DEMO_NPU_INTERVAL_SEC
+	_npu_readback_in_flight = false
+	_npu_in_flight_sec = 0.0
+	_npu_elapsed = _npu_interval_sec
+	npu_state_changed.emit(_npu_mode, true)
+	return true
+
+
 func stop_npu() -> void:
 	var was_running := not _npu_mode.is_empty() or _npu_auto_run
 	_npu_auto_run = false
@@ -314,7 +464,7 @@ func stop_npu() -> void:
 	_npu_in_flight_sec = 0.0
 	_npu_elapsed = 0.0
 	clear_yolo_3d_markers()
-	if _securemr_ext != null:
+	if not _demo_mode and _securemr_ext != null:
 		_securemr_ext.call("shutdown_framework")
 	if was_running:
 		npu_state_changed.emit("", false)
@@ -329,6 +479,9 @@ func set_npu_auto_run(enabled: bool, interval_sec: float = 0.2) -> void:
 
 
 func execute_npu_and_readback(output_tensor_name: String) -> bool:
+	if _demo_mode:
+		_emit_demo_npu_tensor()
+		return true
 	if _securemr_ext == null or not bool(_securemr_ext.call("execute_model_pipeline")):
 		if _securemr_ext != null:
 			error_reported.emit(String(_securemr_ext.call("get_last_error")))
@@ -345,15 +498,27 @@ func execute_npu_and_readback(output_tensor_name: String) -> bool:
 
 
 func unproject_pixel_to_world_hit(pixel: Vector2, frame_data: Dictionary, max_distance: float = 8.0) -> Dictionary:
-	if _camera_ext == null or not bool(frame_data.get("valid", false)):
+	if not bool(frame_data.get("valid", false)):
 		return {}
 	var focal: Vector2 = frame_data.get("focal_length", Vector2.ZERO)
 	var principal: Vector2 = frame_data.get("principal_point", Vector2.ZERO)
 	if focal.x <= 0.0 or focal.y <= 0.0:
 		return {}
 
-	var ray_local: Vector3 = _camera_ext.call("pixel_to_ray_local", pixel, focal, principal)
+	var ray_local: Vector3 = Vector3.ZERO
+	if _camera_ext != null:
+		ray_local = _camera_ext.call("pixel_to_ray_local", pixel, focal, principal)
+	else:
+		ray_local = Vector3(
+			(pixel.x - principal.x) / focal.x,
+			(pixel.y - principal.y) / focal.y,
+			-1.0
+		).normalized()
+
 	var extrinsics: Transform3D = frame_data.get("extrinsics", Transform3D.IDENTITY)
+	if _demo_mode:
+		# Demo frames carry room-local extrinsics; lift them into world space.
+		extrinsics = get_global_transform() * extrinsics
 	var ray_origin := extrinsics.origin
 	var ray_dir := (extrinsics.basis * ray_local).normalized()
 
@@ -451,6 +616,10 @@ func _on_frame_received(frame: Dictionary) -> void:
 
 
 func _on_tensor_readback_ready(tensor_name: String, data: PackedByteArray, meta: Dictionary) -> void:
+	_handle_tensor(tensor_name, data, meta)
+
+
+func _handle_tensor(tensor_name: String, data: PackedByteArray, meta: Dictionary) -> void:
 	_npu_readback_in_flight = false
 	_npu_in_flight_sec = 0.0
 	npu_tensor_received.emit(tensor_name, data, meta)
@@ -464,7 +633,7 @@ func _on_tensor_readback_ready(tensor_name: String, data: PackedByteArray, meta:
 			data, meta, _active_model_width, _active_model_height
 		)
 		for det in dets:
-			var proj := _project_norm_to_world(det.get("center_norm", Vector2(0.5, 0.5)))
+			var proj := _project_detection_to_world(det)
 			if not proj.is_empty():
 				det["world_position"] = proj["position"]
 				det["distance"] = proj["distance"]
@@ -480,7 +649,82 @@ func _on_readback_failed(tensor_name: String, xr_result: int) -> void:
 	error_reported.emit("SecureMR readback failed for '%s' (XrResult=%d)" % [tensor_name, xr_result])
 
 
+func _project_detection_to_world(det: Dictionary) -> Dictionary:
+	if _demo_mode:
+		var demo_proj := _demo_detection_position(det)
+		if not demo_proj.is_empty():
+			return demo_proj
+	return _project_norm_to_world(det.get("center_norm", Vector2(0.5, 0.5)))
+
+
+func _demo_detection_position(det: Dictionary) -> Dictionary:
+	var class_id := int(det.get("class_id", -1))
+	var positions: Dictionary = DemoSimulator.demo_object_world_positions()
+	if not positions.has(class_id):
+		return {}
+	var local_pos: Vector3 = positions[class_id]
+	var global_pos: Vector3 = get_global_transform() * local_pos
+	var cam_local := _demo_camera_local_position()
+	var cam_global: Vector3 = get_global_transform() * cam_local
+	return {
+		"position": global_pos,
+		"distance": cam_global.distance_to(global_pos),
+		"hit_mesh": true,
+	}
+
+
+func _demo_camera_local_position() -> Vector3:
+	if _keyframes.is_empty():
+		return Vector3.ZERO
+	var frame: Dictionary = _keyframes[_keyframes.size() - 1]
+	var extr: Transform3D = frame.get("extrinsics", Transform3D.IDENTITY)
+	return extr.origin
+
+
+func _demo_ray_projection(center_norm: Vector2) -> Dictionary:
+	if _keyframes.is_empty():
+		return {}
+	var frame: Dictionary = _keyframes[_keyframes.size() - 1]
+	if not bool(frame.get("valid", false)):
+		return {}
+	var fw := int(frame.get("width", 0))
+	var fh := int(frame.get("height", 0))
+	if fw <= 0 or fh <= 0:
+		return {}
+	var focal: Vector2 = frame.get("focal_length", Vector2.ZERO)
+	var principal: Vector2 = frame.get("principal_point", Vector2.ZERO)
+	if focal.x <= 0.0 or focal.y <= 0.0:
+		return {}
+
+	var px := Vector2(center_norm.x * float(fw), center_norm.y * float(fh))
+	var ray_local := Vector3(
+		(px.x - principal.x) / focal.x,
+		(px.y - principal.y) / focal.y,
+		-1.0
+	).normalized()
+	var extr: Transform3D = frame.get("extrinsics", Transform3D.IDENTITY)
+	var xform := get_global_transform() * extr
+	var origin := xform.origin
+	var dir := (xform.basis * ray_local).normalized()
+
+	var world := get_world_3d()
+	if world == null or world.direct_space_state == null:
+		return {"position": origin + dir * 2.0, "distance": 2.0, "hit_mesh": false}
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + dir * 6.0)
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var hit: Dictionary = world.direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		var hit_pos: Vector3 = hit["position"]
+		return {"position": hit_pos, "distance": origin.distance_to(hit_pos), "hit_mesh": true}
+	return {"position": origin + dir * 2.0, "distance": 2.0, "hit_mesh": false}
+
+
 func _project_norm_to_world(center_norm: Vector2) -> Dictionary:
+	if _demo_mode:
+		var demo_proj := _demo_ray_projection(center_norm)
+		if not demo_proj.is_empty():
+			return demo_proj
 	if not _keyframes.is_empty() and _camera_ext != null:
 		var frame: Dictionary = _keyframes[_keyframes.size() - 1]
 		var fw := int(frame.get("width", 0))

@@ -4,10 +4,10 @@
 [ext_resource type="Script" path="res://scripts/ui/spatial_viewport_bridge.gd" id="2_bridge"]
 
 [sub_resource type="QuadMesh" id="QuadMesh_top"]
-size = Vector2(0.46, 0.062)
+size = Vector2(0.62, 0.062)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_top"]
-size = Vector3(0.46, 0.062, 0.02)
+size = Vector3(0.62, 0.062, 0.02)
 
 [sub_resource type="QuadMesh" id="QuadMesh_dock"]
 size = Vector2(0.68, 0.052)
@@ -28,7 +28,7 @@ mesh = SubResource("QuadMesh_top")
 own_world_3d = false
 transparent_bg = true
 handle_input_locally = true
-size = Vector2i(760, 100)
+size = Vector2i(1000, 100)
 render_target_update_mode = 4
 
 [node name="Root" type="Control" parent="TopBar/TopViewport"]

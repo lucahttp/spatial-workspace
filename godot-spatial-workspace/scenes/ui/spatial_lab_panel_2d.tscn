@@ -21,13 +21,13 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_constants/margin_left = 14
-theme_override_constants/margin_top = 12
+theme_override_constants/margin_top = 10
 theme_override_constants/margin_right = 14
-theme_override_constants/margin_bottom = 12
+theme_override_constants/margin_bottom = 10
 
 [node name="Column" type="VBoxContainer" parent="Margin"]
 layout_mode = 2
-theme_override_constants/separation = 7
+theme_override_constants/separation = 4
 
 [node name="HeaderRow" type="HBoxContainer" parent="Margin/Column"]
 layout_mode = 2
@@ -41,6 +41,28 @@ text = "SPATIAL LAB · PICO 4 ULTRA (100% LOCAL)"
 [node name="RightSpacer" type="Control" parent="Margin/Column/HeaderRow"]
 custom_minimum_size = Vector2(190, 44)
 layout_mode = 2
+
+[node name="DemoBar" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnDemoMode" type="Button" parent="Margin/Column/DemoBar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Modo Demo: OFF"
+
+[node name="BtnDemoTour" type="Button" parent="Margin/Column/DemoBar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Demo Tour (F9)"
+
+[node name="BtnSpawnNote" type="Button" parent="Margin/Column/DemoBar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Nota 3D (N)"
 
 [node name="DiagLabel" type="Label" parent="Margin/Column"]
 unique_name_in_owner = true
@@ -163,6 +185,28 @@ custom_minimum_size = Vector2(100, 0)
 layout_mode = 2
 text = "Modelos"
 
+[node name="LayoutRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnLayoutDemo" type="Button" parent="Margin/Column/LayoutRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Layout Demo"
+
+[node name="BtnLayoutMode" type="Button" parent="Margin/Column/LayoutRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Modo Layout"
+
+[node name="BtnNimDemo" type="Button" parent="Margin/Column/LayoutRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "NIM VLM"
+
 [node name="PreviewSplit" type="HBoxContainer" parent="Margin/Column"]
 layout_mode = 2
 size_flags_vertical = 3
@@ -180,7 +224,7 @@ text = "Vista previa (Cámara / Depth)"
 
 [node name="PreviewTexture" type="TextureRect" parent="Margin/Column/PreviewSplit/PreviewCol"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(280, 180)
+custom_minimum_size = Vector2(280, 80)
 layout_mode = 2
 size_flags_vertical = 3
 expand_mode = 1
@@ -214,6 +258,13 @@ unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "Listo en modo 100% local."
+clip_text = true
+
+[node name="CapabilityLabel" type="Label" parent="Margin/Column/FooterRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(120, 0)
+layout_mode = 2
+text = "Probadas: 0/9"
 clip_text = true
 
 [node name="BtnCloudRefine" type="Button" parent="Margin/Column/FooterRow"]
