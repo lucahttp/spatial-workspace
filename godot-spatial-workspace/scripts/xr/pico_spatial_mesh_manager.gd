@@ -123,6 +123,25 @@ func trigger_room_capture() -> bool:
 	return bool(_ext.call("request_scene_capture"))
 
 
+func get_mesh_blocks_snapshot() -> Array[Dictionary]:
+	var snapshot: Array[Dictionary] = []
+	for uuid in _blocks.keys():
+		var entry: Dictionary = _blocks[uuid]
+		var root_node: Node3D = entry.get("root", null)
+		var mesh_inst: MeshInstance3D = entry.get("mesh_instance", null)
+		if not is_instance_valid(root_node) or not is_instance_valid(mesh_inst) or mesh_inst.mesh == null:
+			continue
+		snapshot.append({
+			"uuid": String(uuid),
+			"transform": root_node.transform,
+			"mesh": mesh_inst.mesh,
+			"dominant_semantic_name": String(entry.get("dominant_semantic_name", "unknown")),
+			"vertex_count": int(entry.get("vertex_count", 0)),
+			"triangle_count": int(entry.get("triangle_count", 0)),
+		})
+	return snapshot
+
+
 func get_stats() -> Dictionary:
 	var verts := 0
 	var tris := 0

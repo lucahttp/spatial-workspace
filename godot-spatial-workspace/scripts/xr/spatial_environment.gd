@@ -8,15 +8,23 @@ extends Node3D
 ## Attach this node under XROrigin3D.
 
 const PicoSpatialMeshManagerScript := preload("res://scripts/xr/pico_spatial_mesh_manager.gd")
+const PicoOnDeviceAiManagerScript := preload("res://scripts/xr/pico_ondevice_ai_manager.gd")
+const RoomLayoutBuilderScript := preload("res://scripts/spatial_ai/room_layout_builder.gd")
+const CloudSpatialApiClientScript := preload("res://scripts/spatial_ai/cloud_spatial_api_client.gd")
+const RoomMeshExporterScript := preload("res://scripts/spatial_ai/room_mesh_exporter.gd")
 
 @export var prefer_pico_spatial_mesh := true
 
 var _planes: Dictionary = {}
 var _pico_mesh_manager: Node3D = null
+var _ondevice_ai_manager: Node3D = null
+var _room_layout_builder: Node3D = null
+var _cloud_api_client: Node = null
 
 
 func _ready() -> void:
 	_setup_pico_mesh_manager()
+	_setup_spatial_ai_stack()
 	XRServer.tracker_added.connect(_on_tracker_added)
 	XRServer.tracker_removed.connect(_on_tracker_removed)
 	for tracker_name in XRServer.get_trackers(XRServer.TRACKER_ANCHOR):
@@ -34,8 +42,65 @@ func _setup_pico_mesh_manager() -> void:
 	_pico_mesh_manager = mgr
 
 
+func _setup_spatial_ai_stack() -> void:
+	if not has_node("RoomLayoutBuilder"):
+		var builder := RoomLayoutBuilderScript.new()
+		builder.name = "RoomLayoutBuilder"
+		add_child(builder)
+		_room_layout_builder = builder
+	else:
+		_room_layout_builder = get_node("RoomLayoutBuilder") as Node3D
+
+	if not has_node("PicoOnDeviceAiManager"):
+		var ondev := PicoOnDeviceAiManagerScript.new()
+		ondev.name = "PicoOnDeviceAiManager"
+		add_child(ondev)
+		_ondevice_ai_manager = ondev
+	else:
+		_ondevice_ai_manager = get_node("PicoOnDeviceAiManager") as Node3D
+
+	if not has_node("CloudSpatialApiClient"):
+		var cloud := CloudSpatialApiClientScript.new()
+		cloud.name = "CloudSpatialApiClient"
+		add_child(cloud)
+		_cloud_api_client = cloud
+	else:
+		_cloud_api_client = get_node("CloudSpatialApiClient")
+
+	if _cloud_api_client != null and not _cloud_api_client.is_connected("room_layout_received", _on_cloud_room_layout_received):
+		_cloud_api_client.connect("room_layout_received", _on_cloud_room_layout_received)
+
+
 func get_pico_mesh_manager() -> Node3D:
 	return _pico_mesh_manager
+
+
+func get_ondevice_ai_manager() -> Node3D:
+	return _ondevice_ai_manager
+
+
+func get_room_layout_builder() -> Node3D:
+	return _room_layout_builder
+
+
+func get_cloud_ai_client() -> Node:
+	return _cloud_api_client
+
+
+func request_cloud_room_refinement(prompt_hint: String = "") -> bool:
+	if _pico_mesh_manager == null or _cloud_api_client == null:
+		return false
+	var blocks: Array[Dictionary] = _pico_mesh_manager.call("get_mesh_blocks_snapshot")
+	var ply_bytes: PackedByteArray = RoomMeshExporterScript.export_blocks_to_ply(blocks)
+	if ply_bytes.is_empty():
+		return false
+	return bool(_cloud_api_client.call("refine_room_layout_from_ply", ply_bytes, prompt_hint))
+
+
+func _on_cloud_room_layout_received(layout: Dictionary) -> void:
+	if _room_layout_builder != null:
+		_room_layout_builder.call("build_from_layout", layout)
+		_room_layout_builder.call("save_layout", layout)
 
 
 func _on_pico_first_mesh_received() -> void:
