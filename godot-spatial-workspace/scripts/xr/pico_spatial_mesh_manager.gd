@@ -77,6 +77,37 @@ func has_mesh_blocks() -> bool:
 	return not _blocks.is_empty()
 
 
+func get_visual_mode() -> VisualMode:
+	return visual_mode
+
+
+func get_lod() -> int:
+	return mesh_lod
+
+
+func is_scanning_active() -> bool:
+	return _mesh_active
+
+
+func set_lod(lod: int) -> void:
+	var clamped := clampi(lod, 0, 2)
+	if clamped == mesh_lod and _mesh_active:
+		return
+	mesh_lod = clamped
+	if _ext != null and is_supported() and (_mesh_active or _start_requested):
+		_ext.call("stop_spatial_mesh")
+		_mesh_active = false
+		_start_requested = false
+		_try_start_spatial_mesh()
+
+
+func start_scanning() -> void:
+	if _ext == null or not is_supported():
+		return
+	_start_requested = false
+	_try_start_spatial_mesh()
+
+
 func set_visual_mode(mode: VisualMode) -> void:
 	visual_mode = mode
 	var mat := _get_active_material()

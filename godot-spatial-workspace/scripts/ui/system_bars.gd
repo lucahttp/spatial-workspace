@@ -28,6 +28,7 @@ const DOCK_ITEMS := [
 	{"id": "carousel", "label": "Fuentes"},
 	{"id": "graph", "label": "Mapa"},
 	{"id": "pads", "label": "Bandejas"},
+	{"id": "spatial_lab", "label": "Escaneo"},
 	{"id": "voice", "label": "Voz"},
 	{"id": "recenter", "label": "Recentrar"},
 ]
@@ -35,9 +36,9 @@ const DOCK_ITEMS := [
 ## Top bar and dock are rebuilt from code so the theme and the button set
 ## live in one place.
 const TOP_BAR_SIZE := Vector2(0.46, 0.062)
-const DOCK_SIZE := Vector2(0.62, 0.052)
+const DOCK_SIZE := Vector2(0.68, 0.052)
 const TOP_BAR_PIXELS := Vector2i(760, 100)
-const DOCK_PIXELS := Vector2i(1050, 90)
+const DOCK_PIXELS := Vector2i(1160, 90)
 
 var _xr: XRManagerScript
 var _passthrough_button: Button

@@ -21,6 +21,7 @@ const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 @export var idea_graph_path: NodePath
 @export var pads_path: NodePath
 @export var transcript_panel_path: NodePath
+@export var spatial_lab_panel_path: NodePath
 @export var debug_label_path: NodePath = ^"../Overlay/DebugLabel"
 
 var _studio: Node3D
@@ -31,6 +32,7 @@ var _orb: Node3D
 var _graph: Node3D
 var _pads: Node3D
 var _transcript: Node3D
+var _spatial_lab: Node3D
 var _debug_label: Label
 var _detached: Dictionary = {}
 var _initial_transforms: Dictionary = {}
@@ -57,9 +59,10 @@ func _ready() -> void:
 	_graph = get_node_or_null(idea_graph_path) as Node3D
 	_pads = get_node_or_null(pads_path) as Node3D
 	_transcript = get_node_or_null(transcript_panel_path) as Node3D
+	_spatial_lab = get_node_or_null(spatial_lab_panel_path) as Node3D
 	_debug_label = get_node_or_null(debug_label_path) as Label
 
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _bars]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _bars]:
 		if node != null:
 			_initial_transforms[node] = node.transform
 
@@ -77,6 +80,8 @@ func _ready() -> void:
 		_preview.close_requested.connect(_on_preview_closed)
 	if _transcript != null and _transcript.has_signal("close_requested"):
 		_transcript.close_requested.connect(func() -> void: _transcript.visible = false)
+	if _spatial_lab != null and _spatial_lab.has_signal("close_requested"):
+		_spatial_lab.close_requested.connect(func() -> void: _spatial_lab.visible = false)
 
 	if _carousel != null:
 		if _carousel.has_signal("add_card_requested"):
@@ -257,7 +262,12 @@ func _on_workspace_action_requested(action_name: String, params: Dictionary) -> 
 		"toggle_panel":
 			var p_id: String = params.get("panel_id", "")
 			var vis: bool = params.get("visible", true)
-			var node_target = get("_%s" % ("studio" if p_id == "code" else p_id))
+			var mapped_name := p_id
+			if p_id == "code":
+				mapped_name = "studio"
+			elif p_id == "escaneo":
+				mapped_name = "spatial_lab"
+			var node_target = get("_%s" % mapped_name)
 			if node_target != null:
 				node_target.visible = vis
 				_status("Panel %s %s" % [p_id, "visible" if vis else "oculto"])
@@ -425,6 +435,10 @@ func _on_dock_item_pressed(id: String) -> void:
 			if _pads != null:
 				_pads.visible = not _pads.visible
 				_status("Bandejas %s" % ("abiertas" if _pads.visible else "cerradas"))
+		"spatial_lab":
+			if _spatial_lab != null:
+				_spatial_lab.visible = not _spatial_lab.visible
+				_status("Spatial Lab %s" % ("abierto" if _spatial_lab.visible else "cerrado"))
 		"voice":
 			_on_controller_voice_pressed()
 		"recenter":
@@ -459,7 +473,7 @@ func recenter() -> void:
 
 ## Resets all panels and entities back to their initial ergonomic positions.
 func reset_layout() -> void:
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab]:
 		if node != null and _initial_transforms.has(node):
 			node.transform = _initial_transforms[node]
 			node.visible = true
@@ -550,11 +564,13 @@ func _apply_desktop_layout(tween: Tween) -> void:
 	_animate_node(tween, _orb, Vector3(0.0, 1.95, -1.35), Vector3.ZERO, Vector3.ONE)
 	_animate_node(tween, _carousel, Vector3(0.0, 0.96, -1.25), Vector3.ZERO, Vector3.ONE)
 	_animate_node(tween, _bars, Vector3(0.0, 0.90, -1.15), Vector3.ZERO, Vector3.ONE)
+	_animate_node(tween, _spatial_lab, Vector3(1.18, 0.92, -1.32), Vector3.ZERO, Vector3.ONE)
 	if _studio != null: _studio.visible = true
 	if _preview != null: _preview.visible = true
 	if _transcript != null: _transcript.visible = true
 	if _graph != null: _graph.visible = false
 	if _pads != null: _pads.visible = false
+	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_tablet_layout(tween: Tween) -> void:
@@ -565,9 +581,11 @@ func _apply_tablet_layout(tween: Tween) -> void:
 	_animate_node(tween, _orb, Vector3(0.0, 1.88, -1.30), Vector3.ZERO, Vector3(0.9, 0.9, 0.9))
 	_animate_node(tween, _carousel, Vector3(0.0, 0.96, -1.25), Vector3.ZERO, s)
 	_animate_node(tween, _bars, Vector3(0.0, 0.90, -1.15), Vector3.ZERO, s)
+	_animate_node(tween, _spatial_lab, Vector3(0.88, 0.92, -1.28), Vector3.ZERO, s)
 	if _studio != null: _studio.visible = true
 	if _preview != null: _preview.visible = true
 	if _transcript != null: _transcript.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_mobile_layout(tween: Tween) -> void:
@@ -578,8 +596,10 @@ func _apply_mobile_layout(tween: Tween) -> void:
 	_animate_node(tween, _transcript, Vector3(0.0, 1.08, -1.18), Vector3.ZERO, s_trans)
 	_animate_node(tween, _studio, Vector3(-1.3, 1.45, -1.3), Vector3(0, deg_to_rad(30), 0), Vector3(0.6, 0.6, 0.6))
 	_animate_node(tween, _bars, Vector3(0.0, 0.72, -1.10), Vector3.ZERO, Vector3(0.75, 0.75, 0.75))
+	_animate_node(tween, _spatial_lab, Vector3(0.0, 1.32, -1.18), Vector3.ZERO, s_prev)
 	if _preview != null: _preview.visible = true
 	if _transcript != null: _transcript.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_tv_layout(tween: Tween) -> void:
@@ -590,16 +610,20 @@ func _apply_tv_layout(tween: Tween) -> void:
 	_animate_node(tween, _orb, Vector3(0.0, 2.30, -2.15), Vector3.ZERO, Vector3(1.4, 1.4, 1.4))
 	_animate_node(tween, _carousel, Vector3(0.0, 0.95, -2.10), Vector3.ZERO, s)
 	_animate_node(tween, _bars, Vector3(0.0, 0.85, -1.95), Vector3.ZERO, Vector3(1.3, 1.3, 1.3))
+	_animate_node(tween, _spatial_lab, Vector3(1.65, 0.95, -2.10), Vector3.ZERO, s)
 	if _studio != null: _studio.visible = true
 	if _preview != null: _preview.visible = true
 	if _transcript != null: _transcript.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_xr_layout(tween: Tween) -> void:
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _bars]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _bars]:
 		if node != null and _initial_transforms.has(node):
 			var initial_t: Transform3D = _initial_transforms[node]
 			_animate_node(tween, node, initial_t.origin, initial_t.basis.get_euler(), initial_t.basis.get_scale())
+	if _spatial_lab != null:
+		_spatial_lab.visible = true
 
 
 func _animate_node(tween: Tween, node: Node3D, target_pos: Vector3, target_rot: Vector3, target_scale: Vector3) -> void:

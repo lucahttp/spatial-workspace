@@ -1,0 +1,222 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/spatial_lab_panel.gd" id="1_script"]
+[ext_resource type="Theme" path="res://assets/themes/vaporwave_sunset.tres" id="2_theme"]
+
+[node name="SpatialLabPanel2D" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_script")
+
+[node name="Margin" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 14
+theme_override_constants/margin_bottom = 12
+
+[node name="Column" type="VBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 7
+
+[node name="HeaderRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="TitleLabel" type="Label" parent="Margin/Column/HeaderRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "SPATIAL LAB · PICO 4 ULTRA (100% LOCAL)"
+
+[node name="RightSpacer" type="Control" parent="Margin/Column/HeaderRow"]
+custom_minimum_size = Vector2(190, 44)
+layout_mode = 2
+
+[node name="DiagLabel" type="Label" parent="Margin/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Mesh: esperando sesión · Cámara: -- · SecureMR NPU: -- · Modelos: 0"
+autowrap_mode = 3
+
+[node name="MeshSectionLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "1. Scene Mesh en Vivo (XR_BD_spatial_mesh — sin modelos externos)"
+
+[node name="MeshModeRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnModeSemantic" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Semántico (Ver)"
+
+[node name="BtnModeOcclusion" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Oclusión MR"
+
+[node name="BtnModeReskin" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Reskin Neón"
+
+[node name="BtnLodCoarse" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "Coarse"
+
+[node name="BtnLodMedium" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+text = "Med"
+
+[node name="BtnLodFine" type="Button" parent="Margin/Column/MeshModeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+text = "Fine"
+
+[node name="MeshActionRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnMeshToggle" type="Button" parent="Margin/Column/MeshActionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Pausar Scan"
+
+[node name="BtnMeshClear" type="Button" parent="Margin/Column/MeshActionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Limpiar"
+
+[node name="BtnRoomCapture" type="Button" parent="Margin/Column/MeshActionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Room Capture OS"
+
+[node name="BtnExportPly" type="Button" parent="Margin/Column/MeshActionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Exportar PLY"
+
+[node name="LegendLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "Leyenda: Verde=Piso · Azul=Pared/Techo · Naranja=Mesa · Violeta=Silla/Sofá · Cian=Pantallas · Amarillo=Puerta/Ventana"
+autowrap_mode = 3
+
+[node name="AiSectionLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "2. Cámara & IA On-Device NPU (XR_BD_camera_image + SecureMR)"
+
+[node name="AiButtonsRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnCameraToggle" type="Button" parent="Margin/Column/AiButtonsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Cámara ON"
+
+[node name="BtnDepthNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Depth NPU"
+
+[node name="BtnYoloNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "YOLO 3D NPU"
+
+[node name="BtnStopNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(105, 0)
+layout_mode = 2
+text = "Parar NPU"
+
+[node name="BtnScanModels" type="Button" parent="Margin/Column/AiButtonsRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(100, 0)
+layout_mode = 2
+text = "Modelos"
+
+[node name="PreviewSplit" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 10
+
+[node name="PreviewCol" type="VBoxContainer" parent="Margin/Column/PreviewSplit"]
+custom_minimum_size = Vector2(280, 0)
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PreviewTitle" type="Label" parent="Margin/Column/PreviewSplit/PreviewCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Vista previa (Cámara / Depth)"
+
+[node name="PreviewTexture" type="TextureRect" parent="Margin/Column/PreviewSplit/PreviewCol"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(280, 180)
+layout_mode = 2
+size_flags_vertical = 3
+expand_mode = 1
+stretch_mode = 5
+
+[node name="LogCol" type="VBoxContainer" parent="Margin/Column/PreviewSplit"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="LogTitle" type="Label" parent="Margin/Column/PreviewSplit/LogCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Detecciones 3D & Diagnóstico"
+
+[node name="LogText" type="RichTextLabel" parent="Margin/Column/PreviewSplit/LogCol"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+bbcode_enabled = true
+text = "Esperando sesión PICO OpenXR...
+Tip: 'Semántico (Ver)' muestra tu habitación al instante sin modelos externos."
+scroll_following = true
+
+[node name="FooterRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="StatusLabel" type="Label" parent="Margin/Column/FooterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Listo en modo 100% local."
+clip_text = true
+
+[node name="BtnCloudRefine" type="Button" parent="Margin/Column/FooterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Refinar Cloud (Fase 2)"

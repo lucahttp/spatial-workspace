@@ -14,6 +14,7 @@ signal vlm_analysis_received(text: String, raw: Dictionary)
 signal request_failed(endpoint: String, error: String)
 
 const CONFIG_PATH := "user://cloud_ai_config.json"
+const ANDROID_EXT_CONFIG_PATH := "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/cloud_ai_config.json"
 const DEFAULT_NIM_URL := "https://integrate.api.nvidia.com/v1/chat/completions"
 const DEFAULT_NIM_MODEL := "meta/llama-3.2-11b-vision-instruct"
 
@@ -29,9 +30,14 @@ func _ready() -> void:
 
 
 func reload_config() -> void:
-	if not FileAccess.file_exists(CONFIG_PATH):
+	var active_path := ""
+	if FileAccess.file_exists(CONFIG_PATH):
+		active_path = CONFIG_PATH
+	elif OS.has_feature("android") and FileAccess.file_exists(ANDROID_EXT_CONFIG_PATH):
+		active_path = ANDROID_EXT_CONFIG_PATH
+	else:
 		return
-	var text := FileAccess.get_file_as_string(CONFIG_PATH)
+	var text := FileAccess.get_file_as_string(active_path)
 	if text.is_empty():
 		return
 	var parsed: Variant = JSON.parse_string(text)

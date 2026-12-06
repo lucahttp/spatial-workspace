@@ -23,6 +23,7 @@ var _cloud_api_client: Node = null
 
 
 func _ready() -> void:
+	add_to_group("spatial_environment")
 	_setup_pico_mesh_manager()
 	_setup_spatial_ai_stack()
 	XRServer.tracker_added.connect(_on_tracker_added)
@@ -95,6 +96,46 @@ func request_cloud_room_refinement(prompt_hint: String = "") -> bool:
 	if ply_bytes.is_empty():
 		return false
 	return bool(_cloud_api_client.call("refine_room_layout_from_ply", ply_bytes, prompt_hint))
+
+
+func export_local_room_ply(filename: String = "room_scan.ply") -> Dictionary:
+	if _pico_mesh_manager == null:
+		return {"ok": false, "error": "PicoSpatialMeshManager no inicializado."}
+	var blocks: Array[Dictionary] = _pico_mesh_manager.call("get_mesh_blocks_snapshot")
+	if blocks.is_empty():
+		return {"ok": false, "error": "Sin bloques de mesh escaneados todavía."}
+	var ply_bytes: PackedByteArray = RoomMeshExporterScript.export_blocks_to_ply(blocks)
+	if ply_bytes.is_empty():
+		return {"ok": false, "error": "No se pudieron extraer vértices del mesh."}
+
+	var clean_name := filename.get_file()
+	if clean_name.is_empty():
+		clean_name = "room_scan.ply"
+
+	var target_dirs: PackedStringArray = PackedStringArray(["user://exports"])
+	if OS.has_feature("android"):
+		target_dirs = PackedStringArray([
+			PicoOnDeviceAiManagerScript.ANDROID_EXT_EXPORTS_DIR,
+			"user://exports",
+		])
+
+	for dir_path in target_dirs:
+		var mk_err := DirAccess.make_dir_recursive_absolute(dir_path)
+		if mk_err != OK and not DirAccess.dir_exists_absolute(dir_path):
+			continue
+		var full_path := dir_path.path_join(clean_name)
+		var f := FileAccess.open(full_path, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(ply_bytes)
+			f.flush()
+			return {
+				"ok": true,
+				"path": full_path,
+				"bytes": ply_bytes.size(),
+				"blocks": blocks.size(),
+			}
+
+	return {"ok": false, "error": "No se pudo escribir el archivo .ply en almacenamiento local."}
 
 
 func _on_cloud_room_layout_received(layout: Dictionary) -> void:
