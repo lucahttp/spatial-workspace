@@ -28,6 +28,9 @@ enum Provider {
 	OPENAI_REALTIME,
 	DEEPSEEK,
 	MOCK_LOCAL,
+	GEMINI,
+	MODEL_ARK,
+	FREE_REVOLVER,
 }
 
 const PROVIDER_NAMES: Dictionary = {
@@ -35,6 +38,9 @@ const PROVIDER_NAMES: Dictionary = {
 	Provider.OPENAI_REALTIME: "OpenAI GPT-4o Live",
 	Provider.DEEPSEEK: "DeepSeek Reasoning",
 	Provider.MOCK_LOCAL: "Modo Local / Simulado",
+	Provider.GEMINI: "Google Gemini",
+	Provider.MODEL_ARK: "ByteDance Model Ark",
+	Provider.FREE_REVOLVER: "Free Tier Revolver",
 }
 
 const DEFAULT_MODELS: Dictionary = {
@@ -42,6 +48,9 @@ const DEFAULT_MODELS: Dictionary = {
 	Provider.OPENAI_REALTIME: "gpt-4o-realtime-preview",
 	Provider.DEEPSEEK: "deepseek-chat",
 	Provider.MOCK_LOCAL: "mock-voice-agent",
+	Provider.GEMINI: "gemini-2.5-flash",
+	Provider.MODEL_ARK: "ark-code-latest",
+	Provider.FREE_REVOLVER: "free-tier-auto",
 }
 
 const AVAILABLE_MODELS: Dictionary = {
@@ -49,6 +58,9 @@ const AVAILABLE_MODELS: Dictionary = {
 	Provider.OPENAI_REALTIME: ["gpt-4o-realtime-preview", "gpt-4o-mini-realtime-preview"],
 	Provider.DEEPSEEK: ["deepseek-chat", "deepseek-reasoner"],
 	Provider.MOCK_LOCAL: ["mock-voice-agent", "jarvis-offline"],
+	Provider.GEMINI: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash-live-001"],
+	Provider.MODEL_ARK: ["ark-code-latest", "doubao-1.5-pro-32k", "deepseek-v3-ark"],
+	Provider.FREE_REVOLVER: ["free-tier-auto", "gemini-2.5-flash", "ark-code-latest", "m3.1-flash"],
 }
 
 const VOICES: Dictionary = {
@@ -75,6 +87,17 @@ const VOICES: Dictionary = {
 	],
 	Provider.MOCK_LOCAL: [
 		{"id": "jarvis_synth", "name": "Jarvis Síntesis Espacial"},
+	],
+	Provider.GEMINI: [
+		{"id": "Aoede", "name": "Aoede (Gemini Live)"},
+		{"id": "Charon", "name": "Charon (Gemini Live)"},
+		{"id": "Kore", "name": "Kore (Gemini Live)"},
+	],
+	Provider.MODEL_ARK: [
+		{"id": "ark_assistant", "name": "Ark Coding Voice"},
+	],
+	Provider.FREE_REVOLVER: [
+		{"id": "revolver_auto", "name": "Auto Revolver Voice"},
 	],
 }
 
@@ -160,6 +183,16 @@ func get_models_endpoint_and_headers(provider_id: int) -> Dictionary:
 			url = "https://api.deepseek.com/models"
 			if not api_key.is_empty():
 				headers.append("Authorization: Bearer %s" % api_key)
+		Provider.GEMINI:
+			url = "https://generativelanguage.googleapis.com/v1beta/openai/models"
+			if not api_key.is_empty():
+				headers.append("Authorization: Bearer %s" % api_key)
+		Provider.MODEL_ARK:
+			url = "https://ark.cn-beijing.volces.com/api/v3/models"
+			if not api_key.is_empty():
+				headers.append("Authorization: Bearer %s" % api_key)
+		Provider.FREE_REVOLVER:
+			url = "local://free-revolver/models"
 		Provider.MOCK_LOCAL:
 			url = "http://localhost:11434/v1/models"
 
@@ -258,6 +291,8 @@ func _check_environment_secrets() -> void:
 	var env_minimax_key := OS.get_environment("MINIMAX_API_KEY")
 	var env_minimax_group := OS.get_environment("MINIMAX_GROUP_ID")
 	var env_openai_key := OS.get_environment("OPENAI_API_KEY")
+	var env_gemini_key := OS.get_environment("GEMINI_API_KEY")
+	var env_ark_key := OS.get_environment("ARK_API_KEY")
 
 	if not env_minimax_key.is_empty() and api_key.is_empty():
 		api_key = env_minimax_key
@@ -267,6 +302,12 @@ func _check_environment_secrets() -> void:
 	if not env_openai_key.is_empty() and api_key.is_empty():
 		api_key = env_openai_key
 		current_provider = Provider.OPENAI_REALTIME
+	if not env_gemini_key.is_empty() and api_key.is_empty():
+		api_key = env_gemini_key
+		current_provider = Provider.GEMINI
+	if not env_ark_key.is_empty() and api_key.is_empty():
+		api_key = env_ark_key
+		current_provider = Provider.MODEL_ARK
 
 
 ## Scans candidate paths (/sdcard, Download, res://) for external secrets files.
@@ -349,6 +390,18 @@ func _apply_dictionary_data(data: Dictionary) -> int:
 			current_provider = Provider.OPENAI_REALTIME
 		count += 1
 
+	if data.has("gemini_api_key") and not str(data["gemini_api_key"]).is_empty():
+		if api_key.is_empty():
+			api_key = str(data["gemini_api_key"]).strip_edges()
+			current_provider = Provider.GEMINI
+		count += 1
+
+	if data.has("ark_api_key") and not str(data["ark_api_key"]).is_empty():
+		if api_key.is_empty():
+			api_key = str(data["ark_api_key"]).strip_edges()
+			current_provider = Provider.MODEL_ARK
+		count += 1
+
 	if data.has("azure_resources") and data["azure_resources"] is Dictionary:
 		azure_resources = data["azure_resources"]
 		count += azure_resources.size()
@@ -388,6 +441,16 @@ func _parse_and_apply_env_text(text: String) -> int:
 				if api_key.is_empty():
 					api_key = val
 					current_provider = Provider.OPENAI_REALTIME
+				count += 1
+			"GEMINI_API_KEY":
+				if api_key.is_empty():
+					api_key = val
+					current_provider = Provider.GEMINI
+				count += 1
+			"ARK_API_KEY":
+				if api_key.is_empty():
+					api_key = val
+					current_provider = Provider.MODEL_ARK
 				count += 1
 			"API_KEY":
 				api_key = val
@@ -462,6 +525,12 @@ func get_endpoint() -> String:
 			return "wss://api.openai.com/v1/realtime?model=%s" % current_model
 		Provider.DEEPSEEK:
 			return "https://api.deepseek.com/chat/completions"
+		Provider.GEMINI:
+			return "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+		Provider.MODEL_ARK:
+			return "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+		Provider.FREE_REVOLVER:
+			return "local://free-tier-revolver"
 		_:
 			return "local://mock-realtime"
 

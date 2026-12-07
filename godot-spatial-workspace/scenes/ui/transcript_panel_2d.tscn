@@ -210,25 +210,25 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "🚀 MiniMax (m3.1-flash)"
+text = "🔄 Free Revolver"
 
 [node name="ProvAzureBtn" type="Button" parent="Margin/Column/ViewStack/SettingsView/ProviderChipsRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "☁️ Azure OpenAI"
+text = "✨ Gemini"
 
 [node name="ProvOpenAIBtn" type="Button" parent="Margin/Column/ViewStack/SettingsView/ProviderChipsRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "🟢 OpenAI Live"
+text = "🚀 Model Ark"
 
 [node name="ProvLocalBtn" type="Button" parent="Margin/Column/ViewStack/SettingsView/ProviderChipsRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "💻 Local / Edge"
+text = "⚡ MiniMax"
 
 [node name="ModelHeaderRow" type="HBoxContainer" parent="Margin/Column/ViewStack/SettingsView"]
 layout_mode = 2

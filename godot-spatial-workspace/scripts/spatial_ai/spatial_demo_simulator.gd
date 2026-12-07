@@ -754,10 +754,10 @@ static func _render_scene(
 			corners.append(center + rot * (local_corner * size))
 
 		for face in _BOX_FACES:
-			var idx: Array = face
-			var c0: Vector3 = corners[idx[0]]
-			var c1: Vector3 = corners[idx[1]]
-			var c2: Vector3 = corners[idx[2]]
+			var face_idx: Array = face
+			var c0: Vector3 = corners[face_idx[0]]
+			var c1: Vector3 = corners[face_idx[1]]
+			var c2: Vector3 = corners[face_idx[2]]
 			var normal := (c1 - c0).cross(c2 - c0).normalized()
 			if normal.dot(cam_pos - c0) > 0.0:
 				continue  # back face
@@ -770,7 +770,7 @@ static func _render_scene(
 			var awz := PackedFloat32Array()
 			var visible := true
 			for ci in range(4):
-				var world_p: Vector3 = corners[idx[ci]]
+				var world_p: Vector3 = corners[face_idx[ci]]
 				var local_p := inv_basis * (world_p - cam_pos)
 				var z_depth := -local_p.z
 				if z_depth < 0.05:

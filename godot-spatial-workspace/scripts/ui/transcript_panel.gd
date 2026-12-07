@@ -248,13 +248,13 @@ func _connect_signals() -> void:
 
 	# Provider Chips in Settings
 	if _prov_minimax_btn != null:
-		_prov_minimax_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.MINIMAX))
+		_prov_minimax_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.FREE_REVOLVER))
 	if _prov_azure_btn != null:
-		_prov_azure_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.OPENAI_REALTIME))
+		_prov_azure_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.GEMINI))
 	if _prov_openai_btn != null:
-		_prov_openai_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.OPENAI_REALTIME))
+		_prov_openai_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.MODEL_ARK))
 	if _prov_local_btn != null:
-		_prov_local_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.MOCK_LOCAL))
+		_prov_local_btn.pressed.connect(func() -> void: _select_provider(_model_manager.Provider.MINIMAX))
 
 	# Voice Chips
 	if _voice_moss_btn != null:
@@ -358,13 +358,13 @@ func _refresh_all_ui() -> void:
 
 	# Provider buttons highlight
 	if _prov_minimax_btn != null:
-		_prov_minimax_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == 0 else Color(0.7, 0.7, 0.7)
+		_prov_minimax_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == _model_manager.Provider.FREE_REVOLVER else Color(0.7, 0.7, 0.7)
 	if _prov_azure_btn != null:
-		_prov_azure_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == 1 and not _model_manager.azure_resources.is_empty() else Color(0.7, 0.7, 0.7)
+		_prov_azure_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == _model_manager.Provider.GEMINI else Color(0.7, 0.7, 0.7)
 	if _prov_openai_btn != null:
-		_prov_openai_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == 1 and _model_manager.azure_resources.is_empty() else Color(0.7, 0.7, 0.7)
+		_prov_openai_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == _model_manager.Provider.MODEL_ARK else Color(0.7, 0.7, 0.7)
 	if _prov_local_btn != null:
-		_prov_local_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == 3 else Color(0.7, 0.7, 0.7)
+		_prov_local_btn.modulate = Color(1.2, 1.2, 1.2) if prov_id == _model_manager.Provider.MINIMAX else Color(0.7, 0.7, 0.7)
 
 	# API Key field
 	if _api_key_edit != null and not _model_manager.api_key.is_empty():

@@ -1,4 +1,4 @@
-[gd_scene load_steps=35 format=3]
+[gd_scene load_steps=38 format=3]
 
 [ext_resource type="Script" path="res://scripts/xr/xr_manager.gd" id="1_xr"]
 [ext_resource type="PackedScene" path="res://scenes/workspace/thinking_orb.tscn" id="2_orb"]
@@ -15,6 +15,7 @@
 [ext_resource type="PackedScene" path="res://scenes/workspace/spatial_pads_3d.tscn" id="13_pads"]
 [ext_resource type="PackedScene" path="res://scenes/ui/transcript_panel_2d.tscn" id="14_transcript"]
 [ext_resource type="PackedScene" path="res://scenes/ui/spatial_lab_panel_2d.tscn" id="15_spatial_lab"]
+[ext_resource type="PackedScene" path="res://scenes/ui/orchestrator_hub_2d.tscn" id="16_orchestrator_hub"]
 
 [sub_resource type="QuadMesh" id="QuadMesh_code"]
 size = Vector2(0.94, 0.58)
@@ -39,6 +40,12 @@ size = Vector2(0.58, 0.44)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_spatial_lab"]
 size = Vector3(0.58, 0.44, 0.02)
+
+[sub_resource type="QuadMesh" id="QuadMesh_orchestrator_hub"]
+size = Vector2(0.72, 0.50)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_orchestrator_hub"]
+size = Vector3(0.72, 0.50, 0.02)
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_floor"]
 size = Vector2(16, 16)
@@ -92,6 +99,7 @@ idea_graph_path = NodePath("../XROrigin3D/Workspace/IdeaGraph3D")
 pads_path = NodePath("../XROrigin3D/Workspace/SpatialPads3D")
 transcript_panel_path = NodePath("../XROrigin3D/Workspace/TranscriptPanel")
 spatial_lab_panel_path = NodePath("../XROrigin3D/Workspace/SpatialLabPanel")
+orchestrator_hub_path = NodePath("../XROrigin3D/Workspace/OrchestratorHubPanel")
 
 [node name="XROrigin3D" type="XROrigin3D" parent="."]
 
@@ -322,6 +330,53 @@ collider_path = NodePath("../Collider")
 
 [node name="Affordance" parent="XROrigin3D/Workspace/SpatialLabPanel" instance=ExtResource("4_pill")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.27, 0)
+label_text = "MOVER PANEL"
+hover_collider_path = NodePath("../Collider")
+
+[node name="OrchestratorHubPanel" type="Node3D" parent="XROrigin3D/Workspace"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 1.48, -1.08)
+script = ExtResource("3_panel")
+panel_size = Vector2(0.72, 0.50)
+surface_path = NodePath("Surface")
+collider_path = NodePath("Collider")
+affordance_path = NodePath("Affordance")
+content_scene = ExtResource("16_orchestrator_hub")
+
+[node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/OrchestratorHubPanel"]
+mesh = SubResource("QuadMesh_orchestrator_hub")
+
+[node name="PanelViewport" type="SubViewport" parent="XROrigin3D/Workspace/OrchestratorHubPanel"]
+own_world_3d = false
+transparent_bg = true
+handle_input_locally = true
+gui_embed_subwindows = true
+size = Vector2i(860, 600)
+render_target_update_mode = 4
+
+[node name="Content" type="Control" parent="XROrigin3D/Workspace/OrchestratorHubPanel/PanelViewport"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Collider" type="Area3D" parent="XROrigin3D/Workspace/OrchestratorHubPanel"]
+collision_layer = 2
+collision_mask = 0
+monitorable = true
+
+[node name="ColliderShape" type="CollisionShape3D" parent="XROrigin3D/Workspace/OrchestratorHubPanel/Collider"]
+shape = SubResource("BoxShape3D_orchestrator_hub")
+
+[node name="Bridge" type="Node3D" parent="XROrigin3D/Workspace/OrchestratorHubPanel"]
+script = ExtResource("9_bridge")
+sub_viewport_path = NodePath("../PanelViewport")
+surface_path = NodePath("../Surface")
+collider_path = NodePath("../Collider")
+
+[node name="Affordance" parent="XROrigin3D/Workspace/OrchestratorHubPanel" instance=ExtResource("4_pill")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.30, 0)
 label_text = "MOVER PANEL"
 hover_collider_path = NodePath("../Collider")
 

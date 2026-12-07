@@ -114,8 +114,39 @@ def check_suite2_godot_contracts() -> None:
             "enable_demo_mode",
             "capability_count",
         ],
+        "scripts/ui/orchestrator_hub_panel.gd": [
+            "bind_services",
+        ],
+        "scripts/ai/provider_revolver.gd": [
+            "set_routing_mode",
+            "set_budget_cap",
+            "acquire_slot",
+            "simulate_rate_limit_failover",
+            "record_usage",
+            "get_cost_summary",
+        ],
+        "scripts/ai/agent_orchestrator_bridge.gd": [
+            "dispatch_expert_task",
+            "complete_demo_tasks_immediately",
+            "resolve_backend",
+        ],
+        "scripts/ai/mcp_spatial_apps_registry.gd": [
+            "populate_artifact",
+            "populate_from_agent_task",
+            "clear_artifacts",
+            "get_artifacts_count",
+        ],
+        "scripts/ai/realtime_agent_orchestrator.gd": [
+            "attach_runtime_services",
+            "submit_user_utterance",
+        ],
         "scripts/workspace/workspace.gd": [
             "run_full_demo_showcase",
+            "run_orchestrator_full_demo",
+            "trigger_voice_demo_command",
+            "get_provider_revolver",
+            "get_agent_bridge",
+            "get_mcp_registry",
             "spawn_spatial_note",
             "clear_spatial_notes",
         ],
@@ -148,6 +179,7 @@ def check_suite3_scene_integrity() -> None:
         GODOT_DIR / "scenes/main.tscn",
         GODOT_DIR / "scenes/ui/system_bars.tscn",
         GODOT_DIR / "scenes/ui/spatial_lab_panel_2d.tscn",
+        GODOT_DIR / "scenes/ui/orchestrator_hub_2d.tscn",
     ]
     ok = True
     for tscn in targets:
@@ -178,26 +210,33 @@ def check_suite3_scene_integrity() -> None:
             fail(f"Suite 3: Invalid load_steps in {tscn.name} (got {ls_m.group(1) if ls_m else None}, resources={res_count})")
             ok = False
 
-    lab_gd = (GODOT_DIR / "scripts/ui/spatial_lab_panel.gd").read_text(encoding="utf-8")
-    lab_tscn = (GODOT_DIR / "scenes/ui/spatial_lab_panel_2d.tscn").read_text(encoding="utf-8")
-    unique_refs = set(re.findall(r"^\s*@onready\s+var\s+[^=]+=\s*%([A-Za-z0-9_]+)", lab_gd, re.M))
-    unique_nodes = set(re.findall(r'^\[node name="([^"]+)"[^\n]*\nunique_name_in_owner = true', lab_tscn, re.M))
-    if not unique_refs:
-        fail("Suite 3: Found 0 @onready %UniqueName bindings in spatial_lab_panel.gd")
-        ok = False
-    missing_uniques = unique_refs - unique_nodes
-    if missing_uniques:
-        fail(f"Suite 3: Missing unique nodes in spatial_lab_panel_2d.tscn: {sorted(missing_uniques)}")
-        ok = False
+    unique_pairs = [
+        ("scripts/ui/spatial_lab_panel.gd", "scenes/ui/spatial_lab_panel_2d.tscn"),
+        ("scripts/ui/orchestrator_hub_panel.gd", "scenes/ui/orchestrator_hub_2d.tscn"),
+    ]
+    total_unique_refs = 0
+    for gd_rel, tscn_rel in unique_pairs:
+        gd_txt = (GODOT_DIR / gd_rel).read_text(encoding="utf-8")
+        tscn_txt = (GODOT_DIR / tscn_rel).read_text(encoding="utf-8")
+        refs = set(re.findall(r"^\s*@onready\s+var\s+[^=]+=\s*%([A-Za-z0-9_]+)", gd_txt, re.M))
+        nodes = set(re.findall(r'^\[node name="([^"]+)"[^\n]*\nunique_name_in_owner = true', tscn_txt, re.M))
+        if not refs:
+            fail(f"Suite 3: Found 0 @onready %UniqueName bindings in {gd_rel}")
+            ok = False
+        missing_uniques = refs - nodes
+        if missing_uniques:
+            fail(f"Suite 3: Missing unique nodes in {tscn_rel}: {sorted(missing_uniques)}")
+            ok = False
+        total_unique_refs += len(refs)
 
     if ok:
-        print(f"[PASS] Suite 3: 3/3 .tscn scenes valid; {len(unique_refs)}/{len(unique_refs)} %UniqueName refs resolved")
+        print(f"[PASS] Suite 3: {len(targets)}/{len(targets)} .tscn scenes valid; {total_unique_refs}/{total_unique_refs} %UniqueName refs resolved")
 
 
 def check_suite4_python_powershell() -> None:
     print("\n=== Suite 4: Python (tempdir) & PowerShell syntax checks ===")
     py_files = sorted((ROOT / "cloud-spatial-ai").rglob("*.py")) + sorted((ROOT / "scripts").rglob("*.py"))
-    ps1_files = sorted((ROOT / "cloud-spatial-ai").rglob("*.ps1")) + sorted((ROOT / "scripts").rglob("*.ps1"))
+    ps1_files = sorted((ROOT / "cloud-spatial-ai").rglob("*.ps1")) + sorted((ROOT / "scripts").rglob("*.ps1")) + sorted(GODOT_DIR.glob("*.ps1"))
 
     ok = True
     with tempfile.TemporaryDirectory() as tmpdir:

@@ -4,7 +4,7 @@ extends RefCounted
 ##   - Depth-Anything-V2-Small float32 depth maps -> normalized Turbo RGB8 heatmap
 ##   - YOLOv11-Det float32 `[1, 8400, 84]` / `[1, 84, 8400]` -> COCO 2017 boxes + NMS
 
-const COCO_LABELS := PackedStringArray([
+const COCO_LABELS := [
 	"person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
 	"boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
 	"dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe",
@@ -15,7 +15,7 @@ const COCO_LABELS := PackedStringArray([
 	"chair", "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop",
 	"mouse", "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
 	"refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush",
-])
+]
 
 static var _turbo_lut: PackedByteArray = PackedByteArray()
 
@@ -226,7 +226,7 @@ static func decode_yolo_detections(
 		if suppressed:
 			continue
 
-		var label := COCO_LABELS[cls_id] if cls_id >= 0 and cls_id < COCO_LABELS.size() else ("class_%d" % cls_id)
+		var label: String = String(COCO_LABELS[cls_id]) if cls_id >= 0 and cls_id < COCO_LABELS.size() else ("class_%d" % cls_id)
 		kept.append({
 			"class_id": cls_id,
 			"label": label,

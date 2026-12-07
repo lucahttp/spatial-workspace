@@ -246,12 +246,16 @@ func start_session() -> bool:
 		push_warning("XR: no interface available (OpenXR or RealityKit).")
 		runtime = Runtime.NONE
 		runtime_detected.emit(runtime)
+		if enable_spatial_demo_on_desktop:
+			call_deferred("_setup_spatial_environment", true)
 		return false
 	if not xr_interface.is_initialized():
 		if not xr_interface.initialize():
 			push_warning("XR: interface failed to initialize.")
 			runtime = Runtime.NONE
 			runtime_detected.emit(runtime)
+			if enable_spatial_demo_on_desktop:
+				call_deferred("_setup_spatial_environment", true)
 			return false
 	# OpenXR drives the frame timing on the headset, so the desktop v-sync has
 	# to go or the compositor stutters.

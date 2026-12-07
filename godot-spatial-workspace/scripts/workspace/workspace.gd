@@ -13,6 +13,9 @@ const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const SpatialNoteScript := preload("res://scripts/workspace/spatial_notes.gd")
 const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
+const ProviderRevolverScript := preload("res://scripts/ai/provider_revolver.gd")
+const AgentOrchestratorBridgeScript := preload("res://scripts/ai/agent_orchestrator_bridge.gd")
+const McpSpatialAppsRegistryScript := preload("res://scripts/ai/mcp_spatial_apps_registry.gd")
 
 ## Seconds between two steps of the full demo showcase.
 const DEMO_TOUR_STEP_DELAY := 1.8
@@ -34,6 +37,7 @@ const DEMO_NOTE_TEXTS := [
 @export var pads_path: NodePath
 @export var transcript_panel_path: NodePath
 @export var spatial_lab_panel_path: NodePath
+@export var orchestrator_hub_path: NodePath
 @export var debug_label_path: NodePath = ^"../Overlay/DebugLabel"
 
 var _studio: Node3D
@@ -45,10 +49,17 @@ var _graph: Node3D
 var _pads: Node3D
 var _transcript: Node3D
 var _spatial_lab: Node3D
+var _orchestrator_hub: Node3D
 var _debug_label: Label
 var _detached: Dictionary = {}
 var _initial_transforms: Dictionary = {}
 var _xr_manager: XRManagerScript
+var _provider_revolver: ProviderRevolverScript = null
+var _agent_bridge: AgentOrchestratorBridgeScript = null
+var _mcp_registry: McpSpatialAppsRegistryScript = null
+var _showcase_timer: Timer = null
+var _showcase_running: bool = false
+var _showcase_step: int = 0
 var _reduced_motion: bool = false
 var _spatial_notes: Array[Node3D] = []
 var _notes_host: Node3D = null
@@ -78,9 +89,10 @@ func _ready() -> void:
 	_pads = get_node_or_null(pads_path) as Node3D
 	_transcript = get_node_or_null(transcript_panel_path) as Node3D
 	_spatial_lab = get_node_or_null(spatial_lab_panel_path) as Node3D
+	_orchestrator_hub = get_node_or_null(orchestrator_hub_path) as Node3D
 	_debug_label = get_node_or_null(debug_label_path) as Label
 
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _bars]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _bars]:
 		if node != null:
 			_initial_transforms[node] = node.transform
 
@@ -100,6 +112,8 @@ func _ready() -> void:
 		_transcript.close_requested.connect(func() -> void: _transcript.visible = false)
 	if _spatial_lab != null and _spatial_lab.has_signal("close_requested"):
 		_spatial_lab.close_requested.connect(func() -> void: _spatial_lab.visible = false)
+	if _orchestrator_hub != null and _orchestrator_hub.has_signal("close_requested"):
+		_orchestrator_hub.close_requested.connect(func() -> void: _orchestrator_hub.visible = false)
 
 	if _carousel != null:
 		if _carousel.has_signal("add_card_requested"):
@@ -137,6 +151,9 @@ func _ready() -> void:
 
 	_connect_studio_content.call_deferred()
 	_connect_transcript_content.call_deferred()
+	_connect_orchestrator_hub_content.call_deferred()
+
+	_setup_orchestrator_services()
 
 	_demo_tour_timer = Timer.new()
 	_demo_tour_timer.name = "DemoTourTimer"
@@ -145,6 +162,14 @@ func _ready() -> void:
 	_demo_tour_timer.autostart = false
 	_demo_tour_timer.timeout.connect(_on_demo_tour_tick)
 	add_child(_demo_tour_timer)
+
+	_showcase_timer = Timer.new()
+	_showcase_timer.name = "OrchestratorShowcaseTimer"
+	_showcase_timer.wait_time = 1.5
+	_showcase_timer.one_shot = false
+	_showcase_timer.autostart = false
+	_showcase_timer.timeout.connect(_on_orchestrator_showcase_tick)
+	add_child(_showcase_timer)
 
 
 ## Wires CodeStudio 2D signals (detach views, run code).
@@ -180,6 +205,8 @@ func _connect_transcript_content() -> void:
 			if orch != null:
 				if orch.has_method("set_coordinator"):
 					orch.set_coordinator(self)
+				if orch.has_method("attach_runtime_services"):
+					orch.call("attach_runtime_services", _agent_bridge, _mcp_registry, _provider_revolver)
 				if orch.has_signal("workspace_action_requested") and not orch.workspace_action_requested.is_connected(_on_workspace_action_requested):
 					orch.workspace_action_requested.connect(_on_workspace_action_requested)
 		if child.has_signal("run_wzed_requested"):
@@ -461,6 +488,12 @@ func _on_dock_item_pressed(id: String) -> void:
 			if _pads != null:
 				_pads.visible = not _pads.visible
 				_status("Bandejas %s" % ("abiertas" if _pads.visible else "cerradas"))
+		"orchestrator":
+			if _orchestrator_hub != null:
+				_orchestrator_hub.visible = not _orchestrator_hub.visible
+				_status("Orquestador %s" % ("abierto" if _orchestrator_hub.visible else "cerrado"))
+		"orchestrator_demo":
+			run_orchestrator_full_demo()
 		"spatial_lab":
 			if _spatial_lab != null:
 				_spatial_lab.visible = not _spatial_lab.visible
@@ -503,7 +536,7 @@ func recenter() -> void:
 
 ## Resets all panels and entities back to their initial ergonomic positions.
 func reset_layout() -> void:
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub]:
 		if node != null and _initial_transforms.has(node):
 			node.transform = _initial_transforms[node]
 			node.visible = true
@@ -563,6 +596,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				apply_device_profile(DeviceProfile.MR_XR_VR, true)
 			KEY_F9:
 				run_full_demo_showcase()
+			KEY_F10:
+				run_orchestrator_full_demo()
 			KEY_N:
 				spawn_spatial_note()
 
@@ -581,7 +616,7 @@ func spawn_spatial_note(text: String = "", color: Color = Color("#fef3c7")) -> N
 		text = DEMO_NOTE_TEXTS[_note_counter % DEMO_NOTE_TEXTS.size()]
 	note.note_text = text
 	note.set_color(color)
-	_notes_host().add_child(note)
+	_get_notes_host().add_child(note)
 	note.global_position = _note_spawn_position()
 	note.global_rotation = _note_spawn_rotation()
 	_spatial_notes.append(note)
@@ -655,6 +690,151 @@ func _tour_finish() -> void:
 		_status("Demo Tour completado · %d/%d capacidades probadas" % [counts.x, counts.y])
 	else:
 		_status("Demo Tour completado")
+
+
+# --- Spatial Orchestrator Services (Revolver + Agent Bridge + MCP 3D) ------
+
+func _setup_orchestrator_services() -> void:
+	if _provider_revolver == null:
+		_provider_revolver = ProviderRevolverScript.new()
+
+	if _agent_bridge == null or not is_instance_valid(_agent_bridge):
+		_agent_bridge = AgentOrchestratorBridgeScript.new()
+		_agent_bridge.name = "AgentOrchestratorBridge"
+		_agent_bridge.demo_mode = true
+		add_child(_agent_bridge)
+		_agent_bridge.set_revolver(_provider_revolver)
+
+	if _mcp_registry == null or not is_instance_valid(_mcp_registry):
+		_mcp_registry = McpSpatialAppsRegistryScript.new()
+		_mcp_registry.name = "McpSpatialAppsRegistry"
+		_mcp_registry.set_coordinator(self)
+		var host := _orchestrator_hub.get_parent() if _orchestrator_hub != null else _find_xr_origin()
+		if host != null:
+			host.add_child(_mcp_registry)
+		else:
+			add_child(_mcp_registry)
+
+
+func _connect_orchestrator_hub_content() -> void:
+	if _orchestrator_hub == null:
+		return
+	var viewport := _orchestrator_hub.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return
+	for child in host.get_children():
+		if child.has_method("bind_services"):
+			child.call("bind_services", _provider_revolver, _agent_bridge, _mcp_registry, self)
+
+
+func get_provider_revolver() -> ProviderRevolverScript:
+	return _provider_revolver
+
+
+func get_agent_bridge() -> AgentOrchestratorBridgeScript:
+	return _agent_bridge
+
+
+func get_mcp_registry() -> McpSpatialAppsRegistryScript:
+	return _mcp_registry
+
+
+func get_orchestrator_hub_panel() -> Node3D:
+	return _orchestrator_hub
+
+
+func get_transcript_orchestrator() -> Object:
+	if _transcript == null:
+		return null
+	var viewport := _transcript.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return null
+	for child in host.get_children():
+		if child.has_method("get_orchestrator"):
+			return child.call("get_orchestrator")
+	return null
+
+
+func trigger_voice_demo_command(utterance: String) -> bool:
+	var orch := get_transcript_orchestrator()
+	if orch == null:
+		return false
+	if orch.has_method("attach_runtime_services"):
+		orch.call("attach_runtime_services", _agent_bridge, _mcp_registry, _provider_revolver)
+	if _transcript != null:
+		_transcript.visible = true
+	if orch.has_method("submit_user_utterance"):
+		orch.call("submit_user_utterance", utterance)
+		return true
+	return false
+
+
+func run_orchestrator_full_demo() -> void:
+	if _showcase_running or _showcase_timer == null or not is_inside_tree():
+		return
+	if _orchestrator_hub != null:
+		_orchestrator_hub.visible = true
+	if _transcript != null:
+		_transcript.visible = true
+	if _spatial_lab != null:
+		_spatial_lab.visible = true
+	_showcase_running = true
+	_showcase_step = 0
+	_on_orchestrator_showcase_tick()
+	_showcase_timer.start()
+
+
+func _on_orchestrator_showcase_tick() -> void:
+	var env := _find_spatial_environment()
+	match _showcase_step:
+		0:
+			if _provider_revolver != null:
+				_provider_revolver.set_routing_mode("free_revolver")
+				_provider_revolver.set_budget_cap(1.00, true)
+			if env != null and env.has_method("enable_demo_mode"):
+				env.call("enable_demo_mode", true)
+			_status("Showcase 1/7 · Free Tier Revolver + Room Twin Demo activos")
+		1:
+			trigger_voice_demo_command("Hey Buddy, simula un limite 429 en el free revolver")
+			_status("Showcase 2/7 · HTTP 429 Failover automático -> Cost Telemetry 3D")
+		2:
+			if _agent_bridge != null:
+				_agent_bridge.dispatch_expert_task("opencode", "spatial_coder", "Optimizar SpatialPanel3D & OpenXR shaders", _provider_revolver)
+			_status("Showcase 3/7 · OpenCode Coder Expert -> PR Board 3D")
+		3:
+			if _agent_bridge != null:
+				_agent_bridge.dispatch_expert_task("t3code", "mcp_researcher", "Mapear MCP Apps y Spatial Artifacts 3D", _provider_revolver)
+			_status("Showcase 4/7 · T3Code Research Expert -> Grafo + Carrusel")
+		4:
+			if _agent_bridge != null:
+				_agent_bridge.dispatch_expert_task("orca", "scene_architect", "Construir Room Twin 3D con SpatialLM", _provider_revolver)
+			spawn_spatial_note("MCP Spatial Artifact + Nota 3D activos", Color("#e0f2fe"))
+			_status("Showcase 5/7 · Orca Scene Architect -> Room Twin 3D + Nota")
+		5:
+			if _agent_bridge != null:
+				_agent_bridge.dispatch_expert_task("orca", "cost_analyst", "Verificar ahorro Free Tier & Budget Cap", _provider_revolver)
+			_status("Showcase 6/7 · Cost Control Audit ($0.00 tier gratuito)")
+		6:
+			_showcase_running = false
+			if _showcase_timer != null:
+				_showcase_timer.stop()
+			if _mcp_registry != null:
+				_status("Showcase 7/7 completado · %d Spatial Artifacts 3D activos" % _mcp_registry.get_artifacts_count())
+			else:
+				_status("Showcase 7/7 completado")
+			return
+		_:
+			_showcase_running = false
+			if _showcase_timer != null:
+				_showcase_timer.stop()
+			return
+	_showcase_step += 1
 
 
 ## Step 1: switches the spatial environment into demo mode.
@@ -791,7 +971,7 @@ func _find_spatial_environment() -> Node3D:
 
 
 ## Container for the spatial notes: parented to the XR origin when there is one.
-func _notes_host() -> Node3D:
+func _get_notes_host() -> Node3D:
 	if _notes_host != null and is_instance_valid(_notes_host):
 		return _notes_host
 	_notes_host = Node3D.new()
@@ -853,70 +1033,80 @@ func apply_device_profile(profile: int, animated: bool = true) -> void:
 
 
 func _apply_desktop_layout(tween: Tween) -> void:
-	_animate_node(tween, _preview, Vector3(0.0, 1.48, -1.45), Vector3.ZERO, Vector3.ONE)
-	_animate_node(tween, _studio, Vector3(-1.08, 1.48, -1.40), Vector3(0, deg_to_rad(16), 0), Vector3.ONE)
-	_animate_node(tween, _transcript, Vector3(1.02, 1.48, -1.40), Vector3(0, deg_to_rad(-16), 0), Vector3.ONE)
-	_animate_node(tween, _orb, Vector3(0.0, 1.95, -1.35), Vector3.ZERO, Vector3.ONE)
-	_animate_node(tween, _carousel, Vector3(0.0, 0.96, -1.25), Vector3.ZERO, Vector3.ONE)
+	_animate_node(tween, _preview, Vector3(0.0, 1.48, -1.65), Vector3.ZERO, Vector3.ONE)
+	_animate_node(tween, _studio, Vector3(-1.35, 1.48, -1.65), Vector3(0, deg_to_rad(18), 0), Vector3.ONE)
+	_animate_node(tween, _transcript, Vector3(-1.05, 1.48, -1.28), Vector3(0, deg_to_rad(16), 0), Vector3.ONE)
+	_animate_node(tween, _orchestrator_hub, Vector3(0.0, 1.48, -1.25), Vector3.ZERO, Vector3.ONE)
+	_animate_node(tween, _spatial_lab, Vector3(1.05, 1.48, -1.28), Vector3(0, deg_to_rad(-16), 0), Vector3.ONE)
+	_animate_node(tween, _orb, Vector3(0.0, 1.98, -1.25), Vector3.ZERO, Vector3.ONE)
+	_animate_node(tween, _carousel, Vector3(0.0, 0.96, -1.35), Vector3.ZERO, Vector3.ONE)
 	_animate_node(tween, _bars, Vector3(0.0, 0.90, -1.15), Vector3.ZERO, Vector3.ONE)
-	_animate_node(tween, _spatial_lab, Vector3(1.18, 0.92, -1.32), Vector3.ZERO, Vector3.ONE)
-	if _studio != null: _studio.visible = true
-	if _preview != null: _preview.visible = true
+	if _studio != null: _studio.visible = false
+	if _preview != null: _preview.visible = false
 	if _transcript != null: _transcript.visible = true
+	if _orchestrator_hub != null: _orchestrator_hub.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = true
 	if _graph != null: _graph.visible = false
 	if _pads != null: _pads.visible = false
-	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_tablet_layout(tween: Tween) -> void:
 	var s := Vector3(0.85, 0.85, 0.85)
-	_animate_node(tween, _preview, Vector3(0.0, 1.44, -1.35), Vector3.ZERO, s)
-	_animate_node(tween, _studio, Vector3(-0.78, 1.44, -1.35), Vector3(0, deg_to_rad(22), 0), s)
-	_animate_node(tween, _transcript, Vector3(0.78, 1.44, -1.35), Vector3(0, deg_to_rad(-22), 0), s)
+	_animate_node(tween, _preview, Vector3(0.0, 1.44, -1.45), Vector3.ZERO, s)
+	_animate_node(tween, _studio, Vector3(-0.78, 1.44, -1.45), Vector3(0, deg_to_rad(22), 0), s)
+	_animate_node(tween, _transcript, Vector3(-0.78, 1.44, -1.30), Vector3(0, deg_to_rad(22), 0), s)
+	_animate_node(tween, _orchestrator_hub, Vector3(0.0, 1.44, -1.30), Vector3.ZERO, s)
+	_animate_node(tween, _spatial_lab, Vector3(0.78, 1.44, -1.30), Vector3(0, deg_to_rad(-22), 0), s)
 	_animate_node(tween, _orb, Vector3(0.0, 1.88, -1.30), Vector3.ZERO, Vector3(0.9, 0.9, 0.9))
 	_animate_node(tween, _carousel, Vector3(0.0, 0.96, -1.25), Vector3.ZERO, s)
 	_animate_node(tween, _bars, Vector3(0.0, 0.90, -1.15), Vector3.ZERO, s)
-	_animate_node(tween, _spatial_lab, Vector3(0.88, 0.92, -1.28), Vector3.ZERO, s)
-	if _studio != null: _studio.visible = true
-	if _preview != null: _preview.visible = true
+	if _studio != null: _studio.visible = false
+	if _preview != null: _preview.visible = false
 	if _transcript != null: _transcript.visible = true
-	if _spatial_lab != null: _spatial_lab.visible = false
+	if _orchestrator_hub != null: _orchestrator_hub.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = true
 
 
 func _apply_mobile_layout(tween: Tween) -> void:
 	var s_prev := Vector3(0.72, 0.72, 0.72)
 	var s_trans := Vector3(0.65, 0.65, 0.65)
 	_animate_node(tween, _orb, Vector3(0.0, 1.95, -1.15), Vector3.ZERO, Vector3(0.8, 0.8, 0.8))
-	_animate_node(tween, _preview, Vector3(0.0, 1.55, -1.18), Vector3.ZERO, s_prev)
+	_animate_node(tween, _orchestrator_hub, Vector3(0.0, 1.55, -1.18), Vector3.ZERO, s_prev)
+	_animate_node(tween, _preview, Vector3(0.0, 1.55, -1.28), Vector3.ZERO, s_prev)
 	_animate_node(tween, _transcript, Vector3(0.0, 1.08, -1.18), Vector3.ZERO, s_trans)
 	_animate_node(tween, _studio, Vector3(-1.3, 1.45, -1.3), Vector3(0, deg_to_rad(30), 0), Vector3(0.6, 0.6, 0.6))
 	_animate_node(tween, _bars, Vector3(0.0, 0.72, -1.10), Vector3.ZERO, Vector3(0.75, 0.75, 0.75))
-	_animate_node(tween, _spatial_lab, Vector3(0.0, 1.32, -1.18), Vector3.ZERO, s_prev)
-	if _preview != null: _preview.visible = true
+	_animate_node(tween, _spatial_lab, Vector3(0.0, 1.32, -1.28), Vector3.ZERO, s_prev)
+	if _preview != null: _preview.visible = false
+	if _orchestrator_hub != null: _orchestrator_hub.visible = true
 	if _transcript != null: _transcript.visible = true
 	if _spatial_lab != null: _spatial_lab.visible = false
 
 
 func _apply_tv_layout(tween: Tween) -> void:
 	var s := Vector3(1.35, 1.35, 1.35)
-	_animate_node(tween, _preview, Vector3(0.0, 1.55, -2.25), Vector3.ZERO, s)
-	_animate_node(tween, _studio, Vector3(-1.65, 1.55, -2.15), Vector3(0, deg_to_rad(24), 0), s)
-	_animate_node(tween, _transcript, Vector3(1.55, 1.55, -2.15), Vector3(0, deg_to_rad(-24), 0), s)
+	_animate_node(tween, _preview, Vector3(0.0, 1.55, -2.45), Vector3.ZERO, s)
+	_animate_node(tween, _studio, Vector3(-1.85, 1.55, -2.35), Vector3(0, deg_to_rad(24), 0), s)
+	_animate_node(tween, _transcript, Vector3(-1.55, 1.55, -2.15), Vector3(0, deg_to_rad(24), 0), s)
+	_animate_node(tween, _orchestrator_hub, Vector3(0.0, 1.55, -2.15), Vector3.ZERO, s)
+	_animate_node(tween, _spatial_lab, Vector3(1.55, 1.55, -2.15), Vector3(0, deg_to_rad(-24), 0), s)
 	_animate_node(tween, _orb, Vector3(0.0, 2.30, -2.15), Vector3.ZERO, Vector3(1.4, 1.4, 1.4))
 	_animate_node(tween, _carousel, Vector3(0.0, 0.95, -2.10), Vector3.ZERO, s)
 	_animate_node(tween, _bars, Vector3(0.0, 0.85, -1.95), Vector3.ZERO, Vector3(1.3, 1.3, 1.3))
-	_animate_node(tween, _spatial_lab, Vector3(1.65, 0.95, -2.10), Vector3.ZERO, s)
-	if _studio != null: _studio.visible = true
-	if _preview != null: _preview.visible = true
+	if _studio != null: _studio.visible = false
+	if _preview != null: _preview.visible = false
 	if _transcript != null: _transcript.visible = true
-	if _spatial_lab != null: _spatial_lab.visible = false
+	if _orchestrator_hub != null: _orchestrator_hub.visible = true
+	if _spatial_lab != null: _spatial_lab.visible = true
 
 
 func _apply_xr_layout(tween: Tween) -> void:
-	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _bars]:
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _bars]:
 		if node != null and _initial_transforms.has(node):
 			var initial_t: Transform3D = _initial_transforms[node]
 			_animate_node(tween, node, initial_t.origin, initial_t.basis.get_euler(), initial_t.basis.get_scale())
+	if _orchestrator_hub != null:
+		_orchestrator_hub.visible = true
 	if _spatial_lab != null:
 		_spatial_lab.visible = true
 

@@ -1,0 +1,229 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/orchestrator_hub_panel.gd" id="1_hub"]
+[ext_resource type="Theme" path="res://assets/themes/vaporwave_sunset.tres" id="2_theme"]
+
+[node name="OrchestratorHub2D" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_hub")
+
+[node name="Margin" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 14
+theme_override_constants/margin_bottom = 10
+
+[node name="Column" type="VBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 5
+
+[node name="HeaderRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="TitleLabel" type="Label" parent="Margin/Column/HeaderRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "SPATIAL ORCHESTRATOR · PROVIDERS · AGENTS · MCP APPS"
+
+[node name="RightSpacer" type="Control" parent="Margin/Column/HeaderRow"]
+custom_minimum_size = Vector2(190, 44)
+layout_mode = 2
+
+[node name="MasterRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="BtnRunFullShowcase" type="Button" parent="Margin/Column/MasterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "▶ DEMO COMPLETA"
+
+[node name="BtnVoiceDemo" type="Button" parent="Margin/Column/MasterRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🎙️ Voz Realtime"
+
+[node name="ProvidersSectionLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "1. Providers · Free Tier Revolver · Cost Control"
+
+[node name="ProvidersRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnProvRevolver" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Free Revolver"
+
+[node name="BtnProvGemini" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Gemini"
+
+[node name="BtnProvArk" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Model Ark"
+
+[node name="BtnProvMiniMax" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "MiniMax"
+
+[node name="BtnSim429" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "⚡ Sim 429 Failover"
+
+[node name="BtnCycleBudget" type="Button" parent="Margin/Column/ProvidersRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+text = "Tope: $1.00"
+
+[node name="RevolverStatusLabel" type="Label" parent="Margin/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Slot activo: Gemini 2.5 Flash (Free) | Gasto: $0.0000 / $1.00 | Ahorro Free: $0.0000 | Failovers: 0"
+autowrap_mode = 3
+
+[node name="AgentsSectionLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "2. Agent Orchestrator (Orca · OpenCode · T3Code)"
+
+[node name="AgentBackendsRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnAgentAuto" type="Button" parent="Margin/Column/AgentBackendsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Auto"
+
+[node name="BtnAgentOrca" type="Button" parent="Margin/Column/AgentBackendsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Orca"
+
+[node name="BtnAgentOpenCode" type="Button" parent="Margin/Column/AgentBackendsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "OpenCode"
+
+[node name="BtnAgentT3Code" type="Button" parent="Margin/Column/AgentBackendsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "T3Code"
+
+[node name="AgentTasksRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnTaskCoder" type="Button" parent="Margin/Column/AgentTasksRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "💻 Coder Expert"
+
+[node name="BtnTaskResearch" type="Button" parent="Margin/Column/AgentTasksRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🔍 Research Expert"
+
+[node name="BtnTaskArchitect" type="Button" parent="Margin/Column/AgentTasksRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🏗️ Room Architect"
+
+[node name="BtnTaskCost" type="Button" parent="Margin/Column/AgentTasksRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "📊 Cost Audit"
+
+[node name="McpSectionLabel" type="Label" parent="Margin/Column"]
+layout_mode = 2
+text = "3. MCP Apps -> Spatial Artifacts 3D"
+
+[node name="McpRow" type="HBoxContainer" parent="Margin/Column"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BtnMcpCost" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "📊 Costos 3D"
+
+[node name="BtnMcpPr" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🔀 PR Board 3D"
+
+[node name="BtnMcpRoom" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🏠 Room Twin"
+
+[node name="BtnMcpGraph" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "🕸️ Grafo Docs"
+
+[node name="BtnMcpPod" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "⚙️ Task Pod"
+
+[node name="BtnMcpClear" type="Button" parent="Margin/Column/McpRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+text = "Limpiar 3D"
+
+[node name="ActivityLog" type="RichTextLabel" parent="Margin/Column"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+size_flags_vertical = 3
+bbcode_enabled = true
+text = "[color=#22d3ee][b]Spatial Orchestrator listo en modo Demo Godot 4.7.[/b][/color]
+Probá [b]▶ DEMO COMPLETA[/b], rotá entre Free Tiers con [b]⚡ Sim 429 Failover[/b], delegá tareas a Orca/OpenCode/T3Code o poblá MCP Apps en 3D."
+scroll_following = true
+
+[node name="SummaryLabel" type="Label" parent="Margin/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Backend: Auto · Tareas activas: 0 · Spatial Artifacts 3D: 0"
+clip_text = true
