@@ -1618,7 +1618,7 @@ bool OpenXRBdSpatialSensingExtension::_has_pending_future(FutureKind p_kind) con
 
 void OpenXRBdSpatialSensingExtension::_set_error(const String &p_msg, XrResult p_result) {
 	if (p_result != XR_SUCCESS && get_openxr_api().is_valid()) {
-		last_error = p_msg + " (" + get_openxr_api()->get_error_string((int64_t)p_result) + ")";
+		last_error = p_msg + String(" (") + get_openxr_api()->get_error_string((int64_t)p_result) + String(")");
 	} else {
 		last_error = p_msg;
 	}

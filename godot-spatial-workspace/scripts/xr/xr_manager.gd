@@ -265,8 +265,10 @@ func start_session() -> bool:
 	_setup_hand_visuals()
 	var spatial_env := _setup_spatial_environment()
 	if spatial_env != null and spatial_env.has_method("enable_demo_mode"):
-		# A real headset always drives the live pipeline.
-		spatial_env.call("enable_demo_mode", false)
+		# A real PICO Android headset with the native extension drives live sensors;
+		# otherwise keep Demo Mode available if enabled for desktop/PCVR testing.
+		var has_native_pico := OS.get_name() == "Android" and ClassDB.class_exists("OpenXRBdSpatialSensing")
+		spatial_env.call("enable_demo_mode", not has_native_pico and enable_spatial_demo_on_desktop)
 	if start_in_ar:
 		set_passthrough(true)
 	session_started.emit(runtime)

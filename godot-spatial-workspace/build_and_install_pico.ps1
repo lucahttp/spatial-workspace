@@ -1,0 +1,168 @@
+param(
+    [switch]$BuildOnly,
+    [switch]$InstallOnly,
+    [switch]$NoLaunch,
+    [switch]$CleanInstall
+)
+
+$ErrorActionPreference = "Stop"
+
+# Force JDK 17 (default PATH may point to JDK 25, which breaks Gradle)
+$Jdk17 = "C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot"
+if (Test-Path $Jdk17) {
+    $env:JAVA_HOME = $Jdk17
+}
+if ($env:JAVA_HOME) {
+    $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+}
+
+if (-not $env:ANDROID_HOME -or -not (Test-Path $env:ANDROID_HOME)) {
+    $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+}
+
+# Keep Gradle cache and temp files on D: to preserve C: space, and disable daemon hangs
+New-Item -ItemType Directory -Force -Path "D:\tools\gradle-cache", "D:\tools\tmp" | Out-Null
+$env:GRADLE_USER_HOME = "D:\tools\gradle-cache"
+$env:GRADLE_OPTS = "-Dorg.gradle.daemon=false"
+$env:TEMP = "D:\tools\tmp"
+$env:TMP = "D:\tools\tmp"
+
+$GodotExe = "D:\tools\godot\Godot_v4.7.2-stable_win64_console.exe"
+if (-not (Test-Path $GodotExe)) {
+    $Cmd = Get-Command godot4, godot -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Cmd) {
+        $GodotExe = $Cmd.Source
+    } else {
+        throw "No se encontro Godot 4.7.2 en D:\tools\godot\ ni en PATH."
+    }
+}
+
+$BuildToolsRoot = Join-Path $env:ANDROID_HOME "build-tools"
+$LatestBuildTools = Get-ChildItem $BuildToolsRoot -Directory -ErrorAction Stop |
+    Sort-Object { [version]$_.Name } |
+    Select-Object -Last 1
+if (-not $LatestBuildTools) {
+    throw "No se encontraron build-tools en $BuildToolsRoot"
+}
+
+$ZipAlign = Join-Path $LatestBuildTools.FullName "zipalign.exe"
+$ApkSigner = Join-Path $LatestBuildTools.FullName "apksigner.bat"
+$Keystore = "D:\tools\godot\editor_data\keystores\debug.keystore"
+$Adb = Join-Path $env:ANDROID_HOME "platform-tools\adb.exe"
+
+$BuildsDir = Join-Path $PSScriptRoot "builds\pico"
+$ApkPath = Join-Path $BuildsDir "SpatialWorkspace-Pico4Ultra.apk"
+
+if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
+    New-Item -ItemType Directory -Force -Path $BuildsDir | Out-Null
+
+    Write-Host "=== 1/4 Importando recursos Godot 4.7.2 ==="
+    & $GodotExe --headless --path $PSScriptRoot --import --quit
+    if ($LASTEXITCODE -ne 0) {
+        throw "Godot --import fallo con codigo $LASTEXITCODE"
+    }
+
+    $ExtCfg = Join-Path $PSScriptRoot ".godot\extension_list.cfg"
+    New-Item -ItemType Directory -Force -Path (Split-Path $ExtCfg -Parent) | Out-Null
+    $PicoExtLine = "res://addons/pico_openxr_spatial/pico_openxr_spatial.gdextension"
+    $ExistingLines = if (Test-Path $ExtCfg) { Get-Content $ExtCfg } else { @() }
+    if ($ExistingLines -notcontains $PicoExtLine) {
+        Add-Content -Path $ExtCfg -Value $PicoExtLine
+    }
+
+    Write-Host "=== 2/4 Exportando APK (PICO 4 Ultra) ==="
+    & $GodotExe --headless --verbose --path $PSScriptRoot --export-debug "PICO 4 Ultra" $ApkPath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ApkPath)) {
+        throw "Godot --export-debug fallo con codigo $LASTEXITCODE"
+    }
+
+    # Reclaim Gradle intermediate directory on C: (~865 MB) once the APK is packaged
+    $GradleIntermediates = Join-Path $PSScriptRoot "android\build\build"
+    if (Test-Path $GradleIntermediates) {
+        Remove-Item -Recurse -Force $GradleIntermediates
+    }
+
+    Write-Host "=== 3/4 Alineando APK con zipalign ==="
+    $AlignedApk = "$ApkPath.aligned"
+    & $ZipAlign -f -p 4 $ApkPath $AlignedApk
+    if ($LASTEXITCODE -ne 0) {
+        throw "zipalign fallo con codigo $LASTEXITCODE"
+    }
+    Move-Item -Force $AlignedApk $ApkPath
+
+    Write-Host "=== 4/4 Firmando y verificando APK ==="
+    & $ApkSigner sign `
+        --ks $Keystore `
+        --ks-pass pass:android `
+        --ks-key-alias androiddebugkey `
+        --key-pass pass:android `
+        $ApkPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "apksigner sign fallo con codigo $LASTEXITCODE"
+    }
+
+    & $ApkSigner verify --verbose $ApkPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "apksigner verify fallo con codigo $LASTEXITCODE"
+    }
+
+    Write-Host "APK listo: $ApkPath"
+}
+
+if ($BuildOnly) {
+    exit 0
+}
+
+if (-not (Test-Path $Adb)) {
+    throw "No se encontro adb.exe en $Adb"
+}
+
+$AdbLines = & $Adb devices -l
+$Authorized = @()
+$Unauthorized = @()
+foreach ($Line in $AdbLines) {
+    if ($Line -match "^(\S+)\s+device\b") {
+        $Authorized += $Matches[1]
+    } elseif ($Line -match "^(\S+)\s+unauthorized\b") {
+        $Unauthorized += $Matches[1]
+    }
+}
+
+if ($Authorized.Count -eq 0) {
+    Write-Host ""
+    Write-Host "No hay un visor PICO autorizado por ADB." -ForegroundColor Yellow
+    if ($Unauthorized.Count -gt 0) {
+        Write-Host "Dispositivo detectado sin autorizar ($($Unauthorized -join ', ')): ponete el visor y acepta el popup de huella RSA ('Permitir siempre desde esta computadora')." -ForegroundColor Yellow
+    } else {
+        Write-Host "Pasos en el visor PICO:"
+        Write-Host "  1. Ajustes -> General -> Acerca del dispositivo -> pulsa 7 veces en 'Numero de compilacion' / Software Version para activar Opciones de desarrollador."
+        Write-Host "  2. Ajustes -> Opciones de desarrollador -> activa 'Depuracion USB'."
+        Write-Host "  3. Conecta/reconecta el cable USB (en modo transferencia/ADB) y acepta el popup de depuracion USB en el visor."
+    }
+    Write-Host "Cuando aparezca en 'adb devices', ejecuta:"
+    Write-Host "  .\godot-spatial-workspace\build_and_install_pico.ps1 -InstallOnly"
+    exit 1
+}
+
+$TargetSerial = $Authorized[0]
+if ($CleanInstall) {
+    Write-Host "=== Limpiando instalacion previa en $TargetSerial ==="
+    $PrevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $Adb -s $TargetSerial uninstall com.spatialworkspace.pico 2>$null | Out-Null
+    $ErrorActionPreference = $PrevPref
+}
+
+Write-Host "=== Instalando APK en $TargetSerial ==="
+& $Adb -s $TargetSerial install -r $ApkPath
+if ($LASTEXITCODE -ne 0) {
+    throw "adb install fallo con codigo $LASTEXITCODE (prueba -CleanInstall si hay conflicto de firma)"
+}
+
+if (-not $NoLaunch) {
+    Write-Host "=== Iniciando Spatial Workspace en PICO ==="
+    & $Adb -s $TargetSerial shell am start -n com.spatialworkspace.pico/com.godot.game.GodotAppLauncher
+    if ($LASTEXITCODE -ne 0) {
+        throw "adb shell am start fallo con codigo $LASTEXITCODE"
+    }
+}

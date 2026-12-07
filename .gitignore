@@ -40,6 +40,7 @@ godot-spatial-workspace/assets/fonts/*.ttf
 # Compiled GDExtension binaries & thirdparty build clones
 godot-spatial-workspace/addons/pico_openxr_spatial/bin/
 godot-spatial-workspace/addons/pico_openxr_spatial/thirdparty/
+godot-spatial-workspace/addons/pico_openxr_spatial/src/*.os
 **/.sconsign.dblite
 **/__pycache__/
 *.pyc

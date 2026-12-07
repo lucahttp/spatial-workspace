@@ -1105,10 +1105,18 @@ func _apply_xr_layout(tween: Tween) -> void:
 		if node != null and _initial_transforms.has(node):
 			var initial_t: Transform3D = _initial_transforms[node]
 			_animate_node(tween, node, initial_t.origin, initial_t.basis.get_euler(), initial_t.basis.get_scale())
+	if _studio != null:
+		_studio.visible = false
+	if _preview != null:
+		_preview.visible = false
+	if _transcript != null:
+		_transcript.visible = true
 	if _orchestrator_hub != null:
 		_orchestrator_hub.visible = true
 	if _spatial_lab != null:
 		_spatial_lab.visible = true
+	if _orb != null:
+		_animate_node(tween, _orb, Vector3(0.0, 1.86, -1.08), Vector3.ZERO, Vector3.ONE)
 
 
 func _animate_node(tween: Tween, node: Node3D, target_pos: Vector3, target_rot: Vector3, target_scale: Vector3) -> void:
