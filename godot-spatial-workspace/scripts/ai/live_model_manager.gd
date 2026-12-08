@@ -57,7 +57,7 @@ const DEFAULT_MODELS: Dictionary = {
 
 const AVAILABLE_MODELS: Dictionary = {
 	Provider.MINIMAX: ["m3.1-flash", "MiniMax-M3.1-Flash", "MiniMax-Text-01"],
-	Provider.OPENAI_REALTIME: ["gpt-4o-realtime-preview", "gpt-4o-mini-realtime-preview"],
+	Provider.OPENAI_REALTIME: ["gpt-live-1", "gpt-4o-realtime-preview", "gpt-4o-mini-realtime-preview"],
 	Provider.DEEPSEEK: ["deepseek-chat", "deepseek-reasoner"],
 	Provider.MOCK_LOCAL: ["mock-voice-agent", "jarvis-offline"],
 	Provider.GEMINI: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash-live-001"],
@@ -75,6 +75,7 @@ const VOICES: Dictionary = {
 		{"id": "audiobook_female", "name": "Audiobook (Narradora Expresiva)"},
 	],
 	Provider.OPENAI_REALTIME: [
+		{"id": "marin", "name": "Marin (GPT Live Foundry)"},
 		{"id": "alloy", "name": "Alloy (Neutro y balanceado)"},
 		{"id": "echo", "name": "Echo (Cálido y conversacional)"},
 		{"id": "shimmer", "name": "Shimmer (Claro y expresivo)"},
@@ -297,9 +298,11 @@ func _check_environment_secrets() -> void:
 	var env_minimax_key := OS.get_environment("MINIMAX_API_KEY")
 	var env_minimax_group := OS.get_environment("MINIMAX_GROUP_ID")
 	var env_openai_key := OS.get_environment("OPENAI_API_KEY")
+	var env_foundry_key := OS.get_environment("AZURE_FOUNDRY_API_KEY")
 	var env_openai_model := OS.get_environment("OPENAI_REALTIME_MODEL")
 	var env_openai_voice := OS.get_environment("OPENAI_REALTIME_VOICE")
 	var env_openai_url := OS.get_environment("OPENAI_REALTIME_URL")
+	var env_foundry_url := OS.get_environment("AZURE_FOUNDRY_ENDPOINT")
 	var env_gemini_key := OS.get_environment("GEMINI_API_KEY")
 	var env_ark_key := OS.get_environment("ARK_API_KEY")
 
@@ -308,12 +311,20 @@ func _check_environment_secrets() -> void:
 		current_provider = Provider.MINIMAX
 	if not env_minimax_group.is_empty() and group_id.is_empty():
 		group_id = env_minimax_group
+	if not env_foundry_key.is_empty():
+		openai_api_key = env_foundry_key.strip_edges()
 	if not env_openai_key.is_empty():
 		if openai_api_key.is_empty():
-			openai_api_key = env_openai_key
+			openai_api_key = env_openai_key.strip_edges()
 		if api_key.is_empty():
-			api_key = env_openai_key
+			api_key = env_openai_key.strip_edges()
 			current_provider = Provider.OPENAI_REALTIME
+	if not env_foundry_url.is_empty():
+		openai_realtime_url = env_foundry_url.strip_edges()
+		if openai_realtime_model == "gpt-4o-realtime-preview":
+			openai_realtime_model = "gpt-live-1"
+		if openai_realtime_voice == "alloy":
+			openai_realtime_voice = "marin"
 	if not env_openai_model.is_empty():
 		openai_realtime_model = env_openai_model.strip_edges()
 	if not env_openai_voice.is_empty():
@@ -415,6 +426,25 @@ func _apply_dictionary_data(data: Dictionary) -> int:
 	if data.has("openai_realtime_url") and not str(data["openai_realtime_url"]).is_empty():
 		openai_realtime_url = str(data["openai_realtime_url"]).strip_edges()
 
+	var foundry_key: String = str(data.get("azure_foundry_api_key", data.get("foundry_api_key", ""))).strip_edges()
+	if not foundry_key.is_empty():
+		openai_api_key = foundry_key
+		if api_key.is_empty():
+			api_key = foundry_key
+			current_provider = Provider.OPENAI_REALTIME
+		count += 1
+	var foundry_ep: String = str(data.get("azure_foundry_endpoint", data.get("foundry_endpoint", ""))).strip_edges()
+	if not foundry_ep.is_empty():
+		openai_realtime_url = foundry_ep
+		if openai_realtime_model == "gpt-4o-realtime-preview":
+			openai_realtime_model = "gpt-live-1"
+		if openai_realtime_voice == "alloy":
+			openai_realtime_voice = "marin"
+		count += 1
+	if not openai_api_key.is_empty() and current_provider == Provider.OPENAI_REALTIME:
+		current_model = openai_realtime_model
+		voice_id = openai_realtime_voice
+
 	if data.has("gemini_api_key") and not str(data["gemini_api_key"]).is_empty():
 		if api_key.is_empty():
 			api_key = str(data["gemini_api_key"]).strip_edges()
@@ -474,6 +504,16 @@ func _parse_and_apply_env_text(text: String) -> int:
 				openai_realtime_voice = val
 			"OPENAI_REALTIME_URL":
 				openai_realtime_url = val
+			"AZURE_FOUNDRY_API_KEY":
+				openai_api_key = val
+				count += 1
+			"AZURE_FOUNDRY_ENDPOINT":
+				openai_realtime_url = val
+				if openai_realtime_model == "gpt-4o-realtime-preview":
+					openai_realtime_model = "gpt-live-1"
+				if openai_realtime_voice == "alloy":
+					openai_realtime_voice = "marin"
+				count += 1
 			"GEMINI_API_KEY":
 				if api_key.is_empty():
 					api_key = val
@@ -609,10 +649,13 @@ func process_user_turn(user_utterance: String) -> Dictionary:
 	}
 
 
-## Returns the dedicated OpenAI API key for GPT Live Direct (or env fallback).
+## Returns the dedicated OpenAI / Azure Foundry API key for GPT Live Direct (or env fallback).
 func get_openai_api_key() -> String:
 	if not openai_api_key.strip_edges().is_empty():
 		return openai_api_key.strip_edges()
+	var env_foundry: String = OS.get_environment("AZURE_FOUNDRY_API_KEY").strip_edges()
+	if not env_foundry.is_empty():
+		return env_foundry
 	var trimmed_key: String = api_key.strip_edges()
 	if not trimmed_key.is_empty() and (current_provider == Provider.OPENAI_REALTIME or trimmed_key.begins_with("sk-")):
 		return trimmed_key
@@ -622,16 +665,18 @@ func get_openai_api_key() -> String:
 ## Returns resolved GPT Live Realtime WebSocket settings.
 func get_openai_realtime_config() -> Dictionary:
 	var resolved_model: String = openai_realtime_model.strip_edges()
-	if current_provider == Provider.OPENAI_REALTIME and not current_model.strip_edges().is_empty():
-		resolved_model = current_model.strip_edges()
+	if current_provider == Provider.OPENAI_REALTIME:
+		var cm: String = current_model.strip_edges()
+		if cm.begins_with("gpt-live") or cm.begins_with("gpt-4o"):
+			resolved_model = cm
 	if resolved_model.is_empty():
-		resolved_model = "gpt-4o-realtime-preview"
+		resolved_model = "gpt-live-1" if not openai_realtime_url.strip_edges().is_empty() else "gpt-4o-realtime-preview"
 
 	var resolved_voice: String = openai_realtime_voice.strip_edges()
-	if current_provider == Provider.OPENAI_REALTIME and not voice_id.strip_edges().is_empty():
+	if current_provider == Provider.OPENAI_REALTIME and not voice_id.strip_edges().is_empty() and voice_id != "moss_audio":
 		resolved_voice = voice_id.strip_edges()
 	if resolved_voice.is_empty():
-		resolved_voice = "alloy"
+		resolved_voice = "marin" if resolved_model.begins_with("gpt-live") else "alloy"
 
 	var resolved_url: String = openai_realtime_url.strip_edges()
 	if resolved_url.is_empty() and current_provider == Provider.OPENAI_REALTIME and not custom_endpoint.strip_edges().is_empty():

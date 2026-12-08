@@ -197,11 +197,34 @@ func _run_checks() -> void:
 			gpt_client.call("handle_server_event", {"type": "response.done"})
 			await process_frame
 			_assert(got_turns.size() == 1 and got_turns[0] == "Hola PICO!", "GPT Live synthetic transcript assembly failed")
+
+			# Verify Microsoft Foundry gpt-live-1 LIVE_SESSIONS protocol mode
+			gpt_client.call("configure", "test-foundry-placeholder", "gpt-live-1", "marin", "", "https://example-foundry.services.ai.azure.com")
+			_assert(String(gpt_client.call("get_protocol_mode_name")) == "live_sessions", "gpt-live-1 should select live_sessions protocol mode")
+			_assert(String(gpt_client.call("get_target_url")) == "wss://example-foundry.services.ai.azure.com/openai/v1/live/sessions", "Foundry URL conversion failed")
+			var hdrs: PackedStringArray = gpt_client.call("build_handshake_headers")
+			_assert(hdrs.size() == 1 and hdrs[0] == "api-key: test-foundry-placeholder", "Azure Foundry handshake header must use api-key")
+			var start_payload: Dictionary = gpt_client.call("build_session_start_payload")
+			var start_sess: Dictionary = start_payload.get("session", {})
+			_assert(String(start_payload.get("type", "")) == "session.start" and String(start_sess.get("model", "")) == "gpt-live-1", "session.start payload invalid")
+			var got_delegations: Array[String] = []
+			gpt_client.connect("tool_call_received", func(cid: String, _n: String, _a: Dictionary) -> void: got_delegations.append(cid))
+			gpt_client.call("handle_server_event", {"type": "session.started", "session": {"id": "live_test"}})
+			_assert(bool(gpt_client.call("is_session_ready")), "session.started should mark session ready")
+			gpt_client.call("handle_server_event", {"type": "session.output_audio.delta", "delta": b64_audio})
+			gpt_client.call("handle_server_event", {"type": "session.output_transcript.delta", "delta": "Hola Foundry"})
+			gpt_client.call("handle_server_event", {"type": "session.output_transcript.done"})
+			gpt_client.call("handle_server_event", {"type": "session.delegation.created", "delegation": {"id": "dlg_test_1", "prompt": "Auditar workspace"}})
+			await process_frame
+			_assert(got_turns.size() == 2 and got_turns[1] == "Hola Foundry", "Foundry session.output_transcript failed")
+			_assert(got_delegations.has("dlg_test_1"), "session.delegation.created should trigger tool_call_received")
+
 			if orb != null:
 				orb.call("stop_voice_playback")
 
 	# 8. Live Provider API Parsers + File Viewer (CodeStudio) + Preview Viewer (WebPreview)
 	var BridgeScript := load("res://scripts/ai/agent_orchestrator_bridge.gd")
+	bridge.call("_apply_config_dict", {"backends": {"orca": {"base_url": "http://192.168.1.99:4100", "token": null}}})
 	bridge.call("configure_backend", "opencode", "http://192.168.1.99:4096/session", "demo-token")
 	var b_cfg: Dictionary = bridge.call("get_backend_config", "opencode")
 	_assert(String(b_cfg.get("base_url", "")) == "http://192.168.1.99:4096", "configure_backend failed to normalize base_url")

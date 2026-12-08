@@ -111,7 +111,9 @@ func _ready() -> void:
 	_refresh_all_ui()
 	_fetch_remote_models(_model_manager.current_provider)
 
-	var live_hint: String = "GPT-Live OpenAI listo (con API key)." if (_gpt_live != null and _gpt_live.has_credentials()) else "GPT-Live activo en modo Demo/Offline (agrega OPENAI_API_KEY para voz en vivo)."
+	var rt_cfg: Dictionary = _model_manager.get_openai_realtime_config()
+	var live_model_label: String = String(rt_cfg.get("model", "gpt-live-1"))
+	var live_hint: String = "GPT-Live listo (%s, con API key)." % live_model_label if (_gpt_live != null and _gpt_live.has_credentials()) else "GPT-Live activo en modo Demo/Offline (agrega OPENAI_API_KEY o AZURE_FOUNDRY_API_KEY)."
 	set_transcript([
 		"● " + live_hint,
 		"● Micrófono y VAD de hardware activos: habla o toca Iniciar.",

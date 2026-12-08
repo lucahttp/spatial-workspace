@@ -233,6 +233,7 @@ func _setup_voice_player() -> void:
 	_voice_stream = AudioStreamGenerator.new()
 	_voice_stream.mix_rate = VOICE_MIX_RATE
 	_voice_stream.buffer_length = 0.8
+	_voice_player.volume_db = -3.0
 	_voice_player.stream = _voice_stream
 
 

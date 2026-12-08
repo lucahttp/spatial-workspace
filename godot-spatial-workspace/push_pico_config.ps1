@@ -1,6 +1,8 @@
 param(
     [string]$HostIp = "",
     [switch]$LiveMode,
+    [string]$FoundryEndpoint = "",
+    [string]$KeyFile = "",
     [string]$OpenAiModel = "gpt-4o-realtime-preview",
     [string]$OpenAiVoice = "alloy",
     [int]$OpenCodePort = 4096,
@@ -33,6 +35,33 @@ if ([string]::IsNullOrWhiteSpace($HostIp)) {
     if ($first) { $HostIp = $first.IPAddress } else { $HostIp = "127.0.0.1" }
 }
 
+$resolvedEndpoint = $FoundryEndpoint.Trim()
+if ([string]::IsNullOrWhiteSpace($resolvedEndpoint) -and -not [string]::IsNullOrWhiteSpace($env:AZURE_FOUNDRY_ENDPOINT)) {
+    $resolvedEndpoint = $env:AZURE_FOUNDRY_ENDPOINT.Trim()
+}
+if ([string]::IsNullOrWhiteSpace($resolvedEndpoint) -and -not [string]::IsNullOrWhiteSpace($env:OPENAI_REALTIME_URL)) {
+    $resolvedEndpoint = $env:OPENAI_REALTIME_URL.Trim()
+}
+
+$resolvedKey = ""
+if (-not [string]::IsNullOrWhiteSpace($KeyFile)) {
+    if (-not (Test-Path $KeyFile)) {
+        throw "KeyFile not found: $KeyFile"
+    }
+    $resolvedKey = (Get-Content -Raw -Path $KeyFile -Encoding UTF8).Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:AZURE_FOUNDRY_API_KEY)) {
+    $resolvedKey = $env:AZURE_FOUNDRY_API_KEY.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) {
+    $resolvedKey = $env:OPENAI_API_KEY.Trim()
+}
+
+if (-not [string]::IsNullOrWhiteSpace($resolvedEndpoint) -and $OpenAiModel -eq "gpt-4o-realtime-preview") {
+    $OpenAiModel = "gpt-live-1"
+}
+if ($OpenAiModel -like "gpt-live*" -and $OpenAiVoice -eq "alloy") {
+    $OpenAiVoice = "marin"
+}
+
 $remoteDir = "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files"
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pico_cfg_" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempDir | Out-Null
@@ -44,15 +73,15 @@ try {
         backends = [ordered]@{
             opencode = [ordered]@{
                 base_url = ("http://{0}:{1}" -f $HostIp, $OpenCodePort)
-                token = ($env:OPENCODE_API_TOKEN | ForEach-Object { $_ })
+                token = if ($env:OPENCODE_API_TOKEN) { $env:OPENCODE_API_TOKEN.Trim() } else { "" }
             }
             t3code = [ordered]@{
                 base_url = ("http://{0}:{1}" -f $HostIp, $T3CodePort)
-                token = ($env:T3CODE_API_TOKEN | ForEach-Object { $_ })
+                token = if ($env:T3CODE_API_TOKEN) { $env:T3CODE_API_TOKEN.Trim() } else { "" }
             }
             orca = [ordered]@{
                 base_url = ("http://{0}:{1}" -f $HostIp, $OrcaPort)
-                token = ($env:ORCA_API_TOKEN | ForEach-Object { $_ })
+                token = if ($env:ORCA_API_TOKEN) { $env:ORCA_API_TOKEN.Trim() } else { "" }
             }
         }
     }
@@ -61,18 +90,21 @@ try {
     ($apiConfig | ConvertTo-Json -Depth 5) | Set-Content -Path $apiConfigPath -Encoding UTF8
 
     $secretsPath = $null
-    if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) {
+    if (-not [string]::IsNullOrWhiteSpace($resolvedKey)) {
         $secretsObj = [ordered]@{
-            openai_api_key = $env:OPENAI_API_KEY.Trim()
+            openai_api_key = $resolvedKey
             openai_realtime_model = $OpenAiModel
             openai_realtime_voice = $OpenAiVoice
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resolvedEndpoint)) {
+            $secretsObj["openai_realtime_url"] = $resolvedEndpoint
         }
         $secretsPath = Join-Path $tempDir "spatial_workspace_secrets.json"
         ($secretsObj | ConvertTo-Json -Depth 3) | Set-Content -Path $secretsPath -Encoding UTF8
     }
 
     Write-Host "Host IP: $HostIp | LiveMode: $([bool]$LiveMode) | Model: $OpenAiModel ($OpenAiVoice)"
-    Write-Host "OpenAI key from env present: $([bool]$secretsPath)"
+    Write-Host "Endpoint configured: $(-not [string]::IsNullOrWhiteSpace($resolvedEndpoint)) | API key present: $([bool]$secretsPath)"
 
     if ($DryRun) {
         Write-Host "[DryRun] Generated config in $tempDir without pushing to ADB."
@@ -87,7 +119,7 @@ try {
         & $adb push $secretsPath "$remoteDir/spatial_workspace_secrets.json"
         if ($LASTEXITCODE -ne 0) { throw "Failed to push spatial_workspace_secrets.json" }
     } else {
-        Write-Host "OPENAI_API_KEY env var not set; skipped spatial_workspace_secrets.json."
+        Write-Host "No API key provided via -KeyFile or env; skipped spatial_workspace_secrets.json."
     }
 
     Write-Host "Done. Config pushed to $remoteDir"

@@ -1,10 +1,13 @@
 class_name GptLiveClient
 extends Node
-## Direct OpenAI GPT Realtime (GPT Live) bidirectional WebSocket client.
+## Direct GPT Live / Realtime bidirectional WebSocket client.
 ##
-## Connects over WebSocketPeer to OpenAI's Realtime API (PCM16 24kHz mono),
-## streams hardware microphone frames, receives spatial voice deltas for
-## ThinkingOrb, and exposes workspace/provider function-calling tools.
+## Supports both:
+##   - LIVE_SESSIONS (`/openai/v1/live/sessions`, `gpt-live-1`, Microsoft Foundry & OpenAI Live)
+##   - REALTIME_V1 (`/v1/realtime`, `gpt-4o-realtime-preview`)
+##
+## Streams hardware PCM16 24kHz mono microphone audio, receives spatial voice
+## deltas for ThinkingOrb, and supports client delegation / function calling.
 
 signal connection_changed(connected: bool, status_text: String)
 signal speech_started()
@@ -16,19 +19,29 @@ signal assistant_turn_finished(full_text: String)
 signal tool_call_received(call_id: String, tool_name: String, arguments: Dictionary)
 signal error_occurred(message: String)
 
+enum ProtocolMode {
+	REALTIME_V1,
+	LIVE_SESSIONS,
+}
+
 const DEFAULT_REALTIME_MODEL := "gpt-4o-realtime-preview"
 const DEFAULT_REALTIME_VOICE := "alloy"
+const DEFAULT_LIVE_VOICE := "marin"
 const REALTIME_BASE_URL := "wss://api.openai.com/v1/realtime"
+const LIVE_SESSIONS_BASE_URL := "wss://api.openai.com/v1/live/sessions"
 const WS_BUFFER_BYTES := 1048576
+const LIVE_HEARTBEAT_INTERVAL_SEC := 0.08
+const LIVE_TRANSCRIPT_FLUSH_SEC := 0.85
 
 const DEFAULT_INSTRUCTIONS := (
 	"Eres el copiloto espacial GPT Live en el visor PICO 4 Ultra. "
 	+ "Responde en español claro, conciso y natural por voz. "
 	+ "Cuando el usuario pida delegar código, revisar repositorios, ver archivos o mostrar previews, "
-	+ "usa las herramientas delegate_agent_task, list_provider_files, open_file_viewer o control_workspace."
+	+ "delega la tarea al cliente o usa las herramientas disponibles."
 )
 
 var _ws: WebSocketPeer = null
+var _protocol_mode: ProtocolMode = ProtocolMode.REALTIME_V1
 var _api_key: String = ""
 var _model: String = DEFAULT_REALTIME_MODEL
 var _voice: String = DEFAULT_REALTIME_VOICE
@@ -38,12 +51,30 @@ var _custom_url: String = ""
 var _is_connected: bool = false
 var _is_connecting: bool = false
 var _session_configured: bool = false
+var _session_ready: bool = false
 var _status_text: String = "Desconectado"
 var _assistant_text_acc: String = ""
+var _user_text_acc: String = ""
+var _event_seq: int = 0
+var _last_audio_sent_sec: float = 0.0
+var _transcript_idle_sec: float = 0.0
+var _silent_chunk_b64: String = ""
+
+
+func _init() -> void:
+	_ensure_silent_chunk()
 
 
 func _ready() -> void:
+	_ensure_silent_chunk()
 	set_process(true)
+
+
+func _ensure_silent_chunk() -> void:
+	if _silent_chunk_b64.is_empty():
+		var empty_pcm := PackedByteArray()
+		empty_pcm.resize(1920)
+		_silent_chunk_b64 = Marshalls.raw_to_base64(empty_pcm)
 
 
 func configure(
@@ -53,14 +84,34 @@ func configure(
 	instructions: String = "",
 	custom_url: String = ""
 ) -> void:
+	_ensure_silent_chunk()
 	_api_key = api_key.strip_edges()
 	var m_clean: String = model.strip_edges()
 	_model = m_clean if not m_clean.is_empty() else DEFAULT_REALTIME_MODEL
+	_custom_url = custom_url.strip_edges()
+
+	var m_lower: String = _model.to_lower()
+	var u_lower: String = _custom_url.to_lower()
+	if (
+		m_lower.begins_with("gpt-live")
+		or u_lower.contains("/live/sessions")
+		or u_lower.contains(".services.ai.azure.com")
+		or u_lower.contains(".openai.azure.com")
+	):
+		_protocol_mode = ProtocolMode.LIVE_SESSIONS
+	else:
+		_protocol_mode = ProtocolMode.REALTIME_V1
+
 	var v_clean: String = voice.strip_edges()
-	_voice = v_clean if not v_clean.is_empty() else DEFAULT_REALTIME_VOICE
+	if v_clean.is_empty():
+		_voice = DEFAULT_LIVE_VOICE if _protocol_mode == ProtocolMode.LIVE_SESSIONS else DEFAULT_REALTIME_VOICE
+	elif _protocol_mode == ProtocolMode.LIVE_SESSIONS and v_clean == "moss_audio":
+		_voice = DEFAULT_LIVE_VOICE
+	else:
+		_voice = v_clean
+
 	var i_clean: String = instructions.strip_edges()
 	_instructions = i_clean if not i_clean.is_empty() else DEFAULT_INSTRUCTIONS
-	_custom_url = custom_url.strip_edges()
 
 
 func has_credentials() -> bool:
@@ -75,21 +126,58 @@ func is_live_connecting() -> bool:
 	return _is_connecting
 
 
+func is_session_ready() -> bool:
+	return _is_connected and _session_ready
+
+
+func get_protocol_mode_name() -> String:
+	return "live_sessions" if _protocol_mode == ProtocolMode.LIVE_SESSIONS else "realtime_v1"
+
+
 func get_status_text() -> String:
 	return _status_text
 
 
 func get_target_url() -> String:
 	if not _custom_url.is_empty():
-		return _custom_url
+		var u: String = _custom_url.trim_suffix("/")
+		if u.begins_with("https://"):
+			u = "wss://" + u.substr(8)
+		elif u.begins_with("http://"):
+			u = "ws://" + u.substr(7)
+		elif not u.contains("://"):
+			u = "wss://" + u
+		if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+			if u.contains("/live/sessions"):
+				return u
+			return u + "/openai/v1/live/sessions"
+		return u
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		return LIVE_SESSIONS_BASE_URL
 	return "%s?model=%s" % [REALTIME_BASE_URL, _model.uri_encode()]
+
+
+func build_handshake_headers() -> PackedStringArray:
+	var url_lower: String = get_target_url().to_lower()
+	if url_lower.contains(".azure.com"):
+		return PackedStringArray([
+			"api-key: %s" % _api_key,
+		])
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		return PackedStringArray([
+			"Authorization: Bearer %s" % _api_key,
+		])
+	return PackedStringArray([
+		"Authorization: Bearer %s" % _api_key,
+		"OpenAI-Beta: realtime=v1",
+	])
 
 
 func connect_live() -> bool:
 	if _is_connected or _is_connecting:
 		return true
 	if _api_key.is_empty():
-		_status_text = "Sin OPENAI_API_KEY (modo offline/demo)"
+		_status_text = "Sin API Key de GPT Live (modo offline/demo)"
 		connection_changed.emit(false, _status_text)
 		error_occurred.emit(_status_text)
 		return false
@@ -97,10 +185,7 @@ func connect_live() -> bool:
 	_ws = WebSocketPeer.new()
 	_ws.inbound_buffer_size = WS_BUFFER_BYTES
 	_ws.outbound_buffer_size = WS_BUFFER_BYTES
-	_ws.handshake_headers = PackedStringArray([
-		"Authorization: Bearer %s" % _api_key,
-		"OpenAI-Beta: realtime=v1",
-	])
+	_ws.handshake_headers = build_handshake_headers()
 
 	var url: String = get_target_url()
 	var err: Error = _ws.connect_to_url(url)
@@ -108,6 +193,7 @@ func connect_live() -> bool:
 		_ws = null
 		_is_connected = false
 		_is_connecting = false
+		_session_ready = false
 		_status_text = "Error conectando GPT Live (err=%d)" % err
 		connection_changed.emit(false, _status_text)
 		error_occurred.emit(_status_text)
@@ -115,8 +201,12 @@ func connect_live() -> bool:
 
 	_is_connecting = true
 	_session_configured = false
+	_session_ready = false
 	_assistant_text_acc = ""
-	_status_text = "Conectando GPT Live (%s)..." % _model
+	_user_text_acc = ""
+	_last_audio_sent_sec = 0.0
+	_transcript_idle_sec = 0.0
+	_status_text = "Conectando %s (%s)..." % [_model, get_protocol_mode_name()]
 	connection_changed.emit(false, _status_text)
 	return true
 
@@ -131,15 +221,27 @@ func disconnect_live() -> void:
 	_is_connected = false
 	_is_connecting = false
 	_session_configured = false
+	_session_ready = false
 	_assistant_text_acc = ""
+	_user_text_acc = ""
+	_last_audio_sent_sec = 0.0
+	_transcript_idle_sec = 0.0
 	_status_text = "Desconectado"
 	if was_active:
 		connection_changed.emit(false, _status_text)
 
 
 func send_pcm_chunk(pcm16_24khz: PackedByteArray) -> bool:
-	if not _is_connected or _ws == null or pcm16_24khz.is_empty():
+	if not _is_connected or not _session_ready or _ws == null or pcm16_24khz.is_empty():
 		return false
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		var ok: bool = _send_json({
+			"type": "session.input_audio.append",
+			"audio": Marshalls.raw_to_base64(pcm16_24khz),
+		})
+		if ok:
+			_last_audio_sent_sec = 0.0
+		return ok
 	return _send_json({
 		"type": "input_audio_buffer.append",
 		"audio": Marshalls.raw_to_base64(pcm16_24khz),
@@ -149,19 +251,29 @@ func send_pcm_chunk(pcm16_24khz: PackedByteArray) -> bool:
 func commit_audio_input() -> bool:
 	if not _is_connected or _ws == null:
 		return false
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		return true
 	return _send_json({"type": "input_audio_buffer.commit"})
 
 
 func cancel_response() -> bool:
 	if not _is_connected or _ws == null:
 		return false
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		return true
 	return _send_json({"type": "response.cancel"})
 
 
 func send_text_turn(text: String) -> bool:
 	var cleaned: String = text.strip_edges()
-	if not _is_connected or _ws == null or cleaned.is_empty():
+	if not _is_connected or not _session_ready or _ws == null or cleaned.is_empty():
 		return false
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		return _send_json({
+			"type": "session.commentary.append",
+			"delegation_id": null,
+			"content": "El usuario pidió: %s" % cleaned,
+		})
 	var created: bool = _send_json({
 		"type": "conversation.item.create",
 		"item": {
@@ -181,9 +293,18 @@ func send_text_turn(text: String) -> bool:
 
 
 func send_tool_output(call_id: String, output_payload: Variant) -> bool:
-	if not _is_connected or _ws == null or call_id.is_empty():
+	if not _is_connected or not _session_ready or _ws == null:
 		return false
 	var serialized: String = output_payload if output_payload is String else JSON.stringify(output_payload)
+	if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+		var dlg_id: Variant = call_id if not call_id.is_empty() else null
+		return _send_json({
+			"type": "session.commentary.append",
+			"delegation_id": dlg_id,
+			"content": serialized,
+		})
+	if call_id.is_empty():
+		return false
 	var ok: bool = _send_json({
 		"type": "conversation.item.create",
 		"item": {
@@ -195,6 +316,30 @@ func send_tool_output(call_id: String, output_payload: Variant) -> bool:
 	if not ok:
 		return false
 	return _send_json({"type": "response.create"})
+
+
+func build_session_start_payload() -> Dictionary:
+	_event_seq += 1
+	return {
+		"type": "session.start",
+		"event_id": "evt_start_%d" % _event_seq,
+		"session": {
+			"model": _model,
+			"instructions": _instructions,
+			"audio": {
+				"format": {
+					"type": "audio/pcm",
+					"rate": 24000,
+				},
+				"output": {
+					"voice": _voice,
+				},
+			},
+			"delegation": {
+				"type": "client",
+			},
+		},
+	}
 
 
 func build_session_update_payload() -> Dictionary:
@@ -275,23 +420,29 @@ func build_session_update_payload() -> Dictionary:
 	}
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _ws == null:
 		return
 	_ws.poll()
 	var state: WebSocketPeer.State = _ws.get_ready_state()
 	match state:
 		WebSocketPeer.STATE_OPEN:
-			if _is_connecting or not _is_connected:
-				_is_connecting = false
+			if not _session_configured:
 				_is_connected = true
-				_status_text = "GPT Live conectado (%s · %s)" % [_model, _voice]
-				if not _session_configured:
+				_session_configured = true
+				if _protocol_mode == ProtocolMode.LIVE_SESSIONS:
+					_is_connecting = true
+					_session_ready = false
+					_status_text = "Iniciando sesión %s..." % _model
+					_send_json(build_session_start_payload())
+				else:
+					_is_connecting = false
+					_session_ready = true
+					_status_text = "GPT Live conectado (%s · %s)" % [_model, _voice]
 					_send_json(build_session_update_payload())
-					_session_configured = true
-				connection_changed.emit(true, _status_text)
+					connection_changed.emit(true, _status_text)
 
-			while _ws.get_available_packet_count() > 0:
+			while _ws != null and _ws.get_available_packet_count() > 0:
 				var pkt: PackedByteArray = _ws.get_packet()
 				if not _ws.was_string_packet() or pkt.is_empty():
 					continue
@@ -299,6 +450,21 @@ func _process(_delta: float) -> void:
 				var parsed: Variant = JSON.parse_string(raw_text)
 				if parsed is Dictionary:
 					handle_server_event(parsed)
+
+			if _protocol_mode == ProtocolMode.LIVE_SESSIONS and _is_connected and _session_ready:
+				_last_audio_sent_sec += delta
+				if _last_audio_sent_sec >= LIVE_HEARTBEAT_INTERVAL_SEC:
+					_ensure_silent_chunk()
+					if _send_json({"type": "session.input_audio.append", "audio": _silent_chunk_b64}):
+						_last_audio_sent_sec = 0.0
+				if not _assistant_text_acc.is_empty():
+					_transcript_idle_sec += delta
+					if _transcript_idle_sec >= LIVE_TRANSCRIPT_FLUSH_SEC:
+						var flushed: String = _assistant_text_acc.strip_edges()
+						_assistant_text_acc = ""
+						_transcript_idle_sec = 0.0
+						if not flushed.is_empty():
+							assistant_turn_finished.emit(flushed)
 
 		WebSocketPeer.STATE_CLOSED:
 			var code: int = _ws.get_close_code()
@@ -308,6 +474,7 @@ func _process(_delta: float) -> void:
 			_is_connected = false
 			_is_connecting = false
 			_session_configured = false
+			_session_ready = false
 			if code != 1000 and code != -1 and not reason.is_empty():
 				_status_text = "Cerrado (%d: %s)" % [code, reason]
 				error_occurred.emit(_status_text)
@@ -322,33 +489,49 @@ func _process(_delta: float) -> void:
 func handle_server_event(event: Dictionary) -> void:
 	var ev_type: String = str(event.get("type", ""))
 	match ev_type:
+		"session.started":
+			_is_connecting = false
+			_is_connected = true
+			_session_ready = true
+			_last_audio_sent_sec = 0.0
+			_transcript_idle_sec = 0.0
+			_status_text = "GPT Live activo (%s · %s)" % [_model, _voice]
+			connection_changed.emit(true, _status_text)
 		"session.created", "session.updated":
 			_status_text = "GPT Live listo (%s · %s)" % [_model, _voice]
-		"input_audio_buffer.speech_started":
+		"input_audio_buffer.speech_started", "session.input_audio.speech_started":
 			_assistant_text_acc = ""
+			_transcript_idle_sec = 0.0
 			speech_started.emit()
-		"input_audio_buffer.speech_stopped":
+		"input_audio_buffer.speech_stopped", "session.input_audio.speech_stopped":
 			speech_stopped.emit()
-		"conversation.item.input_audio_transcription.completed":
-			var transcript: String = str(event.get("transcript", "")).strip_edges()
+		"session.input_transcript.delta":
+			var u_delta: String = str(event.get("delta", ""))
+			if not u_delta.is_empty():
+				_user_text_acc += u_delta
+		"conversation.item.input_audio_transcription.completed", "session.input_transcript.done", "session.input_transcript":
+			var transcript: String = str(event.get("transcript", event.get("delta", _user_text_acc))).strip_edges()
+			_user_text_acc = ""
 			if not transcript.is_empty():
 				user_transcript_received.emit(transcript)
-		"response.audio.delta", "response.output_audio.delta":
-			var b64: String = str(event.get("delta", ""))
+		"response.audio.delta", "response.output_audio.delta", "session.output_audio.delta":
+			var b64: String = str(event.get("delta", event.get("audio", "")))
 			if not b64.is_empty():
 				var pcm: PackedByteArray = Marshalls.base64_to_raw(b64)
 				if not pcm.is_empty():
 					audio_delta_received.emit(pcm)
-		"response.audio_transcript.delta", "response.output_audio_transcript.delta":
+		"response.audio_transcript.delta", "response.output_audio_transcript.delta", "session.output_transcript.delta":
 			var text_delta: String = str(event.get("delta", ""))
 			if not text_delta.is_empty():
 				_assistant_text_acc += text_delta
+				_transcript_idle_sec = 0.0
 				assistant_transcript_delta.emit(text_delta)
-		"response.audio_transcript.done", "response.output_audio_transcript.done":
-			var done_text: String = str(event.get("transcript", "")).strip_edges()
+		"response.audio_transcript.done", "response.output_audio_transcript.done", "session.output_transcript.done", "session.output_transcript":
+			var done_text: String = str(event.get("transcript", event.get("text", ""))).strip_edges()
 			if done_text.is_empty():
 				done_text = _assistant_text_acc.strip_edges()
 			_assistant_text_acc = ""
+			_transcript_idle_sec = 0.0
 			if not done_text.is_empty():
 				assistant_turn_finished.emit(done_text)
 		"response.function_call_arguments.done":
@@ -361,10 +544,28 @@ func handle_server_event(event: Dictionary) -> void:
 				args_dict = parsed_args
 			if not tool_name.is_empty():
 				tool_call_received.emit(call_id, tool_name, args_dict)
+		"session.delegation.created":
+			var dlg_var: Variant = event.get("delegation", null)
+			var dlg_id: String = str(event.get("delegation_id", ""))
+			var dlg_prompt: String = _user_text_acc.strip_edges()
+			if dlg_var is Dictionary:
+				var dlg_dict: Dictionary = dlg_var
+				if dlg_id.is_empty():
+					dlg_id = str(dlg_dict.get("id", ""))
+				if dlg_prompt.is_empty():
+					dlg_prompt = str(dlg_dict.get("prompt", dlg_dict.get("task", "")))
+			if dlg_prompt.is_empty():
+				dlg_prompt = "Tarea delegada por voz GPT Live"
+			tool_call_received.emit(dlg_id, "delegate_agent_task", {
+				"backend": "auto",
+				"role": "spatial_coder",
+				"prompt": dlg_prompt,
+			})
 		"response.done":
 			var left_text: String = _assistant_text_acc.strip_edges()
 			if not left_text.is_empty():
 				_assistant_text_acc = ""
+				_transcript_idle_sec = 0.0
 				assistant_turn_finished.emit(left_text)
 		"error":
 			var err_msg: String = "Error en GPT Live"

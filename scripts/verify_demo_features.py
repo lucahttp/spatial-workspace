@@ -142,7 +142,9 @@ def check_suite2_godot_contracts() -> None:
             "send_pcm_chunk",
             "send_text_turn",
             "send_tool_output",
+            "build_session_start_payload",
             "build_session_update_payload",
+            "build_handshake_headers",
             "handle_server_event",
         ],
         "scripts/audio/audio_capture_service.gd": [

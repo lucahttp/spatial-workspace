@@ -212,10 +212,19 @@ func load_api_config() -> Dictionary:
 	return get_all_backend_configs()
 
 
+static func _safe_str(d: Dictionary, key1: String, key2: String = "") -> String:
+	var v: Variant = d.get(key1, null)
+	if v == null and not key2.is_empty():
+		v = d.get(key2, null)
+	if v == null:
+		return ""
+	return str(v).strip_edges()
+
+
 func _apply_config_dict(data: Dictionary) -> void:
 	if data.has("live_mode"):
 		demo_mode = not bool(data.get("live_mode", false))
-	var host_ip: String = String(data.get("host_ip", data.get("orchestrator_host", ""))).strip_edges()
+	var host_ip: String = _safe_str(data, "host_ip", "orchestrator_host")
 	if not host_ip.is_empty():
 		configure_backend("opencode", "http://%s:4096" % host_ip)
 		configure_backend("t3code", "http://%s:3773" % host_ip)
@@ -227,14 +236,14 @@ func _apply_config_dict(data: Dictionary) -> void:
 		for b_key: String in BACKENDS.keys():
 			if bdict.has(b_key) and bdict[b_key] is Dictionary:
 				var entry: Dictionary = bdict[b_key]
-				var base_u: String = String(entry.get("base_url", entry.get("url", ""))).strip_edges()
-				var tok: String = String(entry.get("token", entry.get("api_key", ""))).strip_edges()
+				var base_u: String = _safe_str(entry, "base_url", "url")
+				var tok: String = _safe_str(entry, "token", "api_key")
 				configure_backend(b_key, base_u, tok)
 
 	# Flat alias keys convenience
 	for b_key: String in BACKENDS.keys():
-		var u_flat: String = String(data.get("%s_url" % b_key, "")).strip_edges()
-		var t_flat: String = String(data.get("%s_token" % b_key, "")).strip_edges()
+		var u_flat: String = _safe_str(data, "%s_url" % b_key)
+		var t_flat: String = _safe_str(data, "%s_token" % b_key)
 		if not u_flat.is_empty() or not t_flat.is_empty():
 			configure_backend(b_key, u_flat, t_flat)
 
