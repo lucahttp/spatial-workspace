@@ -385,6 +385,9 @@ func _on_mesh_block_updated(uuid: String, block_data: Dictionary) -> void:
 	else:
 		body = StaticBody3D.new()
 		body.name = "MeshBlock_" + uuid.left(12)
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.add_to_group("physical_room_mesh")
 		mesh_instance = MeshInstance3D.new()
 		mesh_instance.material_override = _get_active_material()
 		collision = CollisionShape3D.new()

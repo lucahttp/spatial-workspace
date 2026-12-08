@@ -33,9 +33,23 @@ func _ready() -> void:
 
 func _request_os_permissions() -> void:
 	if OS.get_name() == "Android":
+		var tree := get_tree()
+		if tree != null and tree.has_signal("on_request_permissions_result"):
+			if not tree.is_connected("on_request_permissions_result", _on_request_permissions_result):
+				tree.connect("on_request_permissions_result", _on_request_permissions_result)
 		var perms := OS.get_granted_permissions()
-		if not perms.has("android.permission.RECORD_AUDIO"):
+		if perms.has("android.permission.RECORD_AUDIO"):
+			permission_granted.emit(true)
+		else:
 			OS.request_permissions()
+
+
+func _on_request_permissions_result(permission: String, granted: bool) -> void:
+	if permission != "android.permission.RECORD_AUDIO":
+		return
+	permission_granted.emit(granted)
+	if granted and _mic_player != null and not _mic_player.playing:
+		_mic_player.play()
 
 
 func _setup_audio_bus() -> void:

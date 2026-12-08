@@ -135,6 +135,25 @@ func _run_checks() -> void:
 	var ply_res: Dictionary = spatial_env.call("export_local_room_ply", "smoke_demo_scan.ply")
 	_assert(bool(ply_res.get("ok", false)) and int(ply_res.get("bytes", 0)) > 0, "export_local_room_ply failed: %s" % str(ply_res))
 
+	# 6. Core XR Manipulation, Haptics, Hand Tip & Persistent XR Layout
+	var xr_mgr := main_inst.get_node_or_null("XRManager")
+	_assert(xr_mgr != null, "Missing XRManager node")
+	if xr_mgr != null:
+		_assert(xr_mgr.has_method("get_thumbstick"), "XRManager missing get_thumbstick")
+		_assert(xr_mgr.has_method("pulse_haptic"), "XRManager missing pulse_haptic")
+		_assert(xr_mgr.has_method("get_hand_index_tip_position"), "XRManager missing get_hand_index_tip_position")
+		var tip_info: Dictionary = xr_mgr.call("get_hand_index_tip_position", 1)
+		_assert(tip_info.has("active") and tip_info.has("position"), "get_hand_index_tip_position malformed")
+		var stick_val: Vector2 = xr_mgr.call("get_thumbstick", 1)
+		_assert(stick_val == Vector2.ZERO, "Inactive controller thumbstick should be ZERO")
+		xr_mgr.call("set_passthrough", false)
+
+	_assert(hub_panel.has_signal("drag_ended"), "SpatialPanel3D missing drag_ended signal")
+	_assert(bool(hub_panel.get("snap_to_room_surfaces")), "SpatialPanel3D snap_to_room_surfaces should default true")
+	_assert(bool(coord.call("save_xr_layout")), "Coordinator.save_xr_layout failed")
+	_assert(bool(coord.call("load_xr_layout")), "Coordinator.load_xr_layout failed")
+	coord.call("reset_xr_layout")
+
 	main_inst.queue_free()
 	for _j in range(3):
 		await process_frame

@@ -71,6 +71,14 @@ if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
     }
 
     Write-Host "=== 2/4 Exportando APK (PICO 4 Ultra) ==="
+    $ManifestPath = Join-Path $PSScriptRoot "android\build\src\main\AndroidManifest.xml"
+    if (Test-Path $ManifestPath) {
+        $ManifestText = Get-Content $ManifestPath -Raw
+        if ($ManifestText -notmatch "com\.picovr\.permission\.SPATIAL_DATA") {
+            $ManifestText = $ManifestText -replace '<application', "    <uses-permission android:name=`"com.picovr.permission.SPATIAL_DATA`" />`n    <application"
+            Set-Content -Path $ManifestPath -Value $ManifestText -Encoding UTF8 -NoNewline
+        }
+    }
     & $GodotExe --headless --verbose --path $PSScriptRoot --export-debug "PICO 4 Ultra" $ApkPath
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ApkPath)) {
         throw "Godot --export-debug fallo con codigo $LASTEXITCODE"

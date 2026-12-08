@@ -22,6 +22,7 @@ extends Node3D
 ##   * the window traffic lights live in the panel's own SubViewport
 
 signal close_requested()
+signal drag_ended()
 
 const GRIP_MIN_DISTANCE := 0.05
 
@@ -61,6 +62,7 @@ const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 @export var content_scene: PackedScene
 ## When set, the content shows only that view (used by detached panels).
 @export var content_solo_view := ""
+@export var snap_to_room_surfaces := true
 
 var _surface: MeshInstance3D
 var _collider: Area3D
@@ -141,6 +143,8 @@ func _bind_viewport_texture() -> void:
 	var viewport := get_node_or_null(viewport_path) as SubViewport
 	if viewport == null:
 		return
+	viewport.msaa_2d = Viewport.MSAA_2X
+	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var material := _surface.material_override as StandardMaterial3D
 	if material == null:
 		material = StandardMaterial3D.new()
@@ -148,6 +152,7 @@ func _bind_viewport_texture() -> void:
 		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_surface.material_override = material
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	material.albedo_texture = viewport.get_texture()
 
 
@@ -234,6 +239,8 @@ func _start_drag(hand: int, hit: Dictionary = {}) -> void:
 	_depth[hand] = _ray_depth(hand)
 	_offset[hand] = global_position - position
 	_set_affordance_dragging(true)
+	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
+		_xr_manager.call("pulse_haptic", hand, 110.0, 0.28, 0.045)
 	SpatialAudioScript.play_grab(get_tree(), global_position)
 
 
@@ -250,6 +257,7 @@ func _transition_to_single(hand: int) -> void:
 
 
 func _end_drag() -> void:
+	var ended_hand := _dragging_hand
 	if _dragging_hand >= 0:
 		_xr_manager.release_grip(_dragging_hand, self)
 	if _second_hand >= 0:
@@ -260,9 +268,12 @@ func _end_drag() -> void:
 	_depth.clear()
 	_offset.clear()
 	_set_affordance_dragging(false)
+	if ended_hand >= 0 and _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
+		_xr_manager.call("pulse_haptic", ended_hand, 110.0, 0.14, 0.028)
 	SpatialAudioScript.play_release(get_tree(), global_position)
 	# The pointer may still rest on a control: lift the panel again.
 	_update_elevation()
+	drag_ended.emit()
 
 
 ## Smoothly rotates the panel so its normal faces directly toward the user's headset.
@@ -289,21 +300,48 @@ func _set_affordance_dragging(value: bool) -> void:
 ## Moves the panel so the grip keeps its relative position on the panel,
 ## while smoothly orienting around yaw so it faces the user.
 func _update_single(hand: int, delta: float = 0.016) -> void:
+	if _xr_manager != null and _xr_manager.has_method("get_thumbstick"):
+		var stick: Vector2 = _xr_manager.call("get_thumbstick", hand)
+		if absf(stick.y) > 0.2:
+			_depth[hand] = clampf(float(_depth.get(hand, 1.2)) + stick.y * delta * 1.6, 0.42, 3.6)
+
 	var point := _point_on_drag_plane(hand)
 	if point.is_empty():
 		return
 	var offset: Vector3 = _offset.get(hand, Vector3.ZERO)
 	var point_position: Vector3 = point["position"]
-	global_position = point_position + offset
+	var target_pos: Vector3 = point_position + offset
+	var snapped_to_wall := false
 
-	# Natural arc: panel smoothly turns towards user as you move it around your space
-	var cam := get_viewport().get_camera_3d()
-	if cam != null:
-		var to_cam := cam.global_position - global_position
-		to_cam.y = 0.0
-		if to_cam.length_squared() > 0.04:
-			var target_yaw := atan2(to_cam.x, to_cam.z) + PI
-			rotation.y = lerp_angle(rotation.y, target_yaw, delta * 6.0)
+	if snap_to_room_surfaces and _xr_manager != null:
+		var origin := _xr_manager.get_aim_origin(hand)
+		var dir := _xr_manager.get_aim_direction(hand)
+		if dir.length_squared() > 0.0001 and get_world_3d() != null:
+			var room_q := PhysicsRayQueryParameters3D.create(origin, target_pos + dir.normalized() * 0.06, 0x0001)
+			room_q.collide_with_bodies = true
+			room_q.collide_with_areas = false
+			var room_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(room_q)
+			if not room_hit.is_empty():
+				var hit_pos: Vector3 = room_hit["position"]
+				var hit_normal: Vector3 = (room_hit["normal"] as Vector3).normalized()
+				if origin.distance_to(hit_pos) <= origin.distance_to(target_pos) + 0.04:
+					target_pos = hit_pos + hit_normal * 0.045
+					if absf(hit_normal.y) < 0.35 and (hit_normal.x * hit_normal.x + hit_normal.z * hit_normal.z) > 0.01:
+						var wall_yaw := atan2(hit_normal.x, hit_normal.z)
+						rotation.y = lerp_angle(rotation.y, wall_yaw, delta * 8.0)
+						snapped_to_wall = true
+
+	global_position = target_pos
+
+	if not snapped_to_wall:
+		# Natural arc: panel smoothly turns towards user as you move it around your space
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			var to_cam := cam.global_position - global_position
+			to_cam.y = 0.0
+			if to_cam.length_squared() > 0.04:
+				var target_yaw := atan2(to_cam.x, to_cam.z) + PI
+				rotation.y = lerp_angle(rotation.y, target_yaw, delta * 6.0)
 
 
 # --- Bimanual manipulation -------------------------------------------------
@@ -320,6 +358,9 @@ func _begin_bimanual() -> void:
 	_bimanual_start_scale = scale
 	_bimanual_start_rotation = rotation.y
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
+	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
+		_xr_manager.call("pulse_haptic", _dragging_hand, 120.0, 0.22, 0.04)
+		_xr_manager.call("pulse_haptic", _second_hand, 120.0, 0.22, 0.04)
 
 
 func _update_bimanual() -> void:

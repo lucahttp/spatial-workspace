@@ -1,29 +1,69 @@
 class_name XRHandVisuals
 extends Node3D
-## Renders the tracked OpenXR hand joints as small spheres for each hand.
-## Attach under XROrigin3D so the joint transforms (tracking space) line up.
-## Only visible while the runtime reports tracking data for that hand.
+## Renders articulated OpenXR hand joints, bone segments, and a pinch glow
+## indicator for each hand. Attach under XROrigin3D so tracking space aligns.
 
 const JOINT_COUNT := 26
 const HAND_PATHS := ["/user/hand_tracker/left", "/user/hand_tracker/right"]
+const BONE_PAIRS := [
+	[XRHandTracker.HAND_JOINT_WRIST, XRHandTracker.HAND_JOINT_THUMB_METACARPAL],
+	[XRHandTracker.HAND_JOINT_THUMB_METACARPAL, XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL],
+	[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL, XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL],
+	[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_THUMB_TIP],
+	[XRHandTracker.HAND_JOINT_WRIST, XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL],
+	[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL, XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL],
+	[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL, XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE],
+	[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE, XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL],
+	[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP],
+	[XRHandTracker.HAND_JOINT_WRIST, XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL],
+	[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL, XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL],
+	[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL, XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_INTERMEDIATE],
+	[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_INTERMEDIATE, XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_DISTAL],
+	[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP],
+	[XRHandTracker.HAND_JOINT_WRIST, XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL],
+	[XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL, XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_PROXIMAL],
+	[XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_PROXIMAL, XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_INTERMEDIATE],
+	[XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_INTERMEDIATE, XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_DISTAL],
+	[XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_RING_FINGER_TIP],
+	[XRHandTracker.HAND_JOINT_WRIST, XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL],
+	[XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL, XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL],
+	[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL, XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_INTERMEDIATE],
+	[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_INTERMEDIATE, XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL],
+	[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP],
+]
 
 var _meshes: Array[MultiMeshInstance3D] = []
+var _bones: Array[MultiMeshInstance3D] = []
+var _pinch_orbs: Array[MeshInstance3D] = []
+var _pinch_mats: Array[StandardMaterial3D] = []
 
 
 func _ready() -> void:
 	for i in HAND_PATHS.size():
 		var mmi := _make_hand_mesh()
-		mmi.name = "Hand%d" % i
+		mmi.name = "HandJoints%d" % i
 		add_child(mmi)
 		_meshes.append(mmi)
+
+		var bmi := _make_bone_mesh()
+		bmi.name = "HandBones%d" % i
+		add_child(bmi)
+		_bones.append(bmi)
+
+		var orb_data := _make_pinch_orb()
+		var orb := orb_data["mesh"] as MeshInstance3D
+		orb.name = "PinchOrb%d" % i
+		add_child(orb)
+		_pinch_orbs.append(orb)
+		_pinch_mats.append(orb_data["mat"] as StandardMaterial3D)
 
 
 func _make_hand_mesh() -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.012
-	sphere.height = 0.024
+	sphere.radius = 0.0075
+	sphere.height = 0.015
 	sphere.radial_segments = 8
 	sphere.rings = 4
 	mm.mesh = sphere
@@ -31,7 +71,8 @@ func _make_hand_mesh() -> MultiMeshInstance3D:
 
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_color = Color(0.35, 0.75, 1.0)
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = Color(0.35, 0.78, 1.0, 0.75)
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var mmi := MultiMeshInstance3D.new()
@@ -41,17 +82,101 @@ func _make_hand_mesh() -> MultiMeshInstance3D:
 	return mmi
 
 
+func _make_bone_mesh() -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.0042
+	cyl.bottom_radius = 0.0052
+	cyl.height = 1.0
+	cyl.radial_segments = 6
+	mm.mesh = cyl
+	mm.instance_count = BONE_PAIRS.size()
+
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = Color(0.28, 0.68, 0.96, 0.55)
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var bmi := MultiMeshInstance3D.new()
+	bmi.multimesh = mm
+	bmi.material_override = material
+	bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return bmi
+
+
+func _make_pinch_orb() -> Dictionary:
+	var mi := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.010
+	sphere.height = 0.020
+	sphere.radial_segments = 10
+	sphere.rings = 6
+	mi.mesh = sphere
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = Color(0.4, 0.9, 1.0, 0.3)
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	return {"mesh": mi, "mat": mat}
+
+
 func _process(_delta: float) -> void:
 	for i in HAND_PATHS.size():
-		_update_hand(_meshes[i], HAND_PATHS[i])
+		_update_hand(i, HAND_PATHS[i])
 
 
-func _update_hand(mmi: MultiMeshInstance3D, tracker_path: String) -> void:
+func _update_hand(idx: int, tracker_path: String) -> void:
+	var mmi := _meshes[idx]
+	var bmi := _bones[idx]
+	var orb := _pinch_orbs[idx]
+	var mat := _pinch_mats[idx]
 	var tracker := XRServer.get_tracker(tracker_path) as XRHandTracker
 	if tracker == null or not tracker.has_tracking_data:
 		mmi.visible = false
+		bmi.visible = false
+		orb.visible = false
 		return
 	mmi.visible = true
+	bmi.visible = true
+
 	var mm := mmi.multimesh
+	var joint_pos: Array[Vector3] = []
+	joint_pos.resize(JOINT_COUNT)
 	for joint in JOINT_COUNT:
-		mm.set_instance_transform(joint, tracker.get_hand_joint_transform(joint))
+		var xf := tracker.get_hand_joint_transform(joint)
+		mm.set_instance_transform(joint, xf)
+		joint_pos[joint] = xf.origin
+
+	var bm := bmi.multimesh
+	for b_idx in BONE_PAIRS.size():
+		var pair: Array = BONE_PAIRS[b_idx]
+		var a: Vector3 = joint_pos[int(pair[0])]
+		var b: Vector3 = joint_pos[int(pair[1])]
+		var delta_v := b - a
+		var length := delta_v.length()
+		if length < 0.001:
+			bm.set_instance_transform(b_idx, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), a))
+			continue
+		var y_axis := delta_v / length
+		var ref := Vector3.RIGHT if absf(y_axis.dot(Vector3.RIGHT)) < 0.9 else Vector3.FORWARD
+		var x_axis := y_axis.cross(ref).normalized()
+		var z_axis := x_axis.cross(y_axis).normalized()
+		var basis := Basis(x_axis, y_axis * length, z_axis)
+		bm.set_instance_transform(b_idx, Transform3D(basis, (a + b) * 0.5))
+
+	var thumb_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_THUMB_TIP]
+	var index_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
+	var pinch_dist := thumb_tip.distance_to(index_tip)
+	orb.position = (thumb_tip + index_tip) * 0.5
+	if pinch_dist < 0.065:
+		orb.visible = true
+		var t := clampf((0.035 - pinch_dist) / 0.025, 0.0, 1.0)
+		orb.scale = Vector3.ONE * lerpf(0.6, 1.35, t)
+		mat.albedo_color = Color(0.25, 0.95, 1.0, lerpf(0.25, 0.95, t)) if t < 0.7 else Color(0.3, 1.0, 0.6, 0.95)
+	else:
+		orb.visible = false

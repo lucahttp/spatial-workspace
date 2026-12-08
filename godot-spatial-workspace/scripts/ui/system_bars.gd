@@ -127,6 +127,8 @@ func _build_dock() -> void:
 ## The ViewportTexture of a hand written .tscn cannot resolve its viewport
 ## at runtime, so the texture is bound here instead.
 func _bind_texture(surface: MeshInstance3D, viewport: SubViewport) -> void:
+	viewport.msaa_2d = Viewport.MSAA_2X
+	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var material := surface.material_override as StandardMaterial3D
 	if material == null:
 		material = StandardMaterial3D.new()
@@ -134,6 +136,7 @@ func _bind_texture(surface: MeshInstance3D, viewport: SubViewport) -> void:
 		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		surface.material_override = material
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	material.albedo_texture = viewport.get_texture()
 
 

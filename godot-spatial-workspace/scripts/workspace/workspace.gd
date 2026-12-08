@@ -17,6 +17,8 @@ const ProviderRevolverScript := preload("res://scripts/ai/provider_revolver.gd")
 const AgentOrchestratorBridgeScript := preload("res://scripts/ai/agent_orchestrator_bridge.gd")
 const McpSpatialAppsRegistryScript := preload("res://scripts/ai/mcp_spatial_apps_registry.gd")
 
+const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
+
 ## Seconds between two steps of the full demo showcase.
 const DEMO_TOUR_STEP_DELAY := 1.8
 
@@ -114,6 +116,11 @@ func _ready() -> void:
 		_spatial_lab.close_requested.connect(func() -> void: _spatial_lab.visible = false)
 	if _orchestrator_hub != null and _orchestrator_hub.has_signal("close_requested"):
 		_orchestrator_hub.close_requested.connect(func() -> void: _orchestrator_hub.visible = false)
+
+	for panel_node in _xr_layout_panels().values():
+		var p3d := panel_node as Node3D
+		if p3d != null and p3d.has_signal("drag_ended"):
+			p3d.connect("drag_ended", _on_panel_drag_ended)
 
 	if _carousel != null:
 		if _carousel.has_signal("add_card_requested"):
@@ -536,10 +543,108 @@ func recenter() -> void:
 
 ## Resets all panels and entities back to their initial ergonomic positions.
 func reset_layout() -> void:
+	if current_profile == DeviceProfile.MR_XR_VR:
+		reset_xr_layout()
+		return
 	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub]:
 		if node != null and _initial_transforms.has(node):
 			node.transform = _initial_transforms[node]
 			node.visible = true
+	SpatialAudioScript.play_chime(get_tree())
+
+
+func _xr_layout_panels() -> Dictionary:
+	return {
+		"studio": _studio,
+		"preview": _preview,
+		"transcript": _transcript,
+		"spatial_lab": _spatial_lab,
+		"orchestrator_hub": _orchestrator_hub,
+	}
+
+
+func _on_panel_drag_ended() -> void:
+	if current_profile == DeviceProfile.MR_XR_VR:
+		save_xr_layout()
+
+
+func save_xr_layout() -> bool:
+	var data := {}
+	var panels := _xr_layout_panels()
+	for key: String in panels.keys():
+		var panel := panels[key] as Node3D
+		if panel == null:
+			continue
+		data[key] = {
+			"pos": [panel.position.x, panel.position.y, panel.position.z],
+			"rot": [panel.rotation.x, panel.rotation.y, panel.rotation.z],
+			"scale": [panel.scale.x, panel.scale.y, panel.scale.z],
+			"visible": panel.visible,
+		}
+	var f := FileAccess.open(XR_LAYOUT_SAVE_PATH, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(data, "\t"))
+	f.flush()
+	return true
+
+
+func load_xr_layout() -> bool:
+	if not FileAccess.file_exists(XR_LAYOUT_SAVE_PATH):
+		return false
+	var raw_txt := FileAccess.get_file_as_string(XR_LAYOUT_SAVE_PATH)
+	if raw_txt.is_empty():
+		return false
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return false
+	var data: Dictionary = parsed
+	var panels := _xr_layout_panels()
+	for key: String in panels.keys():
+		var panel := panels[key] as Node3D
+		if panel == null or not data.has(key):
+			continue
+		var entry_var: Variant = data[key]
+		if not (entry_var is Dictionary):
+			continue
+		var entry: Dictionary = entry_var
+		var pos_arr: Variant = entry.get("pos", null)
+		var rot_arr: Variant = entry.get("rot", null)
+		var scl_arr: Variant = entry.get("scale", null)
+		if pos_arr is Array and (pos_arr as Array).size() == 3:
+			var p: Array = pos_arr
+			panel.position = Vector3(float(p[0]), float(p[1]), float(p[2]))
+		if rot_arr is Array and (rot_arr as Array).size() == 3:
+			var r: Array = rot_arr
+			panel.rotation = Vector3(float(r[0]), float(r[1]), float(r[2]))
+		if scl_arr is Array and (scl_arr as Array).size() == 3:
+			var s: Array = scl_arr
+			panel.scale = Vector3(float(s[0]), float(s[1]), float(s[2]))
+		if entry.has("visible"):
+			panel.visible = bool(entry["visible"])
+	return true
+
+
+func reset_xr_layout() -> void:
+	if FileAccess.file_exists(XR_LAYOUT_SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(XR_LAYOUT_SAVE_PATH))
+	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _bars]:
+		if node != null and _initial_transforms.has(node):
+			node.transform = _initial_transforms[node]
+	if _studio != null:
+		_studio.visible = false
+	if _preview != null:
+		_preview.visible = false
+	if _transcript != null:
+		_transcript.visible = true
+	if _orchestrator_hub != null:
+		_orchestrator_hub.visible = true
+	if _spatial_lab != null:
+		_spatial_lab.visible = true
+	if _orb != null:
+		_orb.position = Vector3(0.0, 1.86, -1.08)
+		_orb.rotation = Vector3.ZERO
+		_orb.scale = Vector3.ONE
 	SpatialAudioScript.play_chime(get_tree())
 
 
@@ -1117,6 +1222,8 @@ func _apply_xr_layout(tween: Tween) -> void:
 		_spatial_lab.visible = true
 	if _orb != null:
 		_animate_node(tween, _orb, Vector3(0.0, 1.86, -1.08), Vector3.ZERO, Vector3.ONE)
+	if tween == null and FileAccess.file_exists(XR_LAYOUT_SAVE_PATH):
+		load_xr_layout()
 
 
 func _animate_node(tween: Tween, node: Node3D, target_pos: Vector3, target_rot: Vector3, target_scale: Vector3) -> void:

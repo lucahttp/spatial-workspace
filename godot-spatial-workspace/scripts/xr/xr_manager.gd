@@ -38,6 +38,8 @@ const INTERFACE_REALITYKIT := "RealityKit"
 ## trigger as float axes; the runtime converts the digital button for us.
 const ACTION_GRIP := "grip"
 const ACTION_TRIGGER := "trigger"
+const ACTION_PRIMARY := "primary"
+const ACTION_HAPTIC := "haptic"
 
 ## Tracker path used by the OpenXR runtime for the tracked hands.
 const HAND_TRACKER_PATH := "/user/hand_tracker/"
@@ -47,6 +49,10 @@ const SpatialEnvironmentScript := preload("res://scripts/xr/spatial_environment.
 ## Analog inputs above this threshold count as pressed.
 const GRIP_THRESHOLD := 0.55
 const TRIGGER_THRESHOLD := 0.55
+const PINCH_PRESS_DIST := 0.024
+const PINCH_RELEASE_DIST := 0.034
+const MIDDLE_PINCH_PRESS_DIST := 0.028
+const MIDDLE_PINCH_RELEASE_DIST := 0.038
 
 @export var auto_start_session := false
 @export var start_in_ar := false
@@ -63,6 +69,19 @@ var _grip_down: Array[bool] = [false, false]
 var _trigger_down: Array[bool] = [false, false]
 var _primary_down: Array[bool] = [false, false]
 var _grip_owners: Array = [null, null]
+
+# Cached WorldEnvironment settings for clean MR <-> VR restoration
+var _saved_env_valid: bool = false
+var _saved_bg_mode: int = Environment.BG_COLOR
+var _saved_bg_color: Color = Color(0.023, 0.031, 0.062, 1.0)
+var _saved_ambient_source: int = Environment.AMBIENT_SOURCE_COLOR
+
+# Adaptive aim smoothing per hand
+var _smooth_origin: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _smooth_dir: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _smooth_init: Array[bool] = [false, false]
+var _xr_origin_cached: XROrigin3D = null
+var _xr_camera_cached: XRCamera3D = null
 
 # Desktop simulation properties
 var _desktop_camera: Camera3D = null
@@ -92,30 +111,72 @@ func _process(delta: float) -> void:
 		return
 	if _controllers[0] == null and _controllers[1] == null:
 		_collect_controllers()
-		return
 	_process_xr_controllers()
+	_update_aim_smoothing(delta)
 
 
 func _process_xr_controllers() -> void:
 	for hand: int in [Hand.LEFT, Hand.RIGHT]:
 		var controller := _controllers[hand] as XRController3D
-		if controller == null:
-			continue
-		var grip := _read_grip(controller)
-		if grip != _grip_down[hand]:
-			_grip_down[hand] = grip
-			if not grip:
-				_grip_owners[hand] = null
-			grip_changed.emit(hand, grip)
-		var trigger := _read_trigger(controller)
-		if trigger != _trigger_down[hand]:
-			_trigger_down[hand] = trigger
-			trigger_changed.emit(hand, trigger)
-		var primary := controller.is_button_pressed("ax_button") or controller.is_button_pressed("primary_click")
-		if primary != _primary_down[hand]:
-			_primary_down[hand] = primary
-			if primary:
-				voice_trigger_pressed.emit()
+		if controller != null and controller.get_is_active():
+			var grip := _read_grip(controller)
+			if grip != _grip_down[hand]:
+				_grip_down[hand] = grip
+				if not grip:
+					_grip_owners[hand] = null
+				grip_changed.emit(hand, grip)
+			var trigger := _read_trigger(controller)
+			if trigger != _trigger_down[hand]:
+				_trigger_down[hand] = trigger
+				trigger_changed.emit(hand, trigger)
+			var primary := controller.is_button_pressed("ax_button") or controller.is_button_pressed("primary_click")
+			if primary != _primary_down[hand]:
+				_primary_down[hand] = primary
+				if primary:
+					voice_trigger_pressed.emit()
+		else:
+			_process_bare_hand_pinch(hand)
+
+
+func _process_bare_hand_pinch(hand: int) -> void:
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	var tracker := _hand_tracker(hand_name)
+	if tracker == null or not tracker.has_tracking_data:
+		if _grip_down[hand]:
+			_grip_down[hand] = false
+			_grip_owners[hand] = null
+			grip_changed.emit(hand, false)
+		if _trigger_down[hand]:
+			_trigger_down[hand] = false
+			trigger_changed.emit(hand, false)
+		return
+
+	var origin_xf := _world_origin_transform()
+	var thumb_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_THUMB_TIP).origin
+	var index_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+	var middle_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP).origin
+
+	var index_dist := thumb_pos.distance_to(index_pos)
+	var next_trigger := _trigger_down[hand]
+	if not next_trigger and index_dist < PINCH_PRESS_DIST:
+		next_trigger = true
+	elif next_trigger and index_dist > PINCH_RELEASE_DIST:
+		next_trigger = false
+	if next_trigger != _trigger_down[hand]:
+		_trigger_down[hand] = next_trigger
+		trigger_changed.emit(hand, next_trigger)
+
+	var middle_dist := thumb_pos.distance_to(middle_pos)
+	var next_grip := _grip_down[hand]
+	if not next_grip and middle_dist < MIDDLE_PINCH_PRESS_DIST:
+		next_grip = true
+	elif next_grip and middle_dist > MIDDLE_PINCH_RELEASE_DIST:
+		next_grip = false
+	if next_grip != _grip_down[hand]:
+		_grip_down[hand] = next_grip
+		if not next_grip:
+			_grip_owners[hand] = null
+		grip_changed.emit(hand, next_grip)
 
 
 func _process_desktop_controls(delta: float) -> void:
@@ -267,7 +328,10 @@ func start_session() -> bool:
 	if spatial_env != null and spatial_env.has_method("enable_demo_mode"):
 		# A real PICO Android headset with the native extension drives live sensors;
 		# otherwise keep Demo Mode available if enabled for desktop/PCVR testing.
-		var has_native_pico := OS.get_name() == "Android" and ClassDB.class_exists("OpenXRBdSpatialSensing")
+		var has_native_pico := false
+		if OS.get_name() == "Android" and Engine.has_singleton("OpenXRBdSpatialSensingExtension"):
+			var pico_ext: Object = Engine.get_singleton("OpenXRBdSpatialSensingExtension")
+			has_native_pico = pico_ext != null and bool(pico_ext.call("is_spatial_mesh_supported"))
 		spatial_env.call("enable_demo_mode", not has_native_pico and enable_spatial_demo_on_desktop)
 	if start_in_ar:
 		set_passthrough(true)
@@ -383,6 +447,10 @@ func set_passthrough(enabled: bool) -> bool:
 		if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in modes:
 			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 		viewport.transparent_bg = false
+		_restore_environment()
+	var floor_node := get_tree().root.find_child("FloorHorizon", true, false) as Node3D
+	if floor_node != null:
+		floor_node.visible = not enabled
 	_passthrough_enabled = enabled
 	passthrough_changed.emit(enabled)
 	return true
@@ -401,9 +469,29 @@ func _clear_environment() -> void:
 	var env := world_environment.environment
 	if env == null:
 		return
+	if not _saved_env_valid:
+		_saved_bg_mode = env.background_mode
+		_saved_bg_color = env.background_color
+		_saved_ambient_source = env.ambient_light_source
+		_saved_env_valid = true
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0, 0, 0, 0)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+
+
+func _restore_environment() -> void:
+	if not _saved_env_valid:
+		return
+	var node := get_tree().get_first_node_in_group("xr_environment")
+	var world_environment := node as WorldEnvironment
+	if world_environment == null:
+		return
+	var env := world_environment.environment
+	if env == null:
+		return
+	env.background_mode = _saved_bg_mode
+	env.background_color = _saved_bg_color
+	env.ambient_light_source = _saved_ambient_source
 
 
 # --- Origin / play space ---------------------------------------------------
@@ -473,7 +561,10 @@ func is_controller_active(hand: int) -> bool:
 	if runtime == Runtime.NONE:
 		return hand == Hand.RIGHT
 	var controller := get_controller(hand)
-	return controller != null and controller.get_is_active()
+	if controller != null and controller.get_is_active():
+		return true
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	return is_hand_tracking_active(hand_name)
 
 
 func is_grip_pressed(hand: int) -> bool:
@@ -532,10 +623,10 @@ func get_aim_origin(hand: int) -> Vector3:
 			if cam != null:
 				return cam.project_ray_origin(get_viewport().get_mouse_position())
 		return Vector3.ZERO
-	var controller := get_controller(hand)
-	if controller == null or not controller.get_is_active():
-		return Vector3.ZERO
-	return controller.global_position
+	if hand >= 0 and hand < 2 and _smooth_init[hand]:
+		return _smooth_origin[hand]
+	var raw := _raw_aim_ray(hand)
+	return raw.get("origin", Vector3.ZERO) as Vector3
 
 
 ## World space direction of the aim ray for the given hand.
@@ -546,10 +637,109 @@ func get_aim_direction(hand: int) -> Vector3:
 			if cam != null:
 				return cam.project_ray_normal(get_viewport().get_mouse_position())
 		return Vector3.ZERO
+	if hand >= 0 and hand < 2 and _smooth_init[hand]:
+		return _smooth_dir[hand]
+	var raw := _raw_aim_ray(hand)
+	return raw.get("direction", Vector3.ZERO) as Vector3
+
+
+## Thumbstick vector on the given XR controller (`Vector2.ZERO` when inactive).
+func get_thumbstick(hand: int) -> Vector2:
+	if runtime == Runtime.NONE:
+		return Vector2.ZERO
 	var controller := get_controller(hand)
 	if controller == null or not controller.get_is_active():
-		return Vector3.ZERO
-	return -controller.global_basis.z.normalized()
+		return Vector2.ZERO
+	return controller.get_vector2(ACTION_PRIMARY)
+
+
+## Triggers a short haptic pulse on an active XR controller.
+func pulse_haptic(hand: int, frequency: float = 120.0, amplitude: float = 0.2, duration_sec: float = 0.035) -> void:
+	if runtime == Runtime.NONE:
+		return
+	var controller := get_controller(hand)
+	if controller == null or not controller.get_is_active():
+		return
+	controller.trigger_haptic_pulse(ACTION_HAPTIC, frequency, clampf(amplitude, 0.0, 1.0), duration_sec, 0.0)
+
+
+## World-space index tip position from OpenXR hand tracking (when active).
+func get_hand_index_tip_position(hand: int) -> Dictionary:
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	var tracker := _hand_tracker(hand_name)
+	if tracker == null or not tracker.has_tracking_data:
+		return {"active": false, "position": Vector3.ZERO}
+	var origin_xf := _world_origin_transform()
+	var world_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+	return {"active": true, "position": world_pos}
+
+
+func _world_origin_transform() -> Transform3D:
+	if _xr_origin_cached == null or not is_instance_valid(_xr_origin_cached):
+		_xr_origin_cached = get_tree().root.find_child("XROrigin3D", true, false) as XROrigin3D
+	if _xr_origin_cached != null:
+		return _xr_origin_cached.global_transform
+	return Transform3D.IDENTITY
+
+
+func _xr_camera() -> XRCamera3D:
+	if _xr_camera_cached == null or not is_instance_valid(_xr_camera_cached):
+		_xr_camera_cached = get_tree().root.find_child("XRCamera3D", true, false) as XRCamera3D
+	return _xr_camera_cached
+
+
+func _raw_aim_ray(hand: int) -> Dictionary:
+	var controller := get_controller(hand)
+	if controller != null and controller.get_is_active():
+		return {
+			"active": true,
+			"origin": controller.global_position,
+			"direction": -controller.global_basis.z.normalized(),
+		}
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	var tracker := _hand_tracker(hand_name)
+	if tracker != null and tracker.has_tracking_data:
+		var origin_xf := _world_origin_transform()
+		var thumb_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_THUMB_TIP).origin
+		var index_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+		var pinch_mid := (thumb_pos + index_pos) * 0.5
+		var cam := _xr_camera()
+		var ray_dir := Vector3(0.0, 0.0, -1.0)
+		if cam != null:
+			var side := -0.18 if hand == Hand.LEFT else 0.18
+			var shoulder := cam.global_position + Vector3(0.0, -0.18, 0.0) + cam.global_basis.x * side
+			var delta_v := pinch_mid - shoulder
+			if delta_v.length_squared() > 0.0004:
+				ray_dir = delta_v.normalized()
+		return {
+			"active": true,
+			"origin": pinch_mid,
+			"direction": ray_dir,
+		}
+	return {"active": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+
+
+func _update_aim_smoothing(delta: float) -> void:
+	var dt := maxf(delta, 0.001)
+	for hand: int in [Hand.LEFT, Hand.RIGHT]:
+		var raw := _raw_aim_ray(hand)
+		if not bool(raw.get("active", false)):
+			_smooth_init[hand] = false
+			_smooth_origin[hand] = Vector3.ZERO
+			_smooth_dir[hand] = Vector3.ZERO
+			continue
+		var raw_origin: Vector3 = raw["origin"]
+		var raw_dir: Vector3 = raw["direction"]
+		if not _smooth_init[hand]:
+			_smooth_origin[hand] = raw_origin
+			_smooth_dir[hand] = raw_dir
+			_smooth_init[hand] = true
+			continue
+		var ang_speed := _smooth_dir[hand].angle_to(raw_dir) / dt
+		var alpha := clampf(ang_speed * 8.0 * dt + 0.24, 0.24, 0.90)
+		_smooth_origin[hand] = _smooth_origin[hand].lerp(raw_origin, alpha)
+		var blended := _smooth_dir[hand].lerp(raw_dir, alpha)
+		_smooth_dir[hand] = blended.normalized() if blended.length_squared() > 0.0001 else raw_dir
 
 
 func _read_grip(controller: XRController3D) -> bool:

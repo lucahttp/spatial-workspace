@@ -128,6 +128,8 @@ jobs:
           with open(p, 'r') as f: content = f.read()
           if 'android.permission.CAMERA' not in content:
               content = content.replace('<application', '    <uses-permission android:name=\"android.permission.CAMERA\" />\n    <application', 1)
+          if 'com.picovr.permission.SPATIAL_DATA' not in content:
+              content = content.replace('<application', '    <uses-permission android:name=\"com.picovr.permission.SPATIAL_DATA\" />\n    <application', 1)
           meta = '''
                   <!-- PICO 4 Ultra VR, Hand Tracking, Passthrough & SecureMR Support -->
                   <meta-data android:name=\"pvr.app.type\" android:value=\"vr\" />

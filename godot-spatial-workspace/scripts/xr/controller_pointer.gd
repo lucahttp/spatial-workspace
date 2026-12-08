@@ -94,6 +94,7 @@ func _setup_visuals() -> void:
 	ring_mesh.rings = 24
 	ring_mesh.ring_segments = 6
 	_reticle_ring.mesh = ring_mesh
+	_reticle_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 	_reticle_ring.material_override = _reticle_material
 	_reticle.add_child(_reticle_ring)
 
@@ -112,46 +113,59 @@ func _process(delta: float) -> void:
 
 	_reticle.visible = true
 	if _reticle_ring != null:
-		_reticle_ring.rotation.z += delta * 2.0
+		_reticle_ring.rotation.y += delta * 2.0
 
 	# Read trigger and grip states for reactive visual feedback
 	var trigger_down: bool = _controller.get_float("trigger") > 0.5 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("trigger")
 	var grip_down: bool = _controller.get_float("grip") > 0.5 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("grip")
 
-	# Update materials based on state
-	if grip_down:
-		# Grabbing/Moving mode: warm amber/cyan blend
-		_beam_material.albedo_color = Color(1.0, 0.7, 0.2, 0.75)
-		_reticle_material.albedo_color = Color(1.0, 0.8, 0.3, 0.95)
-	elif trigger_down:
-		# Active clicking pulse: intense electric glow
-		_beam_material.albedo_color = beam_color.lightened(0.4)
-		_reticle_material.albedo_color = reticle_color.lightened(0.4)
-	else:
-		# Idle hovering
-		_beam_material.albedo_color = beam_color
-		_reticle_material.albedo_color = reticle_color
-
-	# Raycast forward into physics world (collision mask 2 is spatial UI & panels, mask 1 is general)
+	# Raycast UI layer (0x0002) first, then physical room mesh layer (0x0001)
 	var space := get_world_3d().direct_space_state
 	var origin := global_position
 	var forward := -global_basis.z.normalized()
 	var target := origin + forward * max_length
 
-	var query := PhysicsRayQueryParameters3D.create(origin, target, 0x0002)
-	query.collide_with_areas = true
-	query.collide_with_bodies = true
-	var hit := space.intersect_ray(query)
+	var ui_query := PhysicsRayQueryParameters3D.create(origin, target, 0x0002)
+	ui_query.collide_with_areas = true
+	ui_query.collide_with_bodies = true
+	var hit: Dictionary = space.intersect_ray(ui_query)
+	var hit_room := false
+
+	if hit.is_empty():
+		var room_query := PhysicsRayQueryParameters3D.create(origin, target, 0x0001)
+		room_query.collide_with_areas = false
+		room_query.collide_with_bodies = true
+		hit = space.intersect_ray(room_query)
+		hit_room = not hit.is_empty()
+
+	# Update materials based on state & hit target
+	if grip_down:
+		_beam_material.albedo_color = Color(1.0, 0.7, 0.2, 0.75)
+		_reticle_material.albedo_color = Color(1.0, 0.8, 0.3, 0.95)
+	elif trigger_down:
+		_beam_material.albedo_color = beam_color.lightened(0.4)
+		_reticle_material.albedo_color = reticle_color.lightened(0.4)
+	elif hit_room:
+		_beam_material.albedo_color = Color(0.55, 0.65, 0.8, 0.45)
+		_reticle_material.albedo_color = Color(0.65, 0.78, 0.92, 0.70)
+	else:
+		_beam_material.albedo_color = beam_color
+		_reticle_material.albedo_color = reticle_color
 
 	var hit_distance := max_length
 	var hit_normal := -forward
 
 	if not hit.is_empty():
-		hit_distance = origin.distance_to(hit["position"])
-		_reticle.global_position = hit["position"]
-		hit_normal = hit["normal"]
+		var hit_pos: Vector3 = hit["position"]
+		hit_normal = (hit["normal"] as Vector3).normalized()
+		if hit_normal.length_squared() < 0.01:
+			hit_normal = -forward
+		hit_distance = origin.distance_to(hit_pos)
+		_reticle.global_position = hit_pos + hit_normal * 0.003
+		_reticle.global_basis = _basis_from_normal(hit_normal)
 	else:
 		_reticle.global_position = target
+		_reticle.global_basis = _basis_from_normal(-forward)
 
 	# Orient beam along -Z and position it midway between controller and hit
 	_beam_mesh.height = hit_distance
@@ -161,3 +175,11 @@ func _process(delta: float) -> void:
 	# Scale reticle slightly based on hit distance for consistent visual angular size
 	var reticle_scale := clampf(hit_distance * 0.8, 0.5, 2.5)
 	_reticle.scale = Vector3.ONE * reticle_scale
+
+
+static func _basis_from_normal(normal: Vector3) -> Basis:
+	var z_axis := normal.normalized()
+	var ref_up := Vector3.UP if absf(z_axis.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+	var x_axis := ref_up.cross(z_axis).normalized()
+	var y_axis := z_axis.cross(x_axis).normalized()
+	return Basis(x_axis, y_axis, z_axis).orthonormalized()

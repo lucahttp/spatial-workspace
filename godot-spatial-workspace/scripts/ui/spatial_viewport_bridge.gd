@@ -32,6 +32,9 @@ var _xr_manager: XRManagerScript
 var _hovering := false
 var _last_position := Vector2.ZERO
 var _trigger_down := false
+var _poke_down := false
+var _active_hand := -1
+var _scroll_cooldown := 0.0
 
 @onready var _camera: Camera3D = get_viewport().get_camera_3d()
 
@@ -45,11 +48,37 @@ func _ready() -> void:
 		push_warning("SpatialViewportBridge: no SubViewport assigned.")
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _viewport == null or _surface == null:
 		return
+	if _scroll_cooldown > 0.0:
+		_scroll_cooldown = maxf(0.0, _scroll_cooldown - delta)
+
+	# 1. Near-field direct finger poke takes priority over laser ray
+	var poke := _resolve_finger_poke()
+	if not poke.is_empty():
+		var poke_px: Vector2 = poke["pixels"]
+		_active_hand = int(poke["hand"])
+		_set_hovering(true)
+		_push_motion(poke_px)
+		var pressed: bool = bool(poke["pressed"])
+		if pressed != _poke_down:
+			_poke_down = pressed
+			_push_button(_last_position, pressed)
+			if pressed:
+				SpatialAudioScript.play_click(get_tree(), global_position)
+				if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
+					_xr_manager.call("pulse_haptic", _active_hand, 140.0, 0.22, 0.035)
+				clicked.emit()
+		return
+	elif _poke_down:
+		_poke_down = false
+		_push_button(_last_position, false)
+
+	# 2. Laser raycast pointer (XR controller / hand ray / desktop mouse)
 	var hit := _resolve_pointer()
 	if hit.is_empty():
+		_active_hand = -1
 		_set_hovering(false)
 		return
 	var world_position: Vector3 = hit["position"]
@@ -62,20 +91,56 @@ func _process(_delta: float) -> void:
 		0.5 - (local.y / size.y)
 	)
 	if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
+		_active_hand = -1
 		_set_hovering(false)
 		return
 	_set_hovering(true)
 	_push_motion(Vector2(uv.x * _viewport.size.x, uv.y * _viewport.size.y))
+	_process_thumbstick_scroll()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	# Desktop fallback: only if no XR manager is bound and this specific panel is hovered.
-	if _xr_manager == null and _hovering and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		_trigger_down = event.pressed
-		_push_button(_last_position, event.pressed)
+	if _xr_manager == null and _hovering and event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_trigger_down = mb.pressed
+			_push_button(_last_position, mb.pressed)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_push_wheel(mb.button_index, mb.factor if mb.factor > 0.0 else 1.0)
 
 
 # --- Pointer resolution ----------------------------------------------------
+
+func _resolve_finger_poke() -> Dictionary:
+	if _xr_manager == null or not _xr_manager.has_method("get_hand_index_tip_position"):
+		return {}
+	var size := _surface_size()
+	if size.x <= 0.0 or size.y <= 0.0:
+		return {}
+	for hand: int in [1, 0]:
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if not bool(tip_info.get("active", false)):
+			continue
+		var world_pos: Vector3 = tip_info.get("position", Vector3.ZERO)
+		var local := _surface.to_local(world_pos)
+		if local.z < -0.035 or local.z > 0.065:
+			continue
+		var uv := Vector2((local.x / size.x) + 0.5, 0.5 - (local.y / size.y))
+		if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
+			continue
+		var pressed := _poke_down
+		if not pressed and local.z <= 0.012:
+			pressed = true
+		elif pressed and local.z > 0.025:
+			pressed = false
+		return {
+			"hand": hand,
+			"pixels": Vector2(uv.x * _viewport.size.x, uv.y * _viewport.size.y),
+			"pressed": pressed,
+		}
+	return {}
+
 
 ## Returns the raycast hit on this panel, or an empty Dictionary.
 func _resolve_pointer() -> Dictionary:
@@ -101,10 +166,12 @@ func _resolve_pointer() -> Dictionary:
 			# Otherwise prefer right hand (1) if it hit, else left hand (0)
 			if chosen_hand < 0:
 				chosen_hand = 1 if candidate_hits.has(1) else candidate_hits.keys()[0]
+			_active_hand = chosen_hand
 			_sync_trigger(chosen_hand)
 			return candidate_hits[chosen_hand]
 
 	# No controller is pointing at the panel: drop any pending click.
+	_active_hand = -1
 	_sync_trigger(-1)
 	if _camera == null:
 		return {}
@@ -127,7 +194,41 @@ func _sync_trigger(hand: int) -> void:
 	_push_button(_last_position, pressed)
 	if pressed:
 		SpatialAudioScript.play_click(get_tree(), global_position)
+		if hand >= 0 and _xr_manager.has_method("pulse_haptic"):
+			_xr_manager.call("pulse_haptic", hand, 140.0, 0.22, 0.035)
 		clicked.emit()
+
+
+func _process_thumbstick_scroll() -> void:
+	if _xr_manager == null or _active_hand < 0 or _scroll_cooldown > 0.0:
+		return
+	if not _xr_manager.has_method("get_thumbstick"):
+		return
+	var stick: Vector2 = _xr_manager.call("get_thumbstick", _active_hand)
+	if absf(stick.y) <= 0.25:
+		return
+	_scroll_cooldown = 0.06
+	var btn_idx := MOUSE_BUTTON_WHEEL_UP if stick.y > 0.0 else MOUSE_BUTTON_WHEEL_DOWN
+	var factor := clampf(absf(stick.y) * 1.4, 0.4, 2.0)
+	_push_wheel(btn_idx, factor)
+
+
+func _push_wheel(button_idx: MouseButton, factor: float) -> void:
+	var wheel_press := InputEventMouseButton.new()
+	wheel_press.button_index = button_idx
+	wheel_press.pressed = true
+	wheel_press.factor = factor
+	wheel_press.position = _last_position
+	wheel_press.global_position = _last_position
+	_viewport.push_input(wheel_press, true)
+
+	var wheel_release := InputEventMouseButton.new()
+	wheel_release.button_index = button_idx
+	wheel_release.pressed = false
+	wheel_release.factor = factor
+	wheel_release.position = _last_position
+	wheel_release.global_position = _last_position
+	_viewport.push_input(wheel_release, true)
 
 
 ## Raycast against this panel's collider. Returns an empty Dictionary on a miss.
@@ -151,7 +252,7 @@ func _push_motion(pixels: Vector2) -> void:
 	motion.position = pixels
 	motion.global_position = pixels
 	motion.relative = pixels - _last_position
-	motion.button_mask = MOUSE_BUTTON_MASK_LEFT if _trigger_down else 0
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT if (_trigger_down or _poke_down) else 0
 	_last_position = pixels
 	_viewport.push_input(motion, true)
 
@@ -174,6 +275,8 @@ func _set_hovering(value: bool) -> void:
 	# otherwise the Controls never get a hover state.
 	if value:
 		_viewport.notify_mouse_entered()
+		if _xr_manager != null and _active_hand >= 0 and _xr_manager.has_method("pulse_haptic"):
+			_xr_manager.call("pulse_haptic", _active_hand, 160.0, 0.07, 0.02)
 	else:
 		_viewport.notify_mouse_exited()
 	hover_changed.emit(value)
