@@ -17,6 +17,8 @@ const CONFIG_PATH := "user://live_model_config.json"
 
 const EXTERNAL_CANDIDATE_PATHS := [
 	"user://live_model_config.json",
+	"user://spatial_workspace_secrets.json",
+	"/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/spatial_workspace_secrets.json",
 	"/sdcard/spatial_workspace_secrets.json",
 	"/sdcard/Download/spatial_secrets.json",
 	"/sdcard/Download/spatial_workspace_secrets.json",
@@ -107,6 +109,10 @@ var api_key: String = ""
 var group_id: String = "" # Needed for MiniMax accounts
 var voice_id: String = "moss_audio"
 var custom_endpoint: String = ""
+var openai_api_key: String = ""
+var openai_realtime_model: String = "gpt-4o-realtime-preview"
+var openai_realtime_voice: String = "alloy"
+var openai_realtime_url: String = ""
 var azure_resources: Dictionary = {}
 var system_prompt: String = "Eres Jarvis, el asistente de voz espacial de Spatial Workspace. Coordinas el estudio de código wZed, ejecutas scripts con Deno/Web y orquestas paneles 3D."
 var vad_enabled := true
@@ -291,6 +297,9 @@ func _check_environment_secrets() -> void:
 	var env_minimax_key := OS.get_environment("MINIMAX_API_KEY")
 	var env_minimax_group := OS.get_environment("MINIMAX_GROUP_ID")
 	var env_openai_key := OS.get_environment("OPENAI_API_KEY")
+	var env_openai_model := OS.get_environment("OPENAI_REALTIME_MODEL")
+	var env_openai_voice := OS.get_environment("OPENAI_REALTIME_VOICE")
+	var env_openai_url := OS.get_environment("OPENAI_REALTIME_URL")
 	var env_gemini_key := OS.get_environment("GEMINI_API_KEY")
 	var env_ark_key := OS.get_environment("ARK_API_KEY")
 
@@ -299,9 +308,18 @@ func _check_environment_secrets() -> void:
 		current_provider = Provider.MINIMAX
 	if not env_minimax_group.is_empty() and group_id.is_empty():
 		group_id = env_minimax_group
-	if not env_openai_key.is_empty() and api_key.is_empty():
-		api_key = env_openai_key
-		current_provider = Provider.OPENAI_REALTIME
+	if not env_openai_key.is_empty():
+		if openai_api_key.is_empty():
+			openai_api_key = env_openai_key
+		if api_key.is_empty():
+			api_key = env_openai_key
+			current_provider = Provider.OPENAI_REALTIME
+	if not env_openai_model.is_empty():
+		openai_realtime_model = env_openai_model.strip_edges()
+	if not env_openai_voice.is_empty():
+		openai_realtime_voice = env_openai_voice.strip_edges()
+	if not env_openai_url.is_empty():
+		openai_realtime_url = env_openai_url.strip_edges()
 	if not env_gemini_key.is_empty() and api_key.is_empty():
 		api_key = env_gemini_key
 		current_provider = Provider.GEMINI
@@ -385,10 +403,17 @@ func _apply_dictionary_data(data: Dictionary) -> int:
 		count += 1
 
 	if data.has("openai_api_key") and not str(data["openai_api_key"]).is_empty():
+		openai_api_key = str(data["openai_api_key"]).strip_edges()
 		if api_key.is_empty():
-			api_key = str(data["openai_api_key"]).strip_edges()
+			api_key = openai_api_key
 			current_provider = Provider.OPENAI_REALTIME
 		count += 1
+	if data.has("openai_realtime_model") and not str(data["openai_realtime_model"]).is_empty():
+		openai_realtime_model = str(data["openai_realtime_model"]).strip_edges()
+	if data.has("openai_realtime_voice") and not str(data["openai_realtime_voice"]).is_empty():
+		openai_realtime_voice = str(data["openai_realtime_voice"]).strip_edges()
+	if data.has("openai_realtime_url") and not str(data["openai_realtime_url"]).is_empty():
+		openai_realtime_url = str(data["openai_realtime_url"]).strip_edges()
 
 	if data.has("gemini_api_key") and not str(data["gemini_api_key"]).is_empty():
 		if api_key.is_empty():
@@ -438,10 +463,17 @@ func _parse_and_apply_env_text(text: String) -> int:
 				group_id = val
 				count += 1
 			"OPENAI_API_KEY":
+				openai_api_key = val
 				if api_key.is_empty():
 					api_key = val
 					current_provider = Provider.OPENAI_REALTIME
 				count += 1
+			"OPENAI_REALTIME_MODEL":
+				openai_realtime_model = val
+			"OPENAI_REALTIME_VOICE":
+				openai_realtime_voice = val
+			"OPENAI_REALTIME_URL":
+				openai_realtime_url = val
 			"GEMINI_API_KEY":
 				if api_key.is_empty():
 					api_key = val
@@ -479,6 +511,10 @@ func save_config() -> bool:
 		"group_id": group_id,
 		"voice_id": voice_id,
 		"custom_endpoint": custom_endpoint,
+		"openai_api_key": openai_api_key,
+		"openai_realtime_model": openai_realtime_model,
+		"openai_realtime_voice": openai_realtime_voice,
+		"openai_realtime_url": openai_realtime_url,
 		"azure_resources": azure_resources,
 		"system_prompt": system_prompt,
 		"vad_enabled": vad_enabled,
@@ -570,4 +606,41 @@ func process_user_turn(user_utterance: String) -> Dictionary:
 		"tool_arg": tool_arg,
 		"provider": PROVIDER_NAMES.get(current_provider, "Live"),
 		"voice": voice_id,
+	}
+
+
+## Returns the dedicated OpenAI API key for GPT Live Direct (or env fallback).
+func get_openai_api_key() -> String:
+	if not openai_api_key.strip_edges().is_empty():
+		return openai_api_key.strip_edges()
+	var trimmed_key: String = api_key.strip_edges()
+	if not trimmed_key.is_empty() and (current_provider == Provider.OPENAI_REALTIME or trimmed_key.begins_with("sk-")):
+		return trimmed_key
+	return OS.get_environment("OPENAI_API_KEY").strip_edges()
+
+
+## Returns resolved GPT Live Realtime WebSocket settings.
+func get_openai_realtime_config() -> Dictionary:
+	var resolved_model: String = openai_realtime_model.strip_edges()
+	if current_provider == Provider.OPENAI_REALTIME and not current_model.strip_edges().is_empty():
+		resolved_model = current_model.strip_edges()
+	if resolved_model.is_empty():
+		resolved_model = "gpt-4o-realtime-preview"
+
+	var resolved_voice: String = openai_realtime_voice.strip_edges()
+	if current_provider == Provider.OPENAI_REALTIME and not voice_id.strip_edges().is_empty():
+		resolved_voice = voice_id.strip_edges()
+	if resolved_voice.is_empty():
+		resolved_voice = "alloy"
+
+	var resolved_url: String = openai_realtime_url.strip_edges()
+	if resolved_url.is_empty() and current_provider == Provider.OPENAI_REALTIME and not custom_endpoint.strip_edges().is_empty():
+		resolved_url = custom_endpoint.strip_edges()
+
+	return {
+		"api_key": get_openai_api_key(),
+		"model": resolved_model,
+		"voice": resolved_voice,
+		"url": resolved_url,
+		"instructions": system_prompt,
 	}

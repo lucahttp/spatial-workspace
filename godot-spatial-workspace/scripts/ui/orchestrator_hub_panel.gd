@@ -21,6 +21,9 @@ const BUDGET_PRESETS := [1.00, 0.25, 0.00, 5.00]
 @onready var _btn_agent_orca: Button = %BtnAgentOrca
 @onready var _btn_agent_opencode: Button = %BtnAgentOpenCode
 @onready var _btn_agent_t3code: Button = %BtnAgentT3Code
+@onready var _btn_live_toggle: Button = %BtnLiveToggle
+@onready var _btn_check_apis: Button = %BtnCheckApis
+@onready var _btn_fetch_files: Button = %BtnFetchFiles
 @onready var _btn_task_coder: Button = %BtnTaskCoder
 @onready var _btn_task_research: Button = %BtnTaskResearch
 @onready var _btn_task_architect: Button = %BtnTaskArchitect
@@ -77,6 +80,10 @@ func bind_services(revolver: Object, bridge: Node, mcp_registry: Node3D, coordin
 			_bridge.connect("task_progress", _on_task_progress)
 		if not _bridge.is_connected("task_completed", _on_task_completed):
 			_bridge.connect("task_completed", _on_task_completed)
+		if _bridge.has_signal("backend_health_updated") and not _bridge.is_connected("backend_health_updated", _on_backend_health_updated):
+			_bridge.connect("backend_health_updated", _on_backend_health_updated)
+		if _bridge.has_signal("provider_files_received") and not _bridge.is_connected("provider_files_received", _on_provider_files_received):
+			_bridge.connect("provider_files_received", _on_provider_files_received)
 
 	if _mcp_registry != null:
 		if not _mcp_registry.is_connected("artifact_spawned", _on_artifact_spawned):
@@ -102,6 +109,9 @@ func _bind_buttons() -> void:
 	_btn_agent_orca.pressed.connect(func() -> void: _set_agent_backend("orca"))
 	_btn_agent_opencode.pressed.connect(func() -> void: _set_agent_backend("opencode"))
 	_btn_agent_t3code.pressed.connect(func() -> void: _set_agent_backend("t3code"))
+	_btn_live_toggle.pressed.connect(_on_live_toggle_pressed)
+	_btn_check_apis.pressed.connect(_on_check_apis_pressed)
+	_btn_fetch_files.pressed.connect(_on_fetch_files_pressed)
 
 	_btn_task_coder.pressed.connect(func() -> void: _dispatch_expert("spatial_coder", "Optimizar shader de oclusión MR y SpatialPanel3D"))
 	_btn_task_research.pressed.connect(func() -> void: _dispatch_expert("mcp_researcher", "Indexar OpenXR XR_BD_spatial_mesh + SecureMR NPU"))
@@ -262,6 +272,42 @@ func _on_artifacts_cleared() -> void:
 	_refresh_status()
 
 
+func _on_live_toggle_pressed() -> void:
+	if _bridge == null:
+		return
+	var next_live: bool = not bool(_bridge.call("is_live_mode"))
+	_bridge.call("set_live_mode", next_live)
+	_bridge.call("save_api_config", {})
+	_append_log("[color=#38bdf8]Modo Orquestador -> %s[/color]" % ("API LIVE" if next_live else "DEMO LOCAL"))
+	_refresh_status()
+
+
+func _on_check_apis_pressed() -> void:
+	if _bridge == null:
+		return
+	_bridge.call("check_backend_health", "all")
+	_append_log("[color=#94a3b8]Verificando salud de OpenCode / T3Code / Orca...[/color]")
+
+
+func _on_fetch_files_pressed() -> void:
+	var coord := _resolve_coordinator()
+	if coord != null and coord.has_method("open_provider_file_viewer"):
+		var backend_str: String = "auto"
+		if _bridge != null:
+			backend_str = String(_bridge.call("get_preferred_backend"))
+		coord.call("open_provider_file_viewer", backend_str)
+		_append_log("[color=#67e8f9]📂 Solicitando archivos de %s al Visor 3D...[/color]" % backend_str.to_upper())
+
+
+func _on_backend_health_updated(backend: String, online: bool, status_text: String) -> void:
+	var color_hex: String = "#34d399" if online else "#fbbf24"
+	_append_log("[color=%s]🔌 %s:[/color] %s" % [color_hex, backend.to_upper(), status_text])
+
+
+func _on_provider_files_received(backend: String, files: Array) -> void:
+	_append_log("[color=#a78bfa]📄 %s:[/color] %d archivos cargados en Visor" % [backend.to_upper(), files.size()])
+
+
 func _refresh_status() -> void:
 	if _revolver != null:
 		var cs: Dictionary = _revolver.call("get_cost_summary")
@@ -281,13 +327,18 @@ func _refresh_status() -> void:
 
 	var backend_str := "Auto"
 	var active_tasks := 0
+	var is_live := false
 	if _bridge != null:
 		backend_str = String(_bridge.call("get_preferred_backend")).to_upper()
 		active_tasks = int(_bridge.call("get_active_count"))
+		is_live = bool(_bridge.call("is_live_mode"))
 		_highlight_selected(_btn_agent_auto, backend_str == "AUTO")
 		_highlight_selected(_btn_agent_orca, backend_str == "ORCA")
 		_highlight_selected(_btn_agent_opencode, backend_str == "OPENCODE")
 		_highlight_selected(_btn_agent_t3code, backend_str == "T3CODE")
+		if _btn_live_toggle != null:
+			_btn_live_toggle.text = "Modo: API LIVE" if is_live else "Modo: Demo"
+			_highlight_selected(_btn_live_toggle, is_live)
 
 	var artifacts_count := 0
 	if _mcp_registry != null:

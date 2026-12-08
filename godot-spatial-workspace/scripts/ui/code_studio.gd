@@ -15,6 +15,7 @@ extends Control
 signal run_requested(file_name: String)
 signal view_docked(view_id: String, docked: bool)
 signal detach_view_requested(view_id: String)
+signal remote_file_requested(backend: String, file_path: String)
 
 const JS_KEYWORDS := [
 	"const", "let", "var", "function", "return", "if", "else", "for", "while",
@@ -22,6 +23,7 @@ const JS_KEYWORDS := [
 	"default", "async", "await", "try", "catch", "finally", "throw", "typeof",
 	"instanceof", "this", "null", "true", "false", "break", "continue", "switch",
 	"case", "delete", "void", "yield", "super",
+	"func", "signal", "enum", "match", "preload", "pass", "def", "None", "self",
 ]
 
 const JS_MEMBER_KEYWORDS := ["this", "super"]
@@ -60,6 +62,10 @@ var _active_file := "index.js"
 var _active_view := "editor"
 var _solo_view := ""
 var _undocked: Dictionary = {}
+var _files: Dictionary = FILES.duplicate()
+var _file_diffs: Dictionary = {}
+var _tabs_list: Array[String] = ["index.js", "spatial-card.js"]
+var _active_provider := "local"
 
 
 func _ready() -> void:
@@ -69,8 +75,8 @@ func _ready() -> void:
 	_build_tabs()
 	_build_view_buttons()
 	_explorer_list.clear()
-	for name in FILES.keys():
-		_explorer_list.add_item(name)
+	for file_key: String in _files.keys():
+		_explorer_list.add_item(file_key)
 	_explorer_list.item_selected.connect(_on_file_selected)
 	_run_button.pressed.connect(_on_run_pressed)
 	_set_file(_active_file)
@@ -80,7 +86,7 @@ func _ready() -> void:
 
 # --- Code editor -----------------------------------------------------------
 
-## JS syntax highlighting with the vaporwave palette.
+## JS & GDScript syntax highlighting with the vaporwave palette.
 func _build_highlighter() -> void:
 	var highlighter := CodeHighlighter.new()
 	for keyword in JS_KEYWORDS:
@@ -89,6 +95,8 @@ func _build_highlighter() -> void:
 		highlighter.add_member_keyword_color(keyword, COLOR_MEMBER)
 	highlighter.add_color_region("/*", "*/", COLOR_COMMENT)
 	highlighter.add_color_region("//", "", COLOR_COMMENT, true)
+	highlighter.add_color_region("##", "", COLOR_COMMENT, true)
+	highlighter.add_color_region("#", "", COLOR_COMMENT, true)
 	highlighter.add_color_region("`", "`", COLOR_STRING)
 	highlighter.add_color_region("\"", "\"", COLOR_STRING)
 	highlighter.add_color_region("'", "'", COLOR_STRING)
@@ -104,9 +112,10 @@ func _build_highlighter() -> void:
 func _build_tabs() -> void:
 	for child in _tabs.get_children():
 		child.queue_free()
-	for file_name in TABS:
+	for file_name: String in _tabs_list:
 		var tab := Button.new()
-		tab.text = file_name
+		tab.text = file_name.get_file()
+		tab.tooltip_text = file_name
 		tab.toggle_mode = true
 		tab.button_pressed = file_name == _active_file
 		tab.pressed.connect(_on_tab_pressed.bind(file_name))
@@ -141,22 +150,35 @@ func _on_tab_pressed(file_name: String) -> void:
 
 
 func _on_file_selected(index: int) -> void:
-	var file_name := _explorer_list.get_item_text(index)
+	var file_name: String = _explorer_list.get_item_text(index)
+	if not _files.has(file_name):
+		_active_file = file_name
+		_breadcrumbs.text = "%s > %s" % [_active_provider, file_name]
+		_status.text = "Cargando %s..." % file_name
+		remote_file_requested.emit(_active_provider, file_name)
+		return
 	_set_file(file_name)
 	_set_view("editor")
 
 
 func _set_file(file_name: String) -> void:
 	_active_file = file_name
-	var content: String = FILES.get(file_name, "")
-	_editor.text = content
+	var content: String = String(_files.get(file_name, ""))
+	var diff_text: String = String(_file_diffs.get(file_name, ""))
+	var combined: String = content
+	if not diff_text.is_empty():
+		combined = "%s\n\n// --- DIFF (%s) ---\n%s" % [content, _active_provider, diff_text]
+	_editor.editable = _active_provider == "local" and FILES.has(file_name)
+	_editor.text = combined
 	_editor.set_caret_line(0)
-	_breadcrumbs.text = "workspace > project > %s" % file_name
+	_breadcrumbs.text = "%s > %s" % [_active_provider, file_name]
 	for child in _tabs.get_children():
 		var button := child as Button
 		if button != null:
-			button.set_pressed_no_signal(button.text == file_name)
-	_status.text = "%s · %d líneas" % [file_name, content.split("\n").size()]
+			var target_id: String = button.tooltip_text if not button.tooltip_text.is_empty() else button.text
+			button.set_pressed_no_signal(target_id == file_name)
+	var tag: String = " [Solo lectura]" if not _editor.editable else ""
+	_status.text = "%s · %d líneas%s" % [file_name.get_file(), combined.split("\n").size(), tag]
 
 
 func _on_view_pressed(view: String) -> void:
@@ -190,7 +212,7 @@ func _set_view(view: String) -> void:
 func _on_run_pressed() -> void:
 	_run_button.text = "▶ Ejecutando..."
 	_terminal_output.append_text("[%s] $ node %s\n" % [_timestamp(), _active_file])
-	var lines: PackedStringArray = FILES.get(_active_file, "").split("\n")
+	var lines: PackedStringArray = String(_files.get(_active_file, "")).split("\n")
 	var count := 0
 	for line in lines:
 		var trimmed: String = line.strip_edges()
@@ -231,3 +253,55 @@ func is_view_docked(view_id: String) -> bool:
 
 func toggle_view_dock(view_id: String) -> void:
 	set_view_docked(view_id, is_view_docked(view_id))
+
+
+# --- Provider File Viewer API ----------------------------------------------
+
+## Replaces or merges the file list from OpenCode / T3Code / Orca in the Explorer view.
+func set_remote_files(files: Array, provider_label: String = "") -> void:
+	if not provider_label.strip_edges().is_empty():
+		_active_provider = provider_label.strip_edges()
+	if _explorer_list == null:
+		return
+	_explorer_list.clear()
+	for item: Variant in files:
+		var path_str: String = str(item).strip_edges()
+		if path_str.is_empty():
+			continue
+		_explorer_list.add_item(path_str)
+	if _breadcrumbs != null:
+		_breadcrumbs.text = "%s > %d archivos" % [_active_provider, _explorer_list.item_count]
+	if _status != null:
+		_status.text = "%s · %d archivos disponibles (toca uno para leer)" % [_active_provider, _explorer_list.item_count]
+	_set_view("explorer")
+
+
+## Opens a read-only file/diff returned by a remote coding provider in the viewer.
+func open_remote_file(file_path: String, content: String, diff_text: String = "", provider_label: String = "") -> void:
+	var clean_path: String = file_path.strip_edges()
+	if clean_path.is_empty():
+		return
+	if not provider_label.strip_edges().is_empty():
+		_active_provider = provider_label.strip_edges()
+	_files[clean_path] = content
+	if not diff_text.is_empty():
+		_file_diffs[clean_path] = diff_text
+	if not _tabs_list.has(clean_path):
+		_tabs_list.append(clean_path)
+		while _tabs_list.size() > 6:
+			_tabs_list.remove_at(0)
+		_build_tabs()
+	_set_file(clean_path)
+	_set_view("editor")
+
+
+func append_provider_log(text: String) -> void:
+	if _terminal_output != null:
+		_terminal_output.append_text("[%s] %s\n" % [_timestamp(), text])
+
+
+func get_loaded_file_paths() -> Array[String]:
+	var out: Array[String] = []
+	for k: String in _files.keys():
+		out.append(k)
+	return out

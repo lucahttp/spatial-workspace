@@ -154,6 +154,79 @@ func _run_checks() -> void:
 	_assert(bool(coord.call("load_xr_layout")), "Coordinator.load_xr_layout failed")
 	coord.call("reset_xr_layout")
 
+	# 7. GPT Live Direct + Audio Resampling + ThinkingOrb 3D Spatial Voice Playback
+	var AudioCaptureScript := load("res://scripts/audio/audio_capture_service.gd")
+	var stereo_buf := PackedVector2Array()
+	stereo_buf.resize(480)
+	for s_i in range(480):
+		stereo_buf[s_i] = Vector2(0.25, 0.25)
+	var pcm_24k: PackedByteArray = AudioCaptureScript.resample_stereo_to_pcm16_24k(stereo_buf, 48000.0)
+	_assert(pcm_24k.size() == 480, "Expected 480 bytes (240 mono Int16 frames at 24kHz), got %d" % pcm_24k.size())
+
+	var orb := main_inst.find_child("ThinkingOrb", true, false) as Node3D
+	_assert(orb != null and orb.has_method("push_pcm16_audio"), "ThinkingOrb missing push_pcm16_audio")
+	if orb != null:
+		orb.call("stop_voice_playback")
+		var pushed: int = int(orb.call("push_pcm16_audio", pcm_24k))
+		_assert(pushed == 240, "Expected 240 pushed PCM16 frames, got %d" % pushed)
+		orb.call("stop_voice_playback")
+		_assert(int(orb.call("get_queued_voice_frames")) == 0, "stop_voice_playback should clear queued voice frames")
+
+	var transcript_2d: Node = (coord.call("_get_transcript_2d") as Node) if coord.has_method("_get_transcript_2d") else null
+	if transcript_2d == null:
+		var t_panel := main_inst.find_child("TranscriptPanel", true, false)
+		if t_panel != null:
+			var t_vp := t_panel.get_node_or_null("PanelViewport")
+			if t_vp != null:
+				var t_host := t_vp.get_node_or_null("Content")
+				if t_host != null and t_host.get_child_count() > 0:
+					transcript_2d = t_host.get_child(0)
+	_assert(transcript_2d != null and transcript_2d.has_method("get_gpt_live_client"), "TranscriptPanel2D missing get_gpt_live_client")
+	if transcript_2d != null:
+		var gpt_client: Node = transcript_2d.call("get_gpt_live_client")
+		_assert(gpt_client != null, "GptLiveClient missing")
+		if gpt_client != null:
+			var session_cfg: Dictionary = gpt_client.call("build_session_update_payload")
+			var sess_inner: Dictionary = session_cfg.get("session", {})
+			_assert(String(sess_inner.get("input_audio_format", "")) == "pcm16", "GPT Live input_audio_format must be pcm16")
+			var got_turns: Array[String] = []
+			gpt_client.connect("assistant_turn_finished", func(t: String) -> void: got_turns.append(t))
+			var b64_audio: String = Marshalls.raw_to_base64(pcm_24k)
+			gpt_client.call("handle_server_event", {"type": "response.audio.delta", "delta": b64_audio})
+			gpt_client.call("handle_server_event", {"type": "response.output_audio_transcript.delta", "delta": "Hola PICO!"})
+			gpt_client.call("handle_server_event", {"type": "response.done"})
+			await process_frame
+			_assert(got_turns.size() == 1 and got_turns[0] == "Hola PICO!", "GPT Live synthetic transcript assembly failed")
+			if orb != null:
+				orb.call("stop_voice_playback")
+
+	# 8. Live Provider API Parsers + File Viewer (CodeStudio) + Preview Viewer (WebPreview)
+	var BridgeScript := load("res://scripts/ai/agent_orchestrator_bridge.gd")
+	bridge.call("configure_backend", "opencode", "http://192.168.1.99:4096/session", "demo-token")
+	var b_cfg: Dictionary = bridge.call("get_backend_config", "opencode")
+	_assert(String(b_cfg.get("base_url", "")) == "http://192.168.1.99:4096", "configure_backend failed to normalize base_url")
+	var parsed_task: Dictionary = BridgeScript.parse_live_task_response(
+		"opencode",
+		'{"parts":[{"type":"text","text":"Refactor listo"}],"files":["scripts/workspace/thinking_orb.gd"]}',
+		{"backend_name": "OpenCode"}
+	)
+	_assert(String(parsed_task.get("summary", "")) == "Refactor listo", "parse_live_task_response failed")
+	_assert((parsed_task.get("files", []) as Array).has("scripts/workspace/thinking_orb.gd"), "parse_live_task_response files missing")
+
+	var studio_2d: Node = coord.call("_find_code_studio_panel")
+	var preview_2d: Node = coord.call("_find_web_preview_panel")
+	_assert(studio_2d != null, "CodeStudio 2D panel missing")
+	_assert(preview_2d != null, "WebPreview 2D panel missing")
+	coord.call("open_provider_file_viewer", "opencode")
+	bridge.call("fetch_remote_file_content", "opencode", "scripts/workspace/thinking_orb.gd")
+	await process_frame
+	if studio_2d != null:
+		var loaded_paths: Array[String] = studio_2d.call("get_loaded_file_paths")
+		_assert(loaded_paths.has("scripts/workspace/thinking_orb.gd"), "CodeStudio failed to open local/provider file")
+	if preview_2d != null:
+		var last_prev: Dictionary = preview_2d.call("get_last_provider_preview")
+		_assert(not last_prev.is_empty(), "WebPreview last_provider_preview should be populated after tasks")
+
 	main_inst.queue_free()
 	for _j in range(3):
 		await process_frame

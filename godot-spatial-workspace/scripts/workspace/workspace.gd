@@ -194,6 +194,8 @@ func _connect_studio_content() -> void:
 			child.detach_view_requested.connect(detach_view)
 		if child.has_signal("run_requested"):
 			child.run_requested.connect(_on_run_requested)
+		if child.has_signal("remote_file_requested"):
+			child.remote_file_requested.connect(_on_remote_file_requested)
 
 
 ## Wires TranscriptPanel quick delegation buttons.
@@ -221,11 +223,7 @@ func _connect_transcript_content() -> void:
 		if child.has_signal("create_module_requested"):
 			child.connect("create_module_requested", func() -> void: add_reference_card("Nuevo Módulo 3D", "SPATIAL", "Generado por voz."))
 		if child.has_signal("list_vfs_requested"):
-			child.connect("list_vfs_requested", func() -> void:
-				if _studio != null:
-					_studio.visible = true
-				_status("Listando VFS...")
-			)
+			child.connect("list_vfs_requested", func() -> void: open_provider_file_viewer("auto"))
 		if child.has_signal("voice_command_submitted"):
 			child.connect("voice_command_submitted", _on_voice_command_submitted)
 		if child.has_signal("model_configured"):
@@ -244,6 +242,18 @@ func _connect_transcript_content() -> void:
 				if _orb != null and _orb.has_method("set_voice_level"):
 					_orb.set_voice_level(vol)
 			)
+		if child.has_signal("live_audio_delta_received"):
+			child.connect("live_audio_delta_received", func(pcm: PackedByteArray) -> void:
+				if _orb != null and _orb.has_method("push_pcm16_audio"):
+					_orb.call("push_pcm16_audio", pcm)
+			)
+		if child.has_signal("live_barge_in_requested"):
+			child.connect("live_barge_in_requested", func() -> void:
+				if _orb != null and _orb.has_method("stop_voice_playback"):
+					_orb.call("stop_voice_playback")
+			)
+		if child.has_signal("live_tool_call_requested"):
+			child.connect("live_tool_call_requested", _on_gpt_live_tool_call.bind(child))
 
 
 func _on_voice_command_submitted(utterance: String) -> void:
@@ -341,6 +351,10 @@ func _on_controller_voice_pressed() -> void:
 			var host := viewport.get_node_or_null("Content")
 			if host != null:
 				for child in host.get_children():
+					if child.has_method("trigger_voice_session"):
+						child.call("trigger_voice_session")
+						_status("Voz: Sesión GPT Live / Orbe activada")
+						return
 					if child.has_method("get_orchestrator"):
 						var orch: Object = child.get_orchestrator()
 						if orch != null:
@@ -806,9 +820,16 @@ func _setup_orchestrator_services() -> void:
 	if _agent_bridge == null or not is_instance_valid(_agent_bridge):
 		_agent_bridge = AgentOrchestratorBridgeScript.new()
 		_agent_bridge.name = "AgentOrchestratorBridge"
-		_agent_bridge.demo_mode = true
 		add_child(_agent_bridge)
 		_agent_bridge.set_revolver(_provider_revolver)
+		if _agent_bridge.has_signal("provider_files_received"):
+			_agent_bridge.connect("provider_files_received", _on_provider_files_received)
+		if _agent_bridge.has_signal("provider_file_content_received"):
+			_agent_bridge.connect("provider_file_content_received", _on_provider_file_content_received)
+		if _agent_bridge.has_signal("provider_preview_received"):
+			_agent_bridge.connect("provider_preview_received", _on_provider_preview_received)
+		if _agent_bridge.has_signal("task_completed"):
+			_agent_bridge.connect("task_completed", _on_bridge_task_completed_for_viewers)
 
 	if _mcp_registry == null or not is_instance_valid(_mcp_registry):
 		_mcp_registry = McpSpatialAppsRegistryScript.new()
@@ -1307,3 +1328,146 @@ func _find_xr_camera() -> XRCamera3D:
 	if matches.is_empty():
 		return null
 	return matches[0] as XRCamera3D
+
+
+# --- Provider File Viewer, Output Preview & GPT Live Tool Dispatch ---------
+
+func _find_code_studio_panel() -> Node:
+	if _studio == null or not is_instance_valid(_studio):
+		return null
+	var viewport := _studio.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return null
+	for child in host.get_children():
+		if child.has_method("set_remote_files"):
+			return child
+	return null
+
+
+func _find_web_preview_panel() -> Node:
+	if _preview == null or not is_instance_valid(_preview):
+		return null
+	var viewport := _preview.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return null
+	for child in host.get_children():
+		if child.has_method("display_provider_preview"):
+			return child
+	return null
+
+
+func open_provider_file_viewer(backend: String = "auto") -> void:
+	if _studio != null:
+		_studio.visible = true
+	if _agent_bridge != null and _agent_bridge.has_method("fetch_remote_files"):
+		_agent_bridge.call("fetch_remote_files", backend, "")
+	_status("Visor de Archivos abierto (%s)" % backend.to_upper())
+
+
+func open_provider_preview() -> void:
+	if _preview != null:
+		_preview.visible = true
+	_status("Preview de proveedor visible")
+
+
+func _on_remote_file_requested(backend: String, file_path: String) -> void:
+	if _agent_bridge != null and _agent_bridge.has_method("fetch_remote_file_content"):
+		_agent_bridge.call("fetch_remote_file_content", backend, file_path)
+
+
+func _on_provider_files_received(backend: String, files: Array) -> void:
+	var studio_2d := _find_code_studio_panel()
+	if studio_2d != null and studio_2d.has_method("set_remote_files"):
+		studio_2d.call("set_remote_files", files, backend)
+
+
+func _on_provider_file_content_received(backend: String, file_path: String, content: String, diff_text: String) -> void:
+	if _studio != null:
+		_studio.visible = true
+	var studio_2d := _find_code_studio_panel()
+	if studio_2d != null and studio_2d.has_method("open_remote_file"):
+		studio_2d.call("open_remote_file", file_path, content, diff_text, backend)
+	_status("Archivo abierto (%s): %s" % [backend, file_path.get_file()])
+
+
+func _on_provider_preview_received(payload: Dictionary) -> void:
+	var preview_2d := _find_web_preview_panel()
+	if preview_2d != null and preview_2d.has_method("display_provider_preview"):
+		var files_arg: Array = payload.get("files", [])
+		preview_2d.call(
+			"display_provider_preview",
+			String(payload.get("title", "Provider Result")),
+			String(payload.get("provider", "Agent")),
+			String(payload.get("body", "")),
+			String(payload.get("url", "")),
+			files_arg
+		)
+
+
+func _on_bridge_task_completed_for_viewers(task: Dictionary) -> void:
+	var studio_2d := _find_code_studio_panel()
+	if studio_2d != null and studio_2d.has_method("append_provider_log"):
+		studio_2d.call("append_provider_log", "[%s] %s · %s" % [
+			String(task.get("backend_name", "Agent")),
+			String(task.get("role", "")),
+			String(task.get("stage", "OK")),
+		])
+
+
+func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dictionary, transcript_panel: Node) -> void:
+	var tool_result: Dictionary = {"ok": false, "tool": tool_name}
+	match tool_name:
+		"delegate_agent_task":
+			if _agent_bridge != null:
+				var backend: String = String(arguments.get("backend", "auto"))
+				var role: String = String(arguments.get("role", "spatial_coder"))
+				var prompt: String = String(arguments.get("prompt", ""))
+				var dispatched: Dictionary = _agent_bridge.dispatch_expert_task(backend, role, prompt, _provider_revolver)
+				tool_result = {
+					"ok": true,
+					"task_id": String(dispatched.get("id", "")),
+					"backend": String(dispatched.get("backend_name", backend)),
+					"model": String(dispatched.get("model", "")),
+					"status": "dispatched",
+				}
+		"list_provider_files":
+			var list_backend: String = String(arguments.get("backend", "auto"))
+			var dir_arg: String = String(arguments.get("directory", ""))
+			if _studio != null:
+				_studio.visible = true
+			if _agent_bridge != null:
+				_agent_bridge.fetch_remote_files(list_backend, dir_arg)
+			tool_result = {"ok": true, "backend": list_backend, "viewer_opened": true}
+		"open_file_viewer":
+			var f_backend: String = String(arguments.get("backend", "auto"))
+			var f_path: String = String(arguments.get("file_path", ""))
+			if _studio != null:
+				_studio.visible = true
+			if _agent_bridge != null and not f_path.is_empty():
+				_agent_bridge.fetch_remote_file_content(f_backend, f_path)
+			tool_result = {"ok": true, "file_path": f_path}
+		"control_workspace":
+			var action_str: String = String(arguments.get("action", "recenter"))
+			if action_str == "recenter":
+				recenter()
+				tool_result = {"ok": true, "action": "recenter"}
+			elif action_str == "reset_layout":
+				reset_layout()
+				tool_result = {"ok": true, "action": "reset_layout"}
+			elif action_str == "open_preview":
+				open_provider_preview()
+				tool_result = {"ok": true, "action": "open_preview"}
+			elif action_str == "toggle_panel":
+				_on_workspace_action_requested("toggle_panel", arguments)
+				tool_result = {"ok": true, "action": "toggle_panel"}
+
+	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
+		var client: Variant = transcript_panel.call("get_gpt_live_client")
+		if client != null and client.has_method("send_tool_output"):
+			client.call("send_tool_output", call_id, tool_result)

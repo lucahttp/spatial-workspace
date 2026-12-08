@@ -74,6 +74,8 @@ var _counter_value := 0
 var _history: Array[String] = []
 var _history_index := -1
 var _selected_vfs_file := "index.js"
+var _vfs_files: Dictionary = {}
+var _last_provider_preview: Dictionary = {}
 
 const VFS_FILES: Dictionary = {
 	"index.js": "[color=#60a5fa]// Punto de entrada wZed Spatial App[/color]\n[color=#c084fc]import[/color] { SpatialAnchor, SceneNode } [color=#c084fc]from[/color] [color=#34d399]'wzed/spatial'[/color];\n\n[color=#c084fc]export default[/color] [color=#f59e0b]function[/color] [color=#38bdf8]initSpace[/color]() {\n  [color=#f59e0b]const[/color] anchor = [color=#c084fc]new[/color] SpatialAnchor({ position: [0, 1.4, -1.2] });\n  anchor.attach([color=#c084fc]new[/color] SceneNode([color=#34d399]'ReactiveCard'[/color]));\n  [color=#38bdf8]console[/color].log([color=#34d399]'[deno:v8] 3 anclajes compilados'[/color]);\n}",
@@ -202,30 +204,35 @@ func _log_console(bbcode_line: String) -> void:
 
 
 func _setup_vfs() -> void:
+	if _vfs_files.is_empty():
+		_vfs_files = VFS_FILES.duplicate()
 	if _vfs_file_list != null:
 		_vfs_file_list.clear()
-		for file in VFS_FILES.keys():
-			_vfs_file_list.add_item("📄 " + file)
-		_vfs_file_list.item_selected.connect(_on_vfs_file_selected)
+		for file_key: String in _vfs_files.keys():
+			_vfs_file_list.add_item("📄 " + file_key)
+		if not _vfs_file_list.item_selected.is_connected(_on_vfs_file_selected):
+			_vfs_file_list.item_selected.connect(_on_vfs_file_selected)
 		if _vfs_file_list.item_count > 0:
 			_vfs_file_list.select(0)
 			_on_vfs_file_selected(0)
 
-	if _execute_file_btn != null:
-		_execute_file_btn.pressed.connect(func() -> void:
-			SpatialAudioScript.play_click(get_tree())
-			run_file_requested.emit(_selected_vfs_file)
-			display_runner_output(_selected_vfs_file, "Ejecutado %s con compilación JIT V8" % _selected_vfs_file)
-		)
+	if _execute_file_btn != null and not _execute_file_btn.pressed.is_connected(_on_execute_vfs_pressed):
+		_execute_file_btn.pressed.connect(_on_execute_vfs_pressed)
+
+
+func _on_execute_vfs_pressed() -> void:
+	SpatialAudioScript.play_click(get_tree())
+	run_file_requested.emit(_selected_vfs_file)
+	display_runner_output(_selected_vfs_file, "Ejecutado %s en visor espacial" % _selected_vfs_file)
 
 
 func _on_vfs_file_selected(index: int) -> void:
 	if _vfs_file_list == null or _vfs_preview_text == null:
 		return
-	var item_text := _vfs_file_list.get_item_text(index).trim_prefix("📄 ")
+	var item_text: String = _vfs_file_list.get_item_text(index).trim_prefix("📄 ")
 	_selected_vfs_file = item_text
-	var info: String = VFS_FILES.get(item_text, "Sin información disponible.")
-	_vfs_preview_text.text = "[b]/workspace/%s:[/b]\n\n%s" % [item_text, info]
+	var info: String = String(_vfs_files.get(item_text, "Sin información disponible."))
+	_vfs_preview_text.text = "[b]%s:[/b]\n\n%s" % [item_text, info]
 
 
 # --- Browser Navigation -----------------------------------------------------
@@ -404,3 +411,69 @@ func display_search_results(query: String, custom_summary: String = "") -> void:
 
 	_log_console("[color=#38bdf8][browser:search][/color] Consulta web: [b]%s[/b]" % query)
 	_log_console("[color=#34d399][browser:results][/color] Desplegados resultados para \"%s\" vía DuckDuckGo / WebXR" % query)
+
+
+## Displays structured output / summaries / previews returned by T3Code, OpenCode, or Orca APIs.
+func display_provider_preview(
+	title: String,
+	provider_name: String,
+	body_text: String,
+	source_url: String = "",
+	file_list: Array = []
+) -> void:
+	var url_to_show: String = source_url.strip_edges() if not source_url.strip_edges().is_empty() else "provider://%s/preview" % provider_name.to_lower().replace(" ", "-")
+	_navigate_to(url_to_show, true, false)
+
+	if _live_badge != null:
+		_live_badge.text = "🤖 %s" % provider_name
+	if _title != null:
+		_title.text = title
+	if _summary != null:
+		_summary.text = body_text
+	if _widget_state != null:
+		_widget_state.text = "Proveedor: %s" % provider_name
+	if _hmr_status != null:
+		_hmr_status.text = "📡 %s Preview" % provider_name
+	if _status != null:
+		_status.text = "Preview de %s actualizado" % provider_name
+	if _progress != null:
+		_progress.value = 100
+
+	_log_console("[color=#38bdf8][%s][/color] [b]%s[/b]" % [provider_name, title])
+	if not body_text.is_empty():
+		_log_console(body_text.substr(0, 420))
+
+	if not file_list.is_empty():
+		var file_map: Dictionary = {}
+		for f_item: Variant in file_list:
+			var p: String = str(f_item).strip_edges()
+			if not p.is_empty():
+				file_map[p] = "Archivo reportado por %s.\nSelecciona este archivo en el Visor (CodeStudio) para inspeccionarlo." % provider_name
+		if not file_map.is_empty():
+			set_provider_files(file_map, provider_name)
+
+	_last_provider_preview = {
+		"title": title,
+		"provider": provider_name,
+		"body": body_text,
+		"url": url_to_show,
+		"files": file_list.duplicate(),
+	}
+
+
+## Populates the VFS / Files tab from a provider dictionary `{path: content_or_info}`.
+func set_provider_files(files_map: Dictionary, provider_name: String = "") -> void:
+	_vfs_files = files_map.duplicate()
+	if _vfs_file_list != null:
+		_vfs_file_list.clear()
+		for file_key: String in _vfs_files.keys():
+			_vfs_file_list.add_item("📄 " + file_key)
+		if _vfs_file_list.item_count > 0:
+			_vfs_file_list.select(0)
+			_on_vfs_file_selected(0)
+	if not provider_name.is_empty() and _hmr_status != null:
+		_hmr_status.text = "📦 Archivos: %s (%d)" % [provider_name, _vfs_files.size()]
+
+
+func get_last_provider_preview() -> Dictionary:
+	return _last_provider_preview.duplicate(true)

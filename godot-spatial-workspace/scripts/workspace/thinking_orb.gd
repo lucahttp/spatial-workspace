@@ -107,6 +107,8 @@ const BASE_CLONE_RADIUS := 0.064
 const MAX_CLONE_EXPANSION := 0.038
 const INTERACTION_DISTANCE := 0.75
 const MAX_TILT_RAD := 0.65
+const VOICE_MIX_RATE := 24000.0
+const VOICE_MAX_QUEUED_FRAMES := 720000
 
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
@@ -164,6 +166,11 @@ var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
 var _trigger_consumed := [false, false]
 var _voice_energy := 0.0
+var _voice_player: AudioStreamPlayer3D
+var _voice_stream: AudioStreamGenerator
+var _voice_queue: PackedVector2Array = PackedVector2Array()
+var _voice_queue_head: int = 0
+var _voice_was_playing: bool = false
 
 
 ## Sets the live microphone voice volume level (0.0 to 1.0) from AudioCaptureService
@@ -211,6 +218,22 @@ func _setup_nodes() -> void:
 	_setup_rings()
 	_setup_particles()
 	_setup_light()
+	_setup_voice_player()
+
+
+func _setup_voice_player() -> void:
+	_voice_player = get_node_or_null("VoicePlayer3D") as AudioStreamPlayer3D
+	if _voice_player == null:
+		_voice_player = AudioStreamPlayer3D.new()
+		_voice_player.name = "VoicePlayer3D"
+		_voice_player.unit_size = 2.0
+		_voice_player.max_distance = 10.0
+		_voice_player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(_voice_player)
+	_voice_stream = AudioStreamGenerator.new()
+	_voice_stream.mix_rate = VOICE_MIX_RATE
+	_voice_stream.buffer_length = 0.8
+	_voice_player.stream = _voice_stream
 
 
 func _setup_projected_rings() -> void:
@@ -420,6 +443,7 @@ func _setup_materials() -> void:
 func _process(delta: float) -> void:
 	if not is_inside_tree():
 		return
+	_pump_voice_playback(delta)
 	_update_physics_spring(delta)
 	_update_proximity_and_pointer()
 	_update_visuals(delta)
@@ -698,3 +722,83 @@ func _apply_state(target: State, immediate: bool) -> void:
 	if immediate:
 		_bounce_scale = 1.0
 		_bounce_velocity = 0.0
+
+
+## Queues mono PCM16 24kHz little-endian audio bytes from GPT Live into the 3D spatial speaker.
+func push_pcm16_audio(pcm16_24khz: PackedByteArray) -> int:
+	var byte_len: int = pcm16_24khz.size()
+	var sample_count: int = int(byte_len / 2)
+	if sample_count <= 0:
+		return 0
+
+	var old_avail: int = _voice_queue.size() - _voice_queue_head
+	if old_avail + sample_count > VOICE_MAX_QUEUED_FRAMES:
+		_voice_queue.clear()
+		_voice_queue_head = 0
+		old_avail = 0
+
+	var write_offset: int = _voice_queue.size()
+	_voice_queue.resize(write_offset + sample_count)
+	for i in range(sample_count):
+		var lo: int = pcm16_24khz[i * 2]
+		var hi: int = pcm16_24khz[i * 2 + 1]
+		var raw_s: int = lo | (hi << 8)
+		if raw_s >= 32768:
+			raw_s -= 65536
+		var val: float = clampf(float(raw_s) / 32768.0, -1.0, 1.0)
+		_voice_queue[write_offset + i] = Vector2(val, val)
+
+	if _voice_player != null and is_inside_tree() and not _voice_player.playing:
+		_voice_player.play()
+	return sample_count
+
+
+## Immediately stops spatial voice playback and clears buffered audio (used for barge-in).
+func stop_voice_playback() -> void:
+	_voice_queue.clear()
+	_voice_queue_head = 0
+	_voice_was_playing = false
+	_voice_energy = 0.0
+	if _voice_player != null and _voice_player.playing:
+		_voice_player.stop()
+
+
+func get_queued_voice_frames() -> int:
+	return maxi(0, _voice_queue.size() - _voice_queue_head)
+
+
+func is_voice_playing() -> bool:
+	return get_queued_voice_frames() > 0 or (_voice_player != null and _voice_player.playing)
+
+
+func _pump_voice_playback(delta: float) -> void:
+	var pending: int = _voice_queue.size() - _voice_queue_head
+	if pending > 0 and _voice_player != null:
+		if not _voice_player.playing:
+			_voice_player.play()
+		var playback: AudioStreamGeneratorPlayback = _voice_player.get_stream_playback() as AudioStreamGeneratorPlayback
+		if playback != null:
+			var avail_frames: int = playback.get_frames_available()
+			var to_push: int = mini(avail_frames, pending)
+			if to_push > 0:
+				var end_idx: int = _voice_queue_head + to_push
+				var chunk: PackedVector2Array = _voice_queue.slice(_voice_queue_head, end_idx)
+				playback.push_buffer(chunk)
+				_voice_queue_head = end_idx
+				var sum_sq: float = 0.0
+				for frame: Vector2 in chunk:
+					sum_sq += frame.x * frame.x
+				var rms: float = sqrt(sum_sq / float(to_push))
+				set_voice_level(clampf(rms * 4.2, 0.0, 1.0))
+				_voice_was_playing = true
+		if _voice_queue_head >= _voice_queue.size():
+			_voice_queue.clear()
+			_voice_queue_head = 0
+		elif _voice_queue_head >= 4800:
+			_voice_queue = _voice_queue.slice(_voice_queue_head)
+			_voice_queue_head = 0
+	elif _voice_was_playing:
+		_voice_energy = lerpf(_voice_energy, 0.0, clampf(delta * 6.0, 0.0, 1.0))
+		if _voice_energy < 0.01:
+			_voice_energy = 0.0
+			_voice_was_playing = false

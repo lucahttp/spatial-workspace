@@ -16,12 +16,16 @@ signal voice_command_submitted(utterance: String)
 signal model_configured(provider_name: String, model_name: String, voice_id: String)
 signal orb_state_changed(orb_state: int)
 signal mic_volume_meter_updated(volume: float)
+signal live_audio_delta_received(pcm16_24khz: PackedByteArray)
+signal live_barge_in_requested()
+signal live_tool_call_requested(call_id: String, tool_name: String, arguments: Dictionary)
 
 const THEME := preload("res://assets/themes/vaporwave_sunset.tres")
 const LiveModelManagerScript := preload("res://scripts/ai/live_model_manager.gd")
 const RealtimeOrchestratorScript := preload("res://scripts/ai/realtime_agent_orchestrator.gd")
 const AudioCaptureServiceScript := preload("res://scripts/audio/audio_capture_service.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const GptLiveClientScript := preload("res://scripts/ai/gpt_live_client.gd")
 
 # Header Nodes
 @onready var _orb_state_label: Label = %OrbStateLabel
@@ -83,6 +87,7 @@ const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 var _model_manager: LiveModelManagerScript
 var _orchestrator: RealtimeOrchestratorScript
 var _audio_capture: AudioCaptureServiceScript
+var _gpt_live: GptLiveClientScript
 var _mic_active := true
 var _eq_bars: Array[ColorRect] = []
 var _time := 0.0
@@ -97,6 +102,7 @@ func _ready() -> void:
 	_orchestrator = RealtimeOrchestratorScript.new(_model_manager)
 
 	_setup_audio_capture()
+	_setup_gpt_live()
 	_setup_http()
 	_setup_equalizer()
 	_prevent_virtual_keyboard_hijack()
@@ -105,11 +111,12 @@ func _ready() -> void:
 	_refresh_all_ui()
 	_fetch_remote_models(_model_manager.current_provider)
 
+	var live_hint: String = "GPT-Live OpenAI listo (con API key)." if (_gpt_live != null and _gpt_live.has_credentials()) else "GPT-Live activo en modo Demo/Offline (agrega OPENAI_API_KEY para voz en vivo)."
 	set_transcript([
-		"● GPT-Live activo en el Orbe con orquestación Swarm.",
-		"● Micrófono y VAD de hardware activos: habla para interactuar.",
+		"● " + live_hint,
+		"● Micrófono y VAD de hardware activos: habla o toca Iniciar.",
 		"● Selector directo XR: usa [◀] y [▶] para cambiar modelos al instante.",
-		"● Tareas pesadas se delegan dinámicamente a MiniMax (m3.1-flash).",
+		"● Delegación lista hacia T3Code / OpenCode / Orca API + Visor de Archivos.",
 	])
 
 
@@ -119,6 +126,35 @@ func _setup_audio_capture() -> void:
 	_audio_capture.volume_meter_updated.connect(_on_mic_volume_updated)
 	_audio_capture.speech_detected.connect(_on_speech_detected)
 	_audio_capture.speech_finished.connect(_on_speech_finished)
+	_audio_capture.pcm_chunk_captured.connect(_on_pcm_chunk_captured)
+
+
+func _setup_gpt_live() -> void:
+	_gpt_live = GptLiveClientScript.new()
+	_gpt_live.name = "GptLiveClient"
+	add_child(_gpt_live)
+	_sync_gpt_live_config()
+	_gpt_live.connection_changed.connect(_on_gpt_live_connection_changed)
+	_gpt_live.speech_started.connect(_on_gpt_live_speech_started)
+	_gpt_live.speech_stopped.connect(_on_gpt_live_speech_stopped)
+	_gpt_live.audio_delta_received.connect(_on_gpt_live_audio_delta)
+	_gpt_live.user_transcript_received.connect(_on_gpt_live_user_transcript)
+	_gpt_live.assistant_turn_finished.connect(_on_gpt_live_assistant_turn_finished)
+	_gpt_live.tool_call_received.connect(_on_gpt_live_tool_call)
+	_gpt_live.error_occurred.connect(_on_gpt_live_error)
+
+
+func _sync_gpt_live_config() -> void:
+	if _gpt_live == null or _model_manager == null:
+		return
+	var cfg: Dictionary = _model_manager.get_openai_realtime_config()
+	_gpt_live.configure(
+		String(cfg.get("api_key", "")),
+		String(cfg.get("model", "gpt-4o-realtime-preview")),
+		String(cfg.get("voice", "alloy")),
+		String(cfg.get("instructions", "")),
+		String(cfg.get("url", ""))
+	)
 
 
 func _setup_http() -> void:
@@ -173,6 +209,8 @@ func _on_mic_volume_updated(volume: float) -> void:
 func _on_speech_detected() -> void:
 	if not _mic_active:
 		return
+	if _gpt_live != null and (_gpt_live.is_live_connected() or _gpt_live.is_live_connecting()):
+		return
 	if _orchestrator.state == _orchestrator.State.IDLE:
 		_orchestrator.trigger_wake_word("Voz detectada en hardware")
 		SpatialAudioScript.play_listening_start(get_tree())
@@ -181,8 +219,82 @@ func _on_speech_detected() -> void:
 func _on_speech_finished() -> void:
 	if not _mic_active:
 		return
+	if _gpt_live != null and (_gpt_live.is_live_connected() or _gpt_live.is_live_connecting()):
+		return
 	if _orchestrator.state == _orchestrator.State.LISTENING:
 		_orchestrator.submit_user_utterance("Comando por voz capturado en el espacio")
+
+
+func _on_pcm_chunk_captured(pcm16_24khz: PackedByteArray) -> void:
+	if not _mic_active or _gpt_live == null:
+		return
+	if _gpt_live.is_live_connected():
+		_gpt_live.send_pcm_chunk(pcm16_24khz)
+
+
+func _on_gpt_live_connection_changed(connected: bool, status_text: String) -> void:
+	if _audio_capture != null:
+		_audio_capture.set_pcm_streaming(connected and _mic_active)
+	if not connected:
+		_is_speaking = false
+	if _orb_state_label != null:
+		_orb_state_label.text = "ESTADO: %s" % ("GPT-LIVE ACTIVO" if connected else "EN ESPERA")
+	if _start_button != null:
+		if connected:
+			_start_button.text = "🟢 GPT-LIVE ACTIVO (DETENER)"
+			_start_button.modulate = Color(0.2, 1.0, 0.7)
+		elif _gpt_live != null and _gpt_live.is_live_connecting():
+			_start_button.text = "⏳ CONECTANDO GPT-LIVE..."
+			_start_button.modulate = Color(1.0, 0.85, 0.2)
+		else:
+			_start_button.text = "🔴 HEY BUDDY / INICIAR"
+			_start_button.modulate = Color(1.0, 1.0, 1.0)
+	orb_state_changed.emit(1 if connected else 0)
+	_on_message_logged("GPT-LIVE", status_text, "#38bdf8" if connected else "#94a3b8")
+
+
+func _on_gpt_live_speech_started() -> void:
+	_is_speaking = false
+	live_barge_in_requested.emit()
+	orb_state_changed.emit(1)
+	if _orb_state_label != null:
+		_orb_state_label.text = "ESTADO: GPT-LIVE ESCUCHANDO"
+
+
+func _on_gpt_live_speech_stopped() -> void:
+	orb_state_changed.emit(2)
+	if _orb_state_label != null:
+		_orb_state_label.text = "ESTADO: GPT-LIVE PENSANDO"
+
+
+func _on_gpt_live_audio_delta(pcm16_24khz: PackedByteArray) -> void:
+	_is_speaking = true
+	orb_state_changed.emit(6)
+	if _orb_state_label != null:
+		_orb_state_label.text = "ESTADO: GPT-LIVE HABLANDO"
+	live_audio_delta_received.emit(pcm16_24khz)
+
+
+func _on_gpt_live_user_transcript(text: String) -> void:
+	_on_message_logged("TÚ (VOZ)", text, "#67e8f9")
+
+
+func _on_gpt_live_assistant_turn_finished(full_text: String) -> void:
+	_is_speaking = false
+	_on_message_logged("GPT-LIVE", "🔊 " + full_text, "#4ade80")
+	var live_on: bool = _gpt_live != null and _gpt_live.is_live_connected()
+	orb_state_changed.emit(1 if live_on else 0)
+	if _orb_state_label != null:
+		_orb_state_label.text = "ESTADO: %s" % ("GPT-LIVE ACTIVO" if live_on else "EN ESPERA")
+
+
+func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dictionary) -> void:
+	_on_message_logged("GPT-LIVE TOOL", "🛠️ %s(%s)" % [tool_name, JSON.stringify(arguments)], "#c084fc")
+	live_tool_call_requested.emit(call_id, tool_name, arguments)
+
+
+func _on_gpt_live_error(message: String) -> void:
+	_on_message_logged("GPT-LIVE", "⚠️ " + message, "#f87171")
 
 
 func _connect_signals() -> void:
@@ -208,6 +320,8 @@ func _connect_signals() -> void:
 			_mic_active = active
 			if _audio_capture != null:
 				_audio_capture.set_active(active)
+				if _gpt_live != null:
+					_audio_capture.set_pcm_streaming(active and _gpt_live.is_live_connected())
 			_voice_mic_btn.text = "🎙️ Mic VAD" if active else "🔇 Mic Off"
 		)
 
@@ -215,25 +329,25 @@ func _connect_signals() -> void:
 	if _start_button != null:
 		_start_button.pressed.connect(func() -> void:
 			SpatialAudioScript.play_click(get_tree())
-			_orchestrator.trigger_start_button()
+			trigger_voice_session()
 		)
 
 	# Quick speech shortcuts
 	if _quick_voice_1 != null:
 		_quick_voice_1.pressed.connect(func() -> void:
-			_orchestrator.submit_user_utterance("Hey Buddy, crea tarjeta 3D con MiniMax")
+			_submit_or_send_text("Hey Buddy, crea tarjeta 3D con MiniMax")
 		)
 	if _quick_voice_2 != null:
 		_quick_voice_2.pressed.connect(func() -> void:
-			_orchestrator.submit_user_utterance("Hey Buddy, corre wZed")
+			_submit_or_send_text("Hey Buddy, corre wZed")
 		)
 	if _quick_voice_3 != null:
 		_quick_voice_3.pressed.connect(func() -> void:
-			_orchestrator.submit_user_utterance("Hey Buddy, busca cómo compilar WebXR en Godot")
+			_submit_or_send_text("Hey Buddy, busca cómo compilar WebXR en Godot")
 		)
 	if _quick_voice_4 != null:
 		_quick_voice_4.pressed.connect(func() -> void:
-			_orchestrator.submit_user_utterance("Recentra el espacio")
+			_submit_or_send_text("Recentra el espacio")
 		)
 
 	# Action Pills
@@ -463,8 +577,12 @@ func _on_paste_key_pressed() -> void:
 
 func _on_save_config_pressed() -> void:
 	if _api_key_edit != null:
-		_model_manager.api_key = _api_key_edit.text.strip_edges()
+		var entered_key: String = _api_key_edit.text.strip_edges()
+		_model_manager.api_key = entered_key
+		if _model_manager.current_provider == _model_manager.Provider.OPENAI_REALTIME or entered_key.begins_with("sk-"):
+			_model_manager.openai_api_key = entered_key
 	var ok: bool = _model_manager.save_config()
+	_sync_gpt_live_config()
 	_refresh_all_ui()
 	_fetch_remote_models(_model_manager.current_provider)
 	if _test_result_label != null:
@@ -474,6 +592,7 @@ func _on_save_config_pressed() -> void:
 
 func _on_load_secrets_pressed() -> void:
 	var result: Dictionary = _model_manager.scan_and_import_secrets()
+	_sync_gpt_live_config()
 	if result.get("success", false):
 		_refresh_all_ui()
 		_fetch_remote_models(_model_manager.current_provider)
@@ -553,3 +672,31 @@ func append_log(text: String) -> void:
 
 func get_orchestrator() -> RealtimeOrchestratorScript:
 	return _orchestrator
+
+
+func get_gpt_live_client() -> GptLiveClientScript:
+	return _gpt_live
+
+
+## Toggles a real OpenAI GPT Live WebSocket session when an OPENAI_API_KEY is available,
+## otherwise falls back to the local RealtimeAgentOrchestrator demo pipeline.
+func trigger_voice_session() -> void:
+	_sync_gpt_live_config()
+	if _gpt_live != null:
+		if _gpt_live.is_live_connected() or _gpt_live.is_live_connecting():
+			_gpt_live.disconnect_live()
+			live_barge_in_requested.emit()
+			return
+		if _gpt_live.has_credentials():
+			if _gpt_live.connect_live():
+				return
+	if _orchestrator != null:
+		_orchestrator.trigger_start_button()
+
+
+func _submit_or_send_text(text: String) -> void:
+	if _gpt_live != null and _gpt_live.is_live_connected():
+		_on_message_logged("TÚ", text, "#67e8f9")
+		_gpt_live.send_text_turn(text)
+	elif _orchestrator != null:
+		_orchestrator.submit_user_utterance(text)
