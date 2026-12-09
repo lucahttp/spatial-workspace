@@ -119,8 +119,11 @@ func _ready() -> void:
 
 	for panel_node in _xr_layout_panels().values():
 		var p3d := panel_node as Node3D
-		if p3d != null and p3d.has_signal("drag_ended"):
-			p3d.connect("drag_ended", _on_panel_drag_ended)
+		if p3d != null:
+			if p3d.has_signal("drag_ended"):
+				p3d.connect("drag_ended", _on_panel_drag_ended)
+			if p3d.has_signal("panel_focused"):
+				p3d.connect("panel_focused", _on_panel_focused)
 
 	if _carousel != null:
 		if _carousel.has_signal("add_card_requested"):
@@ -158,6 +161,8 @@ func _ready() -> void:
 			xr_mgr.connect("passthrough_changed", _on_xr_passthrough_signal)
 		if xr_mgr.has_signal("passthrough_backend_changed"):
 			xr_mgr.connect("passthrough_backend_changed", _on_xr_backend_changed)
+		if xr_mgr.has_signal("bimanual_gesture_triggered"):
+			xr_mgr.connect("bimanual_gesture_triggered", _on_bimanual_gesture)
 
 	if _orb != null and _orb.has_signal("voice_trigger_requested"):
 		_orb.voice_trigger_requested.connect(_on_controller_voice_pressed)
@@ -165,6 +170,7 @@ func _ready() -> void:
 	_connect_studio_content.call_deferred()
 	_connect_transcript_content.call_deferred()
 	_connect_orchestrator_hub_content.call_deferred()
+	_connect_palm_menu.call_deferred()
 
 	_setup_orchestrator_services()
 
@@ -753,6 +759,57 @@ func _unhandled_input(event: InputEvent) -> void:
 				run_orchestrator_full_demo()
 			KEY_N:
 				spawn_spatial_note()
+			KEY_M:
+				_toggle_palm_menu_hotkey()
+
+
+func _connect_palm_menu() -> void:
+	var origin := _find_xr_origin()
+	if origin == null:
+		return
+	var menu := origin.get_node_or_null("HandPalmMenu3D")
+	if menu != null and menu.has_signal("action_selected") and not menu.is_connected("action_selected", _on_palm_menu_action):
+		menu.connect("action_selected", _on_palm_menu_action)
+
+
+func _on_palm_menu_action(action_id: String) -> void:
+	match action_id:
+		"recenter":
+			recenter()
+		"toggle_mr":
+			_toggle_mr_passthrough_hotkey()
+		"spawn_note":
+			spawn_spatial_note()
+		"reset_layout":
+			reset_layout()
+
+
+func _on_bimanual_gesture(gesture_name: String) -> void:
+	if gesture_name == "bimanual_recenter":
+		recenter()
+		_status("Gesto bimanual: Espacio recentrado")
+
+
+func _on_panel_focused(active_panel: Node3D) -> void:
+	for panel_node in _xr_layout_panels().values():
+		var p3d := panel_node as Node3D
+		if p3d != null and p3d.visible and p3d.has_method("set_focus_dim"):
+			p3d.call("set_focus_dim", p3d != active_panel)
+
+
+func _toggle_palm_menu_hotkey() -> void:
+	var origin := _find_xr_origin()
+	if origin == null:
+		return
+	var menu := origin.get_node_or_null("HandPalmMenu3D")
+	if menu == null or not menu.has_method("set_menu_open"):
+		return
+	var is_open := bool(menu.call("is_menu_open"))
+	var cam := _find_xr_camera()
+	var xf := Transform3D.IDENTITY
+	if cam != null:
+		xf.origin = cam.global_position - cam.global_basis.z * 0.52 - cam.global_basis.y * 0.10
+	menu.call("set_menu_open", not is_open, xf)
 
 
 func _toggle_mr_passthrough_hotkey() -> void:

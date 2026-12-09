@@ -7,12 +7,15 @@ extends Node3D
 ## 2. A directional laser ray that dynamically adjusts length to physics hits.
 ## 3. A reticle dot/ring that projects onto panels, affordances and the orb.
 
+const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
+
 @export var hand: int = 0 # 0 = Left, 1 = Right
 @export var beam_color: Color = Color(0.35, 0.65, 1.0, 0.55)
 @export var reticle_color: Color = Color(0.45, 0.8, 1.0, 0.9)
 @export var max_length: float = 10.0
 
 var _controller: XRController3D
+var _xr_manager: XRManagerScript = null
 var _beam: MeshInstance3D
 var _reticle: MeshInstance3D
 var _reticle_ring: MeshInstance3D
@@ -24,6 +27,7 @@ var _beam_mesh: CylinderMesh
 
 func _ready() -> void:
 	_controller = get_parent() as XRController3D
+	_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
 	_setup_visuals()
 
 
@@ -64,6 +68,7 @@ func _setup_visuals() -> void:
 	_beam_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_beam_material.albedo_color = beam_color
 	_beam.material_override = _beam_material
+	_beam.top_level = true
 	add_child(_beam)
 
 	# 3. Reticle Dot
@@ -100,29 +105,59 @@ func _setup_visuals() -> void:
 
 
 func _process(delta: float) -> void:
-	if _controller == null:
-		return
+	if _xr_manager == null:
+		_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
 
-	# Hide everything if controller tracker is not actively tracking
-	var is_active := _controller.get_is_active()
-	visible = is_active
-	if not is_active:
+	var controller_active := _controller != null and _controller.get_is_active()
+	var bare_hand_active := (not controller_active) and _xr_manager != null and _xr_manager.is_using_bare_hand(hand)
+	if not controller_active and not bare_hand_active:
+		visible = false
+		if _beam != null:
+			_beam.visible = false
 		if _reticle != null:
 			_reticle.visible = false
 		return
 
-	_reticle.visible = true
+	visible = true
+	if _body != null:
+		_body.visible = controller_active
+
+	if _xr_manager != null and _xr_manager.is_near_field_interaction(hand):
+		if _beam != null:
+			_beam.visible = false
+		if _reticle != null:
+			_reticle.visible = false
+		return
+
+	if _beam != null:
+		_beam.visible = true
+	if _reticle != null:
+		_reticle.visible = true
 	if _reticle_ring != null:
 		_reticle_ring.rotation.y += delta * 2.0
 
-	# Read trigger and grip states for reactive visual feedback
-	var trigger_down: bool = _controller.get_float("trigger") > 0.5 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("trigger")
-	var grip_down: bool = _controller.get_float("grip") > 0.5 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("grip")
+	var origin := global_position
+	var forward := -global_basis.z.normalized()
+	if _xr_manager != null:
+		var filtered_dir := _xr_manager.get_aim_direction(hand)
+		var filtered_origin := _xr_manager.get_aim_origin(hand)
+		if filtered_dir.length_squared() > 0.0001 and filtered_origin != Vector3.ZERO:
+			origin = filtered_origin
+			forward = filtered_dir.normalized()
+
+	var trigger_down := false
+	var grip_down := false
+	var pose_name := "idle"
+	if _xr_manager != null:
+		trigger_down = _xr_manager.is_trigger_pressed(hand)
+		grip_down = _xr_manager.is_grip_pressed(hand)
+		pose_name = _xr_manager.get_hand_pose_name(hand)
+	elif controller_active:
+		trigger_down = _controller.get_float("trigger") > 0.5 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("trigger")
+		grip_down = _controller.get_float("grip") > 0.5 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("grip")
 
 	# Raycast UI layer (0x0002) first, then physical room mesh layer (0x0001)
 	var space := get_world_3d().direct_space_state
-	var origin := global_position
-	var forward := -global_basis.z.normalized()
 	var target := origin + forward * max_length
 
 	var ui_query := PhysicsRayQueryParameters3D.create(origin, target, 0x0002)
@@ -138,13 +173,16 @@ func _process(delta: float) -> void:
 		hit = space.intersect_ray(room_query)
 		hit_room = not hit.is_empty()
 
-	# Update materials based on state & hit target
+	# Update materials based on state, pose & hit target
 	if grip_down:
-		_beam_material.albedo_color = Color(1.0, 0.7, 0.2, 0.75)
+		_beam_material.albedo_color = Color(1.0, 0.7, 0.2, 0.78)
 		_reticle_material.albedo_color = Color(1.0, 0.8, 0.3, 0.95)
 	elif trigger_down:
-		_beam_material.albedo_color = beam_color.lightened(0.4)
-		_reticle_material.albedo_color = reticle_color.lightened(0.4)
+		_beam_material.albedo_color = Color(0.3, 0.96, 0.82, 0.85)
+		_reticle_material.albedo_color = Color(0.4, 1.0, 0.88, 0.98)
+	elif pose_name == "palm_up":
+		_beam_material.albedo_color = Color(0.72, 0.55, 1.0, 0.45)
+		_reticle_material.albedo_color = Color(0.78, 0.65, 1.0, 0.75)
 	elif hit_room:
 		_beam_material.albedo_color = Color(0.55, 0.65, 0.8, 0.45)
 		_reticle_material.albedo_color = Color(0.65, 0.78, 0.92, 0.70)
@@ -160,21 +198,29 @@ func _process(delta: float) -> void:
 		hit_normal = (hit["normal"] as Vector3).normalized()
 		if hit_normal.length_squared() < 0.01:
 			hit_normal = -forward
-		hit_distance = origin.distance_to(hit_pos)
+		hit_distance = clampf(origin.distance_to(hit_pos), 0.05, max_length)
 		_reticle.global_position = hit_pos + hit_normal * 0.003
 		_reticle.global_basis = _basis_from_normal(hit_normal)
 	else:
 		_reticle.global_position = target
 		_reticle.global_basis = _basis_from_normal(-forward)
 
-	# Orient beam along -Z and position it midway between controller and hit
+	# Align world-space CylinderMesh along filtered forward vector
 	_beam_mesh.height = hit_distance
-	_beam.position = Vector3(0, 0, -hit_distance * 0.5)
-	_beam.rotation_degrees = Vector3(90, 0, 0)
+	_beam.global_position = origin + forward * (hit_distance * 0.5)
+	_beam.global_basis = _basis_along_y(forward)
 
 	# Scale reticle slightly based on hit distance for consistent visual angular size
 	var reticle_scale := clampf(hit_distance * 0.8, 0.5, 2.5)
 	_reticle.scale = Vector3.ONE * reticle_scale
+
+
+static func _basis_along_y(up_axis: Vector3) -> Basis:
+	var y_axis := up_axis.normalized()
+	var ref_up := Vector3.UP if absf(y_axis.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+	var x_axis := ref_up.cross(y_axis).normalized()
+	var z_axis := x_axis.cross(y_axis).normalized()
+	return Basis(x_axis, y_axis, z_axis).orthonormalized()
 
 
 static func _basis_from_normal(normal: Vector3) -> Basis:

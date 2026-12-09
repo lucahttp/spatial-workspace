@@ -32,13 +32,19 @@ const BONE_PAIRS := [
 	[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL, XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP],
 ]
 
+var _xr_manager: Node = null
 var _meshes: Array[MultiMeshInstance3D] = []
 var _bones: Array[MultiMeshInstance3D] = []
 var _pinch_orbs: Array[MeshInstance3D] = []
 var _pinch_mats: Array[StandardMaterial3D] = []
+var _palm_rings: Array[MeshInstance3D] = []
+var _palm_mats: Array[StandardMaterial3D] = []
+var _poke_rings: Array[MeshInstance3D] = []
+var _poke_mats: Array[StandardMaterial3D] = []
 
 
 func _ready() -> void:
+	_xr_manager = get_tree().get_first_node_in_group("xr_manager")
 	for i in HAND_PATHS.size():
 		var mmi := _make_hand_mesh()
 		mmi.name = "HandJoints%d" % i
@@ -56,6 +62,20 @@ func _ready() -> void:
 		add_child(orb)
 		_pinch_orbs.append(orb)
 		_pinch_mats.append(orb_data["mat"] as StandardMaterial3D)
+
+		var palm_data := _make_ring_mesh(0.032, 0.037, Color(0.65, 0.48, 1.0, 0.65))
+		var p_ring := palm_data["mesh"] as MeshInstance3D
+		p_ring.name = "PalmAuraRing%d" % i
+		add_child(p_ring)
+		_palm_rings.append(p_ring)
+		_palm_mats.append(palm_data["mat"] as StandardMaterial3D)
+
+		var poke_data := _make_ring_mesh(0.011, 0.014, Color(0.45, 0.95, 1.0, 0.85))
+		var idx_ring := poke_data["mesh"] as MeshInstance3D
+		idx_ring.name = "PokeRing%d" % i
+		add_child(idx_ring)
+		_poke_rings.append(idx_ring)
+		_poke_mats.append(poke_data["mat"] as StandardMaterial3D)
 
 
 func _make_hand_mesh() -> MultiMeshInstance3D:
@@ -125,21 +145,53 @@ func _make_pinch_orb() -> Dictionary:
 	return {"mesh": mi, "mat": mat}
 
 
+func _make_ring_mesh(inner_r: float, outer_r: float, color: Color) -> Dictionary:
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = inner_r
+	torus.outer_radius = outer_r
+	torus.rings = 24
+	torus.ring_segments = 8
+	mi.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = color
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	return {"mesh": mi, "mat": mat}
+
+
+func _hide_hand_visuals(idx: int) -> void:
+	_meshes[idx].visible = false
+	_bones[idx].visible = false
+	_pinch_orbs[idx].visible = false
+	_palm_rings[idx].visible = false
+	_poke_rings[idx].visible = false
+
+
 func _process(_delta: float) -> void:
+	if _xr_manager == null:
+		_xr_manager = get_tree().get_first_node_in_group("xr_manager")
 	for i in HAND_PATHS.size():
 		_update_hand(i, HAND_PATHS[i])
 
 
 func _update_hand(idx: int, tracker_path: String) -> void:
+	if _xr_manager != null and not bool(_xr_manager.call("is_using_bare_hand", idx)) and bool(_xr_manager.call("is_controller_active", idx)):
+		_hide_hand_visuals(idx)
+		return
+
 	var mmi := _meshes[idx]
 	var bmi := _bones[idx]
 	var orb := _pinch_orbs[idx]
 	var mat := _pinch_mats[idx]
 	var tracker := XRServer.get_tracker(tracker_path) as XRHandTracker
 	if tracker == null or not tracker.has_tracking_data:
-		mmi.visible = false
-		bmi.visible = false
-		orb.visible = false
+		_hide_hand_visuals(idx)
 		return
 	mmi.visible = true
 	bmi.visible = true
@@ -147,10 +199,13 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	var mm := mmi.multimesh
 	var joint_pos: Array[Vector3] = []
 	joint_pos.resize(JOINT_COUNT)
+	var palm_xf := Transform3D.IDENTITY
 	for joint in JOINT_COUNT:
 		var xf := tracker.get_hand_joint_transform(joint)
 		mm.set_instance_transform(joint, xf)
 		joint_pos[joint] = xf.origin
+		if joint == XRHandTracker.HAND_JOINT_PALM:
+			palm_xf = xf
 
 	var bm := bmi.multimesh
 	for b_idx in BONE_PAIRS.size():
@@ -173,10 +228,39 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	var index_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
 	var pinch_dist := thumb_tip.distance_to(index_tip)
 	orb.position = (thumb_tip + index_tip) * 0.5
-	if pinch_dist < 0.065:
+	var pinch_t := clampf((0.038 - pinch_dist) / 0.025, 0.0, 1.0)
+	if _xr_manager != null:
+		pinch_t = maxf(pinch_t, float(_xr_manager.call("get_hand_pinch_strength", idx)))
+	if pinch_t > 0.05 or pinch_dist < 0.065:
 		orb.visible = true
-		var t := clampf((0.035 - pinch_dist) / 0.025, 0.0, 1.0)
-		orb.scale = Vector3.ONE * lerpf(0.6, 1.35, t)
-		mat.albedo_color = Color(0.25, 0.95, 1.0, lerpf(0.25, 0.95, t)) if t < 0.7 else Color(0.3, 1.0, 0.6, 0.95)
+		orb.scale = Vector3.ONE * lerpf(0.6, 1.35, pinch_t)
+		mat.albedo_color = Color(0.25, 0.95, 1.0, lerpf(0.25, 0.95, pinch_t)) if pinch_t < 0.72 else Color(0.3, 1.0, 0.6, 0.95)
 	else:
 		orb.visible = false
+
+	var palm_ring := _palm_rings[idx]
+	var palm_mat := _palm_mats[idx]
+	var pose_name: String = String(_xr_manager.call("get_hand_pose_name", idx)) if _xr_manager != null else "idle"
+	if pose_name == "grip" or pose_name == "palm_up" or pose_name == "open_palm":
+		palm_ring.visible = true
+		palm_ring.transform = palm_xf
+		if pose_name == "grip":
+			palm_mat.albedo_color = Color(1.0, 0.72, 0.25, 0.75)
+		elif pose_name == "palm_up":
+			palm_mat.albedo_color = Color(0.75, 0.55, 1.0, 0.85)
+		else:
+			palm_mat.albedo_color = Color(0.35, 0.85, 1.0, 0.45)
+	else:
+		palm_ring.visible = false
+
+	var poke_ring := _poke_rings[idx]
+	var near_poke := _xr_manager != null and bool(_xr_manager.call("is_near_field_interaction", idx))
+	if near_poke:
+		poke_ring.visible = true
+		poke_ring.position = index_tip
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			poke_ring.look_at(cam.global_position, Vector3.UP)
+			poke_ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
+	else:
+		poke_ring.visible = false

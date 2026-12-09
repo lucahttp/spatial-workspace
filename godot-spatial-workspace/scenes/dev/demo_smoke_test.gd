@@ -269,8 +269,11 @@ func _run_checks() -> void:
 	var preview_2d: Node = coord.call("_find_web_preview_panel")
 	_assert(studio_2d != null, "CodeStudio 2D panel missing")
 	_assert(preview_2d != null, "WebPreview 2D panel missing")
+	var prev_demo_mode: bool = bool(bridge.get("demo_mode"))
+	bridge.set("demo_mode", true)
 	coord.call("open_provider_file_viewer", "opencode")
 	bridge.call("fetch_remote_file_content", "opencode", "scripts/workspace/thinking_orb.gd")
+	bridge.set("demo_mode", prev_demo_mode)
 	await process_frame
 	if studio_2d != null:
 		var loaded_paths: Array[String] = studio_2d.call("get_loaded_file_paths")
@@ -278,6 +281,90 @@ func _run_checks() -> void:
 	if preview_2d != null:
 		var last_prev: Dictionary = preview_2d.call("get_last_provider_preview")
 		_assert(not last_prev.is_empty(), "WebPreview last_provider_preview should be populated after tasks")
+
+	# 9. Hand Pose Engine, One-Euro Filter, Palm Menu, Direct Grab & VisionOS Glass
+	var OneEuroScript := load("res://scripts/xr/one_euro_filter.gd")
+	var euro: RefCounted = OneEuroScript.new()
+	var filtered_x_list: Array[float] = []
+	for s_idx in range(10):
+		var jitter_x := 1.0 + (0.04 if s_idx % 2 == 0 else -0.04)
+		var out_v: Vector3 = euro.call("filter", Vector3(jitter_x, 1.0, -1.0), 0.016, 0.35)
+		filtered_x_list.append(out_v.x)
+	var deviation_after_filter := absf(filtered_x_list[9] - 1.0)
+	_assert(deviation_after_filter < 0.025, "OneEuroFilter3D should damp micro-jitter (<0.025, got %.4f)" % deviation_after_filter)
+	var step_v := Vector3(1.0, 1.0, -1.0)
+	for _k in range(15):
+		step_v = euro.call("filter", Vector3(2.0, 1.0, -1.0), 0.016, 1.0)
+	_assert(step_v.x > 1.75, "OneEuroFilter3D should converge fast on quick step move (got %.3f)" % step_v.x)
+
+	var PoseEngineScript := load("res://scripts/xr/hand_pose_engine.gd")
+	var pose_engine: RefCounted = PoseEngineScript.new()
+	var head_pos := Vector3(0.0, 1.65, 0.0)
+
+	var right_pinch := _make_synthetic_hand(true, "pinch")
+	var pinch_res: Dictionary = pose_engine.call("update_hand", 1, right_pinch, head_pos, 0.02)
+	_assert(bool(pinch_res.get("is_pinch_index", false)), "Expected synthetic pinch_index true")
+	_assert(float(pinch_res.get("pinch_strength", 0.0)) > 0.7, "Expected pinch_strength > 0.7")
+	_assert(bool(pinch_res.get("trigger", false)), "Expected pinch trigger true")
+
+	pose_engine.call("reset_hand", 1)
+	var right_fist := _make_synthetic_hand(true, "fist_grip")
+	var fist_res: Dictionary = pose_engine.call("update_hand", 1, right_fist, head_pos, 0.02)
+	_assert(bool(fist_res.get("is_fist_grip", false)), "Expected Godot-XR-AH style fist_grip true")
+	_assert(bool(fist_res.get("grip", false)), "Expected fist grip true")
+	_assert(float(fist_res.get("index_curl", 1.0)) < 0.35, "Expected free index during fist_grip (<0.35)")
+
+	pose_engine.call("reset_hand", 0)
+	pose_engine.call("reset_hand", 1)
+	var left_open := _make_synthetic_hand(false, "open")
+	var right_open := _make_synthetic_hand(true, "open")
+	var left_snap: Dictionary = PoseEngineScript.call("evaluate_pose_snapshot", left_open, head_pos, false)
+	var right_snap: Dictionary = PoseEngineScript.call("evaluate_pose_snapshot", right_open, head_pos, true)
+	_assert((left_snap.get("palm_normal", Vector3.ZERO) as Vector3).y > 0.8, "Left palm_up normal must face +Y")
+	_assert((right_snap.get("palm_normal", Vector3.ZERO) as Vector3).y > 0.8, "Right palm_up normal must face +Y")
+	_assert(bool(left_snap.get("is_palm_up", false)), "Expected left open palm to detect is_palm_up")
+
+	var palm_res := {}
+	var bi_cmd := ""
+	for _t in range(4):
+		palm_res = pose_engine.call("update_hand", 0, left_open, head_pos, 0.2)
+		pose_engine.call("update_hand", 1, right_open, head_pos, 0.2)
+		var step_bi: String = String(pose_engine.call("update_bimanual", 0.2))
+		if not step_bi.is_empty():
+			bi_cmd = step_bi
+	_assert(bool(palm_res.get("palm_up_held", false)), "Left palm_up hold >= 0.32s should set palm_up_held")
+	_assert(bi_cmd == "bimanual_recenter", "Bimanual palms >= 0.65s should trigger bimanual_recenter (got '%s')" % bi_cmd)
+
+	if xr_mgr != null:
+		_assert(xr_mgr.has_method("is_using_bare_hand"), "XRManager missing is_using_bare_hand")
+		_assert(xr_mgr.has_method("get_hand_grab_point"), "XRManager missing get_hand_grab_point")
+		_assert(xr_mgr.has_method("get_hand_pose_name"), "XRManager missing get_hand_pose_name")
+		_assert(xr_mgr.has_method("is_near_field_interaction"), "XRManager missing is_near_field_interaction")
+		xr_mgr.call("set_near_field_interaction", 1, true)
+		_assert(bool(xr_mgr.call("is_near_field_interaction", 1)), "set_near_field_interaction(1, true) failed")
+		xr_mgr.call("set_near_field_interaction", 1, false)
+
+	var glass_mat: Variant = hub_panel.call("get_glass_material")
+	_assert(glass_mat is ShaderMaterial, "SpatialPanel3D should bind ShaderMaterial glass shader")
+	_assert(hub_panel.find_child("DropShadow", true, false) != null, "SpatialPanel3D missing DropShadow mesh")
+	_assert(hub_panel.find_child("CornerResizer0", true, false) != null, "SpatialPanel3D missing CornerResizer0")
+	_assert(hub_panel.has_signal("panel_focused"), "SpatialPanel3D missing panel_focused signal")
+	hub_panel.call("set_focus_dim", true)
+	await create_timer(0.22).timeout
+	if glass_mat is ShaderMaterial:
+		_assert(float((glass_mat as ShaderMaterial).get_shader_parameter("focus_dim")) < 1.0, "set_focus_dim(true) should dim focus_dim")
+	hub_panel.call("set_focus_dim", false)
+
+	_assert(note.get_node_or_null("NoteCollider") is Area3D, "SpatialNote missing NoteCollider Area3D")
+	_assert(note.has_method("is_dragging"), "SpatialNote missing is_dragging")
+
+	var PalmMenuScript := load("res://scripts/xr/hand_palm_menu.gd")
+	var palm_menu: Node3D = PalmMenuScript.new()
+	main_inst.add_child(palm_menu)
+	await process_frame
+	palm_menu.call("set_menu_open", true, Transform3D(Basis.IDENTITY, Vector3(0.0, 1.3, -0.5)))
+	_assert(bool(palm_menu.call("is_menu_open")), "HandPalmMenu3D failed to open")
+	palm_menu.call("set_menu_open", false)
 
 	main_inst.queue_free()
 	for _j in range(3):
@@ -289,3 +376,46 @@ func _run_checks() -> void:
 	else:
 		printerr("GODOT_DEMO_SMOKE_TEST_FAILED (%d failures)" % _failures.size())
 		quit(1)
+
+
+func _make_synthetic_hand(is_right: bool, mode: String) -> Array[Vector3]:
+	var j: Array[Vector3] = []
+	j.resize(26)
+	var x_sign := 1.0 if is_right else -1.0
+	var wrist := Vector3(x_sign * 0.20, 1.32, -0.35)
+	j[XRHandTracker.HAND_JOINT_WRIST] = wrist
+	j[XRHandTracker.HAND_JOINT_PALM] = wrist + Vector3(0.0, 0.0, -0.045)
+
+	# Thumb (idx side is -X on right palm-up, +X on left palm-up)
+	var idx_x := -0.025 if is_right else 0.025
+	j[XRHandTracker.HAND_JOINT_THUMB_METACARPAL] = wrist + Vector3(idx_x * 0.8, 0.005, -0.025)
+	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL] = wrist + Vector3(idx_x * 1.4, 0.008, -0.05)
+	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL] = wrist + Vector3(idx_x * 1.8, 0.010, -0.075)
+	j[XRHandTracker.HAND_JOINT_THUMB_TIP] = wrist + Vector3(idx_x * 2.1, 0.010, -0.10)
+
+	var finger_metas := [
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL,
+		XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL,
+	]
+	var finger_xs := [idx_x, 0.0, -idx_x * 0.72, -idx_x * 1.40]
+	for f_idx in range(4):
+		var meta_pos := wrist + Vector3(finger_xs[f_idx], 0.0, -0.085 if f_idx == 1 else -0.08)
+		var base: int = int(finger_metas[f_idx])
+		j[base] = meta_pos
+		var curl_this := (mode == "fist_grip" and f_idx >= 1)
+		if curl_this:
+			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.01)
+			j[base + 2] = meta_pos + Vector3(0.0, 0.025, -0.02)
+			j[base + 3] = meta_pos + Vector3(0.0, 0.025, 0.005)
+			j[base + 4] = meta_pos + Vector3(0.0, 0.005, 0.020)
+		else:
+			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.015)
+			j[base + 2] = meta_pos + Vector3(0.0, 0.0, -0.045)
+			j[base + 3] = meta_pos + Vector3(0.0, 0.0, -0.070)
+			j[base + 4] = meta_pos + Vector3(0.0, 0.0, -0.090)
+
+	if mode == "pinch":
+		j[XRHandTracker.HAND_JOINT_THUMB_TIP] = j[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] + Vector3(0.004, 0.0, 0.0)
+	return j

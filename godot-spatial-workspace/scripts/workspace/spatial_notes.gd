@@ -45,8 +45,11 @@ extends Node3D
 ## The anchor is referenced as a plain [Node3D] so this script keeps working
 ## when the runtime (or a desktop preview) provides no anchor tracking.
 
+signal note_moved(note: Node3D)
+
 const NOTE_WIDTH := 0.24
 const NOTE_HEIGHT := 0.18
+const DIRECT_GRAB_RADIUS := 0.14
 const BORDER_SIZE := 0.012
 const LABEL_DEPTH_OFFSET := 0.0015
 const LABEL_WIDTH_PX := 220.0
@@ -72,11 +75,142 @@ var _border: MeshInstance3D
 var _border_material: StandardMaterial3D
 var _label: Label3D
 var _anchor: Node3D
+var _collider: Area3D
+var _xr_manager: Node = null
+var _dragging := false
+var _drag_hand := -1
+var _drag_depth := 0.0
+var _drag_offset := Vector3.ZERO
+var _direct_grab := false
 
 
 func _ready() -> void:
 	_setup_card()
 	_setup_label()
+	_setup_collider()
+
+
+func _setup_collider() -> void:
+	_collider = Area3D.new()
+	_collider.name = "NoteCollider"
+	_collider.collision_layer = 2
+	_collider.collision_mask = 0
+	_collider.monitorable = true
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(NOTE_WIDTH, NOTE_HEIGHT, 0.03)
+	shape.shape = box
+	_collider.add_child(shape)
+	add_child(_collider)
+
+
+func _process(delta: float) -> void:
+	var xr := _get_xr_manager()
+	if xr == null:
+		return
+	if not _dragging:
+		for hand: int in [0, 1]:
+			if xr.call("can_claim_grip", hand, self):
+				var hit := _detect_grab_hit(xr, hand)
+				if not hit.is_empty() and xr.call("claim_grip", hand, self):
+					_dragging = true
+					_drag_hand = hand
+					_direct_grab = bool(hit.get("direct", false))
+					_drag_depth = float(hit.get("depth", 0.0))
+					var grab_pos: Vector3 = hit["position"]
+					_drag_offset = global_position - grab_pos
+					_highlight_border(true)
+					break
+		return
+
+	if not bool(xr.call("is_grip_pressed", _drag_hand)):
+		xr.call("release_grip", _drag_hand, self)
+		_dragging = false
+		_drag_hand = -1
+		_direct_grab = false
+		_highlight_border(false)
+		note_moved.emit(self)
+		return
+
+	var target_pos := global_position
+	if _direct_grab and xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = xr.call("get_hand_grab_point", _drag_hand)
+		if bool(grab_info.get("active", false)):
+			target_pos = (grab_info["position"] as Vector3) + _drag_offset
+	else:
+		var origin: Vector3 = xr.call("get_aim_origin", _drag_hand)
+		var dir: Vector3 = xr.call("get_aim_direction", _drag_hand)
+		if dir.length_squared() > 0.0001:
+			target_pos = origin + dir.normalized() * _drag_depth + _drag_offset
+
+	var snapped := false
+	if get_world_3d() != null:
+		var origin: Vector3 = xr.call("get_aim_origin", _drag_hand)
+		var dir: Vector3 = xr.call("get_aim_direction", _drag_hand)
+		if dir.length_squared() > 0.0001 and origin != Vector3.ZERO:
+			var room_q := PhysicsRayQueryParameters3D.create(origin, target_pos + dir.normalized() * 0.05, 0x0001)
+			room_q.collide_with_bodies = true
+			room_q.collide_with_areas = false
+			var room_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(room_q)
+			if not room_hit.is_empty():
+				var hp: Vector3 = room_hit["position"]
+				var hn: Vector3 = (room_hit["normal"] as Vector3).normalized()
+				if origin.distance_to(hp) <= origin.distance_to(target_pos) + 0.03:
+					target_pos = hp + hn * 0.02
+					if absf(hn.y) < 0.35 and (hn.x * hn.x + hn.z * hn.z) > 0.01:
+						rotation.y = lerp_angle(rotation.y, atan2(hn.x, hn.z), delta * 10.0)
+						snapped = true
+
+	global_position = target_pos
+	if not snapped:
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			var to_cam := cam.global_position - global_position
+			to_cam.y = 0.0
+			if to_cam.length_squared() > 0.02:
+				rotation.y = lerp_angle(rotation.y, atan2(to_cam.x, to_cam.z), delta * 8.0)
+
+
+func is_dragging() -> bool:
+	return _dragging
+
+
+func _get_xr_manager() -> Node:
+	if _xr_manager != null and is_instance_valid(_xr_manager):
+		return _xr_manager
+	if not is_inside_tree():
+		return null
+	_xr_manager = get_tree().get_first_node_in_group("xr_manager")
+	return _xr_manager
+
+
+func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
+	if xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp.distance_to(global_position) <= DIRECT_GRAB_RADIUS:
+				return {"position": gp, "direct": true, "depth": 0.0}
+	if _collider == null or get_world_3d() == null:
+		return {}
+	var origin: Vector3 = xr.call("get_aim_origin", hand)
+	var dir: Vector3 = xr.call("get_aim_direction", hand)
+	if dir.length_squared() < 0.0001:
+		return {}
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+	q.collide_with_areas = true
+	q.collide_with_bodies = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty() and hit.get("collider") == _collider:
+		var hp: Vector3 = hit["position"]
+		return {"position": hp, "direct": false, "depth": origin.distance_to(hp)}
+	return {}
+
+
+func _highlight_border(active: bool) -> void:
+	if not is_instance_valid(_border_material):
+		return
+	_border_material.albedo_color = Color("#38bdf8") if active else _darken(note_color, 0.35)
 
 
 func _setup_card() -> void:

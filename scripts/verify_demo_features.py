@@ -65,6 +65,33 @@ def check_suite2_godot_contracts() -> None:
             "set_pcvr_chroma_preset",
             "cycle_pcvr_chroma_preset",
             "get_pcvr_chroma_hex",
+            "is_using_bare_hand",
+            "get_hand_grab_point",
+            "get_hand_pose_name",
+            "get_hand_pinch_strength",
+            "is_near_field_interaction",
+            "set_near_field_interaction",
+        ],
+        "scripts/xr/one_euro_filter.gd": [
+            "filter",
+            "reset",
+        ],
+        "scripts/xr/hand_pose_engine.gd": [
+            "compute_palm_span",
+            "compute_finger_curl",
+            "compute_palm_normal",
+            "evaluate_pose_snapshot",
+            "update_hand",
+            "update_bimanual",
+        ],
+        "scripts/xr/hand_palm_menu.gd": [
+            "set_menu_open",
+            "is_menu_open",
+        ],
+        "scripts/ui/spatial_panel_3d.gd": [
+            "set_focus_dim",
+            "get_glass_material",
+            "is_dragging",
         ],
         "scripts/xr/spatial_environment.gd": [
             "is_demo_mode",
@@ -118,6 +145,7 @@ def check_suite2_godot_contracts() -> None:
         "scripts/workspace/spatial_notes.gd": [
             "var note_text",
             "func set_color",
+            "is_dragging",
         ],
         "scripts/ui/spatial_lab_panel.gd": [
             "enable_demo_mode",

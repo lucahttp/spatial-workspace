@@ -69,6 +69,7 @@ var _dragging_group := false
 var _drag_hand := -1
 var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
+var _direct_grab := false
 var _trigger_consumed := [false, false]
 
 
@@ -235,11 +236,13 @@ func _process(delta: float) -> void:
 		card.position = card.position.lerp(target_pos, delta * 7.0)
 		card.rotation.y = lerpf(card.rotation.y, angle, delta * 7.0)
 
-	# Grip drag handling with strict ownership checks
+	# Grip drag handling with strict ownership checks (near-field hand grab prioritized)
 	if _dragging_card == null and not _dragging_group:
 		for hand: int in [0, 1]:
 			if _xr.can_claim_grip(hand, self):
-				var hit := _hit_under_ray(hand)
+				var hit := _near_card_under_hand(hand)
+				if hit.is_empty():
+					hit = _hit_under_ray(hand)
 				if not hit.is_empty():
 					if _xr.claim_grip(hand, self):
 						_drag_hand = hand
@@ -252,6 +255,7 @@ func _process(delta: float) -> void:
 				_end_card_drag()
 			_dragging_card = null
 			_dragging_group = false
+			_direct_grab = false
 			_drag_hand = -1
 		else:
 			_update_drag(_drag_hand)
@@ -304,10 +308,11 @@ func _begin_drag(hand: int, hit: Dictionary = {}) -> void:
 		hit = _hit_under_ray(hand)
 	if hit.is_empty():
 		return
+	_direct_grab = bool(hit.get("direct", false))
 	var card: Node3D = hit.get("card")
 	if card != null:
 		_dragging_card = card
-		_drag_depth = _ray_depth(hand)
+		_drag_depth = 0.0 if _direct_grab else _ray_depth(hand)
 		var pos: Vector3 = hit["position"]
 		_drag_offset = card.global_position - pos
 		SpatialAudioScript.play_grab(get_tree(), pos)
@@ -320,16 +325,43 @@ func _begin_drag(hand: int, hit: Dictionary = {}) -> void:
 
 
 func _update_drag(hand: int) -> void:
-	var origin := _xr.get_aim_origin(hand)
-	var direction := _xr.get_aim_direction(hand)
-	if direction.length_squared() < 0.0001:
-		return
-	var point := origin + direction.normalized() * _drag_depth
+	var point := Vector3.ZERO
+	if _direct_grab and _xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			point = grab_info.get("position", Vector3.ZERO) as Vector3
+	if point == Vector3.ZERO:
+		var origin := _xr.get_aim_origin(hand)
+		var direction := _xr.get_aim_direction(hand)
+		if direction.length_squared() < 0.0001:
+			return
+		point = origin + direction.normalized() * _drag_depth
 	if _dragging_card != null:
 		_dragging_card.global_position = point + _drag_offset
 		card_moved.emit(_dragging_card.name)
 	else:
 		global_position = point + _drag_offset
+
+
+func _near_card_under_hand(hand: int) -> Dictionary:
+	if _xr == null or not _xr.has_method("get_hand_grab_point"):
+		return {}
+	var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+	if not bool(grab_info.get("active", false)):
+		return {}
+	var gpos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+	var best_card: Node3D = null
+	var best_dist := 0.15
+	for card in _cards:
+		if not is_instance_valid(card):
+			continue
+		var d := card.global_position.distance_to(gpos)
+		if d < best_dist:
+			best_dist = d
+			best_card = card
+	if best_card != null:
+		return {"card": best_card, "position": gpos, "group": false, "direct": true}
+	return {}
 
 
 func _end_card_drag() -> void:

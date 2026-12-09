@@ -33,6 +33,7 @@ var _hovering := false
 var _last_position := Vector2.ZERO
 var _trigger_down := false
 var _poke_down := false
+var _poke_hand := -1
 var _active_hand := -1
 var _scroll_cooldown := 0.0
 
@@ -58,7 +59,13 @@ func _process(delta: float) -> void:
 	var poke := _resolve_finger_poke()
 	if not poke.is_empty():
 		var poke_px: Vector2 = poke["pixels"]
-		_active_hand = int(poke["hand"])
+		var poke_hand := int(poke["hand"])
+		if _poke_hand >= 0 and _poke_hand != poke_hand and _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+			_xr_manager.call("set_near_field_interaction", _poke_hand, false)
+		_poke_hand = poke_hand
+		_active_hand = poke_hand
+		if _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+			_xr_manager.call("set_near_field_interaction", _poke_hand, true)
 		_set_hovering(true)
 		_push_motion(poke_px)
 		var pressed: bool = bool(poke["pressed"])
@@ -71,9 +78,13 @@ func _process(delta: float) -> void:
 					_xr_manager.call("pulse_haptic", _active_hand, 140.0, 0.22, 0.035)
 				clicked.emit()
 		return
-	elif _poke_down:
-		_poke_down = false
-		_push_button(_last_position, false)
+	elif _poke_down or _poke_hand >= 0:
+		if _poke_down:
+			_poke_down = false
+			_push_button(_last_position, false)
+		if _poke_hand >= 0 and _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+			_xr_manager.call("set_near_field_interaction", _poke_hand, false)
+		_poke_hand = -1
 
 	# 2. Laser raycast pointer (XR controller / hand ray / desktop mouse)
 	var hit := _resolve_pointer()
