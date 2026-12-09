@@ -18,10 +18,10 @@ const GRIP_CURL_PRESS := 0.54
 const GRIP_CURL_RELEASE := 0.38
 const GRIP_TIP_PALM_NORM_PRESS := 0.92
 const GRIP_TIP_PALM_NORM_RELEASE := 1.12
-const PALM_UP_HOLD_SEC := 0.32
+const PALM_UP_HOLD_SEC := 0.45
 const PALM_UP_RELEASE_SEC := 0.20
-const BIMANUAL_HOLD_SEC := 0.65
-const BIMANUAL_COOLDOWN_SEC := 1.8
+const BIMANUAL_HOLD_SEC := 1.25
+const BIMANUAL_COOLDOWN_SEC := 5.0
 
 var _trigger_down: Array[bool] = [false, false]
 var _grip_down: Array[bool] = [false, false]
@@ -31,6 +31,7 @@ var _palm_release_timer: Array[float] = [0.0, 0.0]
 var _hand_palm_ready: Array[bool] = [false, false]
 var _bimanual_timer: float = 0.0
 var _bimanual_cooldown: float = 0.0
+var _bimanual_latched: bool = false
 
 
 static func compute_palm_span(joints: Array[Vector3]) -> float:
@@ -182,8 +183,8 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 	var head_delta := head_pos - palm_pos
 	var facing_head := true
 	if head_pos != Vector3.ZERO and head_delta.length_squared() > 0.0025:
-		facing_head = palm_normal.dot(head_delta.normalized()) > 0.15
-	var is_palm_up := is_open_palm and palm_normal.y > 0.55 and facing_head
+		facing_head = palm_normal.dot(head_delta.normalized()) > 0.35
+	var is_palm_up := is_open_palm and palm_normal.y > 0.72 and facing_head
 
 	var pose_name := "idle"
 	if is_pinch_index:
@@ -268,7 +269,7 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 		if _palm_release_timer[hand] >= PALM_UP_RELEASE_SEC:
 			_palm_up_held[hand] = false
 
-	_hand_palm_ready[hand] = palm_up_now or bool(snap.get("is_open_palm", false))
+	_hand_palm_ready[hand] = palm_up_now
 
 	snap["trigger"] = next_trigger
 	snap["grip"] = next_grip
@@ -286,13 +287,17 @@ func update_bimanual(dt: float) -> String:
 		_bimanual_cooldown = maxf(0.0, _bimanual_cooldown - safe_dt)
 		return ""
 	if _hand_palm_ready[0] and _hand_palm_ready[1] and not _trigger_down[0] and not _trigger_down[1] and not _grip_down[0] and not _grip_down[1]:
+		if _bimanual_latched:
+			return ""
 		_bimanual_timer += safe_dt
 		if _bimanual_timer >= BIMANUAL_HOLD_SEC:
 			_bimanual_timer = 0.0
 			_bimanual_cooldown = BIMANUAL_COOLDOWN_SEC
+			_bimanual_latched = true
 			return "bimanual_recenter"
 	else:
 		_bimanual_timer = maxf(0.0, _bimanual_timer - safe_dt * 2.0)
+		_bimanual_latched = false
 	return ""
 
 
@@ -306,3 +311,4 @@ func reset_hand(hand: int) -> void:
 	_palm_release_timer[hand] = 0.0
 	_hand_palm_ready[hand] = false
 	_bimanual_timer = 0.0
+	_bimanual_latched = false

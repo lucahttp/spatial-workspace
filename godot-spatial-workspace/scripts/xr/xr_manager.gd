@@ -772,7 +772,7 @@ func _restore_environment() -> void:
 func reset_origin_to_camera(origin: XROrigin3D, camera: XRCamera3D) -> void:
 	var interface := _active_interface()
 	if interface != null:
-		XRServer.center_on_hmd(XRServer.RESET_FULL_ROTATION, true)
+		XRServer.center_on_hmd(XRServer.RESET_BUT_KEEP_TILT, true)
 	else:
 		# Desktop simulation: use the camera node's transform.
 		if origin != null and camera != null and is_instance_valid(origin) and is_instance_valid(camera):

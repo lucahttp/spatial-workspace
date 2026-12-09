@@ -132,7 +132,7 @@ func _process(delta: float) -> void:
 		var to_cam := cam.global_position - global_position
 		if to_cam.length_squared() > 0.001:
 			var flat := Vector3(to_cam.x, to_cam.y * 0.35, to_cam.z).normalized()
-			var yaw := atan2(flat.x, flat.z) + PI
+			var yaw := atan2(flat.x, flat.z)
 			rotation.y = lerp_angle(rotation.y, yaw, clampf(delta * 10.0, 0.0, 1.0))
 			rotation.x = lerpf(rotation.x, -0.18, clampf(delta * 10.0, 0.0, 1.0))
 

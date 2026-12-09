@@ -326,14 +326,36 @@ func _run_checks() -> void:
 
 	var palm_res := {}
 	var bi_cmd := ""
-	for _t in range(4):
+	for _t in range(7):
 		palm_res = pose_engine.call("update_hand", 0, left_open, head_pos, 0.2)
 		pose_engine.call("update_hand", 1, right_open, head_pos, 0.2)
 		var step_bi: String = String(pose_engine.call("update_bimanual", 0.2))
 		if not step_bi.is_empty():
 			bi_cmd = step_bi
-	_assert(bool(palm_res.get("palm_up_held", false)), "Left palm_up hold >= 0.32s should set palm_up_held")
-	_assert(bi_cmd == "bimanual_recenter", "Bimanual palms >= 0.65s should trigger bimanual_recenter (got '%s')" % bi_cmd)
+	_assert(bool(palm_res.get("palm_up_held", false)), "Left palm_up hold >= 0.45s should set palm_up_held")
+	_assert(bi_cmd == "bimanual_recenter", "Bimanual palms >= 1.25s should trigger bimanual_recenter (got '%s')" % bi_cmd)
+
+	# Keeping both palms up while latched must NOT fire again after cooldown
+	var repeat_cmd := ""
+	for _r in range(32):
+		pose_engine.call("update_hand", 0, left_open, head_pos, 0.2)
+		pose_engine.call("update_hand", 1, right_open, head_pos, 0.2)
+		var step_rep: String = String(pose_engine.call("update_bimanual", 0.2))
+		if not step_rep.is_empty():
+			repeat_cmd = step_rep
+	_assert(repeat_cmd.is_empty(), "Latched bimanual palms must NOT re-trigger while held (got '%s')" % repeat_cmd)
+
+	# Open palms facing down must NOT trigger bimanual_recenter
+	pose_engine.call("reset_hand", 0)
+	pose_engine.call("reset_hand", 1)
+	var bi_down_cmd := ""
+	for _d in range(8):
+		pose_engine.call("update_hand", 0, right_open, head_pos, 0.2)
+		pose_engine.call("update_hand", 1, left_open, head_pos, 0.2)
+		var step_down: String = String(pose_engine.call("update_bimanual", 0.2))
+		if not step_down.is_empty():
+			bi_down_cmd = step_down
+	_assert(bi_down_cmd.is_empty(), "Palms facing down must NOT trigger bimanual_recenter (got '%s')" % bi_down_cmd)
 
 	if xr_mgr != null:
 		_assert(xr_mgr.has_method("is_using_bare_hand"), "XRManager missing is_using_bare_hand")

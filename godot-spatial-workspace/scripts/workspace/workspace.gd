@@ -41,6 +41,7 @@ const DEMO_NOTE_TEXTS := [
 @export var spatial_lab_panel_path: NodePath
 @export var orchestrator_hub_path: NodePath
 @export var debug_label_path: NodePath = ^"../Overlay/DebugLabel"
+@export var allow_bimanual_auto_recenter: bool = false
 
 var _studio: Node3D
 var _preview: Node3D
@@ -587,7 +588,7 @@ func _on_settings_pressed() -> void:
 ## Recenters workspace directly in front of active viewpoint.
 func recenter() -> void:
 	if XRServer.primary_interface != null:
-		XRServer.center_on_hmd(XRServer.RESET_FULL_ROTATION, true)
+		XRServer.center_on_hmd(XRServer.RESET_BUT_KEEP_TILT, true)
 	SpatialAudioScript.play_chime(get_tree())
 	_status("Workspace recentrado frente a tu vista")
 
@@ -799,7 +800,7 @@ func _on_palm_menu_action(action_id: String) -> void:
 
 
 func _on_bimanual_gesture(gesture_name: String) -> void:
-	if gesture_name == "bimanual_recenter":
+	if gesture_name == "bimanual_recenter" and allow_bimanual_auto_recenter:
 		recenter()
 		_status("Gesto bimanual: Espacio recentrado")
 

@@ -429,7 +429,7 @@ func face_user() -> void:
 	var to_cam := cam.global_position - global_position
 	to_cam.y = 0.0
 	if to_cam.length_squared() > 0.001:
-		var target_yaw := atan2(to_cam.x, to_cam.z) + PI
+		var target_yaw := atan2(to_cam.x, to_cam.z)
 		var target_basis := Basis(Vector3.UP, target_yaw)
 		var tween := create_tween()
 		tween.tween_property(self, "basis", target_basis, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -491,7 +491,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			var to_cam := cam.global_position - global_position
 			to_cam.y = 0.0
 			if to_cam.length_squared() > 0.04:
-				var target_yaw := atan2(to_cam.x, to_cam.z) + PI
+				var target_yaw := atan2(to_cam.x, to_cam.z)
 				rotation.y = lerp_angle(rotation.y, target_yaw, delta * 6.0)
 
 
