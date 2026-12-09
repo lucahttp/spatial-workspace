@@ -496,6 +496,8 @@ func _run_checks() -> void:
 	# Live Workspace propagation checks
 	var prev_settings_existed: bool = FileAccess.file_exists("user://spatial_settings.json")
 	var prev_settings_raw: String = FileAccess.get_file_as_string("user://spatial_settings.json") if prev_settings_existed else ""
+	var prev_live_json_existed: bool = FileAccess.file_exists(SettingsScript.LIVE_JSON_PATH)
+	var prev_live_json_raw: String = FileAccess.get_file_as_string(SettingsScript.LIVE_JSON_PATH) if prev_live_json_existed else ""
 	var live_mgr: RefCounted = coord.call("get_settings_manager")
 	_assert(live_mgr != null, "Workspace.get_settings_manager() must not be null")
 	coord.call("apply_voice_settings_command", "poné la sensibilidad de pinza al 160%")
@@ -565,7 +567,134 @@ func _run_checks() -> void:
 	})
 	_assert(emitted_tools.size() == 2 and emitted_tools[0]["name"] == "adjust_settings" and emitted_tools[1]["name"] == "delegate_agent_task", "LIVE_SESSIONS delegation should route settings to adjust_settings and coding to delegate_agent_task")
 
-	# Restore clean settings state after test
+	# 11. Live JSON Interaction Engine & Right-Hand Radial Gauges Bar tests
+	live_mgr.call("reset_defaults", false)
+	var live_doc_0: Dictionary = live_mgr.call("get_live_document")
+	_assert(int(live_doc_0.get("schema_version", 0)) == 1, "Live JSON schema_version should be 1")
+	_assert(live_doc_0.has("settings") and live_doc_0.has("interaction_rules") and live_doc_0.has("adaptive_model"), "Live JSON must contain settings, interaction_rules, and adaptive_model")
+
+	var patch_dict_res: Dictionary = live_mgr.call("apply_live_json_patch", {
+		"preset": "precise",
+		"settings": {"pinch_sensitivity": 1.25},
+		"interaction_rules": {"bimanual_scale_enabled": false, "palm_menu_grace_sec": 0.65},
+		"right_hand_gauges": ["pinch_sensitivity", "grip_sensitivity", "pointer_smoothing", "audio_volume", "direct_grab_radius_cm"],
+		"reason": "smoke_dict_patch",
+	}, false, "model")
+	_assert(bool(patch_dict_res.get("ok", false)), "apply_live_json_patch with Dictionary must succeed")
+	var live_doc_1: Dictionary = live_mgr.call("get_live_document")
+	_assert(String(live_doc_1.get("profile_name", "")) == "preciso", "English alias 'precise' should resolve to 'preciso'")
+	_assert(absf(float(live_mgr.call("get_float", "pinch_sensitivity")) - 1.25) < 0.01, "Live JSON Dict patch should set pinch_sensitivity=1.25")
+	_assert(not bool(live_mgr.call("get_rule", "bimanual_scale_enabled", true)), "Live JSON Dict patch should set bimanual_scale_enabled=false")
+	var gauges_after_patch: Array = live_mgr.call("get_right_hand_gauges")
+	_assert(gauges_after_patch.size() == 5 and gauges_after_patch.has("audio_volume"), "Live JSON Dict patch should update right_hand_gauges")
+	var hist_1: Array = (live_doc_1.get("adaptive_model", {}) as Dictionary).get("history", [])
+	_assert(not hist_1.is_empty(), "adaptive_model.history should record Live JSON patch")
+
+	var patch_str_res: Dictionary = live_mgr.call("apply_live_json_patch", '{"settings":{"pointer_smoothing":0.42},"reason":"test_str"}', false, "model")
+	_assert(bool(patch_str_res.get("ok", false)) and absf(float(live_mgr.call("get_float", "pointer_smoothing")) - 0.42) < 0.01, "apply_live_json_patch should parse JSON strings")
+
+	# External file hot-reload polling (poll_external_live_json)
+	var tmp_live_path := "user://test_live_profile_reload.json"
+	var sm_hot: RefCounted = SettingsScript.new(false)
+	sm_hot.call("set_setting", "pinch_sensitivity", 1.0, false)
+	var hot_doc: Dictionary = sm_hot.call("get_live_document")
+	var hot_settings: Dictionary = (hot_doc.get("settings", {}) as Dictionary).duplicate()
+	var hot_rules: Dictionary = (hot_doc.get("interaction_rules", {}) as Dictionary).duplicate()
+	hot_settings["pinch_sensitivity"] = 1.77
+	hot_rules["bimanual_scale_enabled"] = false
+	hot_doc["settings"] = hot_settings
+	hot_doc["interaction_rules"] = hot_rules
+	var hf_w: FileAccess = FileAccess.open(tmp_live_path, FileAccess.WRITE)
+	if hf_w != null:
+		hf_w.store_string(JSON.stringify(hot_doc, "  "))
+		hf_w.flush()
+	var poll_res: Dictionary = sm_hot.call("poll_external_live_json", tmp_live_path)
+	_assert(bool(poll_res.get("reloaded", false)), "poll_external_live_json should reload external changes")
+	_assert(absf(float(sm_hot.call("get_float", "pinch_sensitivity")) - 1.77) < 0.01, "Hot-reloaded pinch_sensitivity should be 1.77")
+	_assert(not bool(sm_hot.call("get_rule", "bimanual_scale_enabled", true)), "Hot-reloaded bimanual_scale_enabled should be false")
+	var hot_loaded_doc: Dictionary = sm_hot.call("get_live_document")
+	_assert(String(hot_loaded_doc.get("updated_by", "")) == "live_json_file", "Hot-reloaded updated_by should be 'live_json_file'")
+	if FileAccess.file_exists(tmp_live_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_live_path))
+
+	# Qualitative comfort, rules & right-hand gauge voice commands
+	var sm_q: RefCounted = SettingsScript.new(false)
+	var pre_smooth: float = float(sm_q.call("get_float", "pointer_smoothing"))
+	sm_q.call("parse_and_apply_voice_command", "se mueve muy rápido y tiembla", false)
+	_assert(float(sm_q.call("get_float", "pointer_smoothing")) > pre_smooth, "'se mueve muy rápido y tiembla' should increase pointer_smoothing")
+
+	var pre_grip: float = float(sm_q.call("get_float", "grip_sensitivity"))
+	var pre_grab_r: float = float(sm_q.call("get_float", "direct_grab_radius_cm"))
+	sm_q.call("parse_and_apply_voice_command", "cuesta agarrar las ventanas", false)
+	_assert(float(sm_q.call("get_float", "grip_sensitivity")) > pre_grip or float(sm_q.call("get_float", "direct_grab_radius_cm")) > pre_grab_r, "'cuesta agarrar las ventanas' should boost grip sensitivity or direct grab radius")
+
+	sm_q.call("parse_and_apply_voice_command", "desactiva escala bimanual", false)
+	_assert(not bool(sm_q.call("get_rule", "bimanual_scale_enabled", true)), "'desactiva escala bimanual' should disable bimanual_scale_enabled")
+
+	_assert(String(sm_q.call("parse_and_apply_voice_command", "abrir gauges", false).get("ui_action", "")) == "open_gauges", "'abrir gauges' -> open_gauges")
+	_assert(String(sm_q.call("parse_and_apply_voice_command", "fijar gauges", false).get("ui_action", "")) == "pin_gauges", "'fijar gauges' -> pin_gauges")
+	_assert(String(sm_q.call("parse_and_apply_voice_command", "soltar gauges", false).get("ui_action", "")) == "unpin_gauges", "'soltar gauges' -> unpin_gauges")
+	_assert(String(sm_q.call("parse_and_apply_voice_command", "cerrar gauges", false).get("ui_action", "")) == "close_gauges", "'cerrar gauges' -> close_gauges")
+
+	sm_q.call("set_right_hand_gauges", ["pinch_sensitivity", "grip_sensitivity", "pointer_smoothing", "direct_grab_radius_cm"], false, "test")
+	sm_q.call("parse_and_apply_voice_command", "poné volumen en mano derecha", false)
+	_assert((sm_q.call("get_right_hand_gauges") as Array).has("audio_volume"), "'poné volumen en mano derecha' should add audio_volume to right_hand_gauges")
+
+	# HandGaugeMenu3D collider, paging & pin-in-space checks
+	live_mgr.call("reset_defaults", false)
+	if xr_mgr != null:
+		var gmenu: Variant = xr_mgr.call("get_right_hand_gauge_menu")
+		_assert(gmenu != null and is_instance_valid(gmenu), "XRManager.get_right_hand_gauge_menu() must not be null")
+		if gmenu != null:
+			var g_col: Area3D = (gmenu as Node).get_node_or_null("MenuCollider") as Area3D
+			_assert(g_col != null and g_col.collision_layer == 0, "Closed HandGaugeMenu3D collider must have collision_layer=0")
+			gmenu.call("set_menu_open", true, Transform3D.IDENTITY)
+			_assert(bool(gmenu.call("is_menu_open")), "HandGaugeMenu3D should open")
+			_assert(g_col != null and g_col.collision_layer == 2, "Open HandGaugeMenu3D collider must have collision_layer=2")
+			var page0_keys: Array = gmenu.call("get_active_gauge_keys")
+			_assert(page0_keys.size() == 4, "HandGaugeMenu3D page 0 should have 4 active gauges")
+			gmenu.call("next_page")
+			var page1_keys: Array = gmenu.call("get_active_gauge_keys")
+			_assert(not page1_keys.is_empty() and page1_keys[0] != page0_keys[0], "HandGaugeMenu3D next_page() should switch active gauge keys")
+			gmenu.call("prev_page")
+			_assert(gmenu.call("get_active_gauge_keys") == page0_keys, "HandGaugeMenu3D prev_page() should restore page 0 keys")
+			gmenu.call("set_pinned", true)
+			gmenu.call("set_menu_open", false, Transform3D.IDENTITY)
+			_assert(bool(gmenu.call("is_menu_open")), "Pinned HandGaugeMenu3D must stay open across set_menu_open(false)")
+			gmenu.call("set_pinned", false)
+			gmenu.call("set_menu_open", false, Transform3D.IDENTITY, true)
+			_assert(not bool(gmenu.call("is_menu_open")) and g_col.collision_layer == 0, "Force-closed HandGaugeMenu3D must close and disable collider")
+
+	# Rule propagation to SpatialPanel3D & XRManager + GPT Live Live-JSON tools/delegation
+	coord.call("patch_live_interaction_json", {
+		"interaction_rules": {
+			"bimanual_scale_enabled": false,
+			"direct_poke_priority": false,
+			"palm_menu_grace_sec": 0.75,
+		},
+	}, "model", "smoke_rules")
+	_assert(not bool(hub_panel.get("_bimanual_scale_enabled")), "SpatialPanel3D _bimanual_scale_enabled should update via patch_live_interaction_json")
+	if xr_mgr != null:
+		_assert(not bool(xr_mgr.call("is_direct_poke_priority")), "XRManager is_direct_poke_priority should become false")
+		_assert(absf(float(xr_mgr.call("get_palm_menu_grace_sec")) - 0.75) < 0.01, "XRManager palm_menu_grace_sec should become 0.75")
+
+	_assert(tool_names.has("get_live_interaction_json") and tool_names.has("patch_live_interaction_json"), "REALTIME_V1 tools must include get_live_interaction_json & patch_live_interaction_json")
+	emitted_tools.clear()
+	test_live.call("handle_server_event", {
+		"type": "session.delegation.created",
+		"delegation_id": "dlg_json_inline_1",
+		"delegation": {"prompt": 'Aplica este ajuste {"settings":{"pinch_sensitivity":1.35},"reason":"inline_test"}'},
+	})
+	_assert(emitted_tools.size() == 1 and emitted_tools[0]["name"] == "patch_live_interaction_json", "Inline JSON delegation should route to patch_live_interaction_json")
+
+	if t2d != null:
+		coord.call("_on_gpt_live_tool_call", "cid_json_1", "patch_live_interaction_json", {
+			"settings": {"grip_sensitivity": 1.35},
+			"reason": "tool_test",
+		}, t2d)
+		_assert(absf(float(live_mgr.call("get_float", "grip_sensitivity")) - 1.35) < 0.01, "GPT Live patch_live_interaction_json tool should set grip_sensitivity=1.35")
+
+	# Restore clean settings & Live JSON state after test
 	if prev_settings_existed and not prev_settings_raw.is_empty():
 		var rf: FileAccess = FileAccess.open("user://spatial_settings.json", FileAccess.WRITE)
 		if rf != null:
@@ -577,6 +706,16 @@ func _run_checks() -> void:
 		live_mgr.call("reset_defaults", false)
 		if FileAccess.file_exists("user://spatial_settings.json"):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://spatial_settings.json"))
+
+	if prev_live_json_existed and not prev_live_json_raw.is_empty():
+		var lf_r: FileAccess = FileAccess.open(SettingsScript.LIVE_JSON_PATH, FileAccess.WRITE)
+		if lf_r != null:
+			lf_r.store_string(prev_live_json_raw)
+			lf_r.flush()
+		live_mgr.call("poll_external_live_json")
+	else:
+		if FileAccess.file_exists(SettingsScript.LIVE_JSON_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(SettingsScript.LIVE_JSON_PATH))
 
 	main_inst.queue_free()
 	for _j in range(3):

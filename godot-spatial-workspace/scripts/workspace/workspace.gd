@@ -74,6 +74,7 @@ var _note_counter: int = 0
 var _hand_hud_timer: float = 0.0
 var _fallback_settings_mgr: SpatialSettingsManagerScript = null
 var _last_voice_settings_exec: Dictionary = {}
+var _last_gauge_sync_ms: int = 0
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -170,6 +171,8 @@ func _ready() -> void:
 			xr_mgr.connect("bimanual_gesture_triggered", _on_bimanual_gesture)
 		if xr_mgr.has_signal("spatial_settings_changed"):
 			xr_mgr.connect("spatial_settings_changed", _on_xr_spatial_settings_changed)
+		if xr_mgr.has_signal("live_json_reloaded"):
+			xr_mgr.connect("live_json_reloaded", _on_live_json_updated)
 
 	call_deferred("_apply_persisted_spatial_settings_startup")
 
@@ -180,6 +183,7 @@ func _ready() -> void:
 	_connect_transcript_content.call_deferred()
 	_connect_orchestrator_hub_content.call_deferred()
 	_connect_palm_menu.call_deferred()
+	_connect_right_hand_gauge_menu.call_deferred()
 
 	_setup_orchestrator_services()
 
@@ -277,6 +281,8 @@ func _connect_transcript_content() -> void:
 			child.connect("live_tool_call_requested", _on_gpt_live_tool_call.bind(child))
 		if child.has_signal("live_user_transcript_received"):
 			child.connect("live_user_transcript_received", _on_gpt_live_user_transcript.bind(child))
+		if child.has_signal("live_connection_changed"):
+			child.connect("live_connection_changed", _on_live_connection_state_changed.bind(child))
 		if child.has_method("bind_settings_manager"):
 			child.call("bind_settings_manager", get_settings_manager())
 		if child.has_method("get_audio_capture"):
@@ -800,6 +806,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				spawn_spatial_note()
 			KEY_M:
 				_toggle_palm_menu_hotkey()
+			KEY_J:
+				_toggle_right_gauge_menu_hotkey()
 
 
 func _connect_palm_menu() -> void:
@@ -809,6 +817,55 @@ func _connect_palm_menu() -> void:
 	var menu := origin.get_node_or_null("HandPalmMenu3D")
 	if menu != null and menu.has_signal("action_selected") and not menu.is_connected("action_selected", _on_palm_menu_action):
 		menu.connect("action_selected", _on_palm_menu_action)
+
+
+func _connect_right_hand_gauge_menu() -> void:
+	var gmenu: Node3D = _get_right_gauge_menu()
+	if gmenu == null:
+		return
+	if gmenu.has_method("bind_settings_manager"):
+		gmenu.call("bind_settings_manager", get_settings_manager())
+	if gmenu.has_signal("pin_toggled") and not gmenu.is_connected("pin_toggled", _on_right_gauge_pinned_changed):
+		gmenu.connect("pin_toggled", _on_right_gauge_pinned_changed)
+	if gmenu.has_signal("preset_cycled") and not gmenu.is_connected("preset_cycled", _on_right_gauge_preset_cycled):
+		gmenu.connect("preset_cycled", _on_right_gauge_preset_cycled)
+
+
+func _get_right_gauge_menu() -> Node3D:
+	var xr_mgr := _get_xr_manager()
+	if xr_mgr != null and xr_mgr.has_method("get_right_hand_gauge_menu"):
+		var g_var: Variant = xr_mgr.call("get_right_hand_gauge_menu")
+		if g_var is Node3D:
+			return g_var as Node3D
+	var origin := _find_xr_origin()
+	if origin != null:
+		return origin.get_node_or_null("HandGaugeMenu3D") as Node3D
+	return null
+
+
+func _on_right_gauge_pinned_changed(pinned: bool) -> void:
+	_show_settings_toast("📌 Gauges mano derecha fijados en el espacio" if pinned else "✋ Gauges vinculados de nuevo a la palma derecha")
+
+
+func _on_right_gauge_preset_cycled(preset_name: String) -> void:
+	_show_settings_toast("🎯 Preset (mano derecha): %s" % preset_name.capitalize())
+
+
+func _toggle_right_gauge_menu_hotkey() -> void:
+	var gmenu: Node3D = _get_right_gauge_menu()
+	if gmenu == null or not gmenu.has_method("set_menu_open"):
+		return
+	var is_open := bool(gmenu.call("is_menu_open"))
+	var cam := _find_xr_camera()
+	var xf := Transform3D.IDENTITY
+	if cam != null:
+		xf.origin = cam.global_position + cam.global_basis.x * 0.24 - cam.global_basis.z * 0.48 - cam.global_basis.y * 0.08
+	if is_open and gmenu.has_method("is_pinned") and bool(gmenu.call("is_pinned")):
+		gmenu.call("set_pinned", false)
+	if is_open:
+		gmenu.call("set_menu_open", false, Transform3D.IDENTITY, true)
+	else:
+		gmenu.call("set_menu_open", true, xf)
 
 
 func _on_palm_menu_action(action_id: String) -> void:
@@ -1632,6 +1689,18 @@ func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dicti
 				"summary": mgr_read.get_human_summary() if mgr_read != null else "",
 				"settings": mgr_read.get_all_settings() if mgr_read != null else {},
 			}
+		"get_live_interaction_json":
+			var doc_snap: Dictionary = get_live_interaction_json()
+			var doc_rules: Dictionary = doc_snap.get("interaction_rules", {})
+			tool_result = {
+				"ok": not doc_snap.is_empty(),
+				"document": doc_snap,
+				"right_hand_gauges": doc_rules.get("right_hand_gauges", []),
+				"live_json_path": SpatialSettingsManagerScript.LIVE_JSON_PATH,
+			}
+		"patch_live_interaction_json":
+			var patch_reason: String = str(arguments.get("reason", "Ajuste GPT Live"))
+			tool_result = patch_live_interaction_json(arguments, "model", patch_reason)
 
 	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 		var client: Variant = transcript_panel.call("get_gpt_live_client")
@@ -1652,15 +1721,128 @@ func get_settings_manager() -> SpatialSettingsManagerScript:
 	return _fallback_settings_mgr
 
 
+func get_live_interaction_json() -> Dictionary:
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr == null:
+		return {}
+	return mgr.get_live_document()
+
+
+func patch_live_interaction_json(patch: Variant, actor: String = "model", reason: String = "") -> Dictionary:
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr == null:
+		return {"ok": false, "handled": false, "summary": "Gestor Live JSON no disponible"}
+	var res: Dictionary = mgr.apply_live_json_patch(patch, true, actor, reason)
+	var summary: String = str(res.get("summary", ""))
+	if bool(res.get("ok", false)) and not summary.is_empty():
+		_show_settings_toast("🎛️ " + summary)
+	return res
+
+
 func _apply_persisted_spatial_settings_startup() -> void:
 	var mgr: SpatialSettingsManagerScript = get_settings_manager()
 	if mgr == null:
 		return
 	_apply_all_spatial_settings(mgr.get_all_settings(), PackedStringArray())
+	_apply_live_rules_to_panels(mgr.get_all_rules())
 
 
 func _on_xr_spatial_settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary) -> void:
 	_apply_all_spatial_settings(snapshot, changed_keys)
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr != null:
+		_apply_live_rules_to_panels(mgr.get_all_rules())
+
+
+func _on_live_json_updated(changed_keys: PackedStringArray, document: Dictionary, actor: String) -> void:
+	var settings_var: Variant = document.get("settings", {})
+	var rules_var: Variant = document.get("interaction_rules", {})
+	if settings_var is Dictionary:
+		_apply_all_spatial_settings(settings_var as Dictionary, changed_keys)
+	if rules_var is Dictionary:
+		_apply_live_rules_to_panels(rules_var as Dictionary)
+
+	if actor == "live_json_file":
+		_show_settings_toast("📄 Perfil Live JSON recargado (%d cambios)" % changed_keys.size())
+	elif actor == "right_hand_gauge" and not changed_keys.is_empty():
+		var mgr: SpatialSettingsManagerScript = get_settings_manager()
+		var last_key: String = str(changed_keys[changed_keys.size() - 1])
+		var val_text: String = mgr.format_value(last_key) if mgr != null else ""
+		_status("✋ Gauge derecha: %s = %s" % [last_key, val_text])
+		_sync_gauge_update_to_live_model(changed_keys, document)
+
+
+func _on_live_connection_state_changed(connected: bool, transcript_panel: Node) -> void:
+	if not connected or transcript_panel == null or not transcript_panel.has_method("get_gpt_live_client"):
+		return
+	var client: Variant = transcript_panel.call("get_gpt_live_client")
+	if client == null or not client.has_method("get_protocol_mode_name"):
+		return
+	if str(client.call("get_protocol_mode_name")) != "live_sessions":
+		return
+	var doc: Dictionary = get_live_interaction_json()
+	var profile_name: String = str(doc.get("profile_name", "balanceado"))
+	var s: Dictionary = doc.get("settings", {})
+	var rules_d: Dictionary = doc.get("interaction_rules", {})
+	var gauges: Array = rules_d.get("right_hand_gauges", [])
+	var adaptive_d: Dictionary = doc.get("adaptive_model", {})
+	var hist_arr: Array = adaptive_d.get("history", [])
+	if client.has_method("send_tool_output"):
+		client.call("send_tool_output", "", "Estado inicial de live_interaction_profile.json (perfil=%s, cambios=%d): gauges_mano_derecha=%s; pinch_sensitivity=%.2f, grip_sensitivity=%.2f, pointer_smoothing=%.2f, direct_grab_radius_cm=%.1f, near_field_poke_cm=%.1f." % [
+			profile_name,
+			hist_arr.size(),
+			str(gauges),
+			float(s.get("pinch_sensitivity", 1.0)),
+			float(s.get("grip_sensitivity", 1.0)),
+			float(s.get("pointer_smoothing", 0.30)),
+			float(s.get("direct_grab_radius_cm", 11.0)),
+			float(s.get("near_field_poke_cm", 4.5)),
+		])
+
+
+func _sync_gauge_update_to_live_model(changed_keys: PackedStringArray, document: Dictionary) -> void:
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _last_gauge_sync_ms < 1500:
+		return
+	var t2d: Node = _find_transcript_2d()
+	if t2d == null or not t2d.has_method("get_gpt_live_client"):
+		return
+	var client: Variant = t2d.call("get_gpt_live_client")
+	if client == null or not client.has_method("is_live_connected") or not bool(client.call("is_live_connected")):
+		return
+	if not client.has_method("get_protocol_mode_name") or str(client.call("get_protocol_mode_name")) != "live_sessions":
+		return
+	_last_gauge_sync_ms = now_ms
+	var profile_name: String = str(document.get("profile_name", "balanceado"))
+	var s: Dictionary = document.get("settings", {})
+	var rules_d: Dictionary = document.get("interaction_rules", {})
+	var adaptive_d: Dictionary = document.get("adaptive_model", {})
+	var hist_arr: Array = adaptive_d.get("history", [])
+	var updates: Array[String] = []
+	for k in changed_keys:
+		if s.has(k):
+			updates.append("%s=%s" % [k, str(s[k])])
+		elif rules_d.has(k):
+			updates.append("%s=%s" % [k, str(rules_d[k])])
+	if client.has_method("send_tool_output") and not updates.is_empty():
+		client.call("send_tool_output", "", "El usuario ajustó manualmente desde la barra de gauges de la mano derecha: %s (live_interaction_profile.json perfil=%s, cambios=%d)." % [
+			", ".join(updates),
+			profile_name,
+			hist_arr.size(),
+		])
+
+
+func _apply_live_rules_to_panels(rules: Dictionary) -> void:
+	if rules.is_empty():
+		return
+	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub]:
+		var p3d := panel_node as Node3D
+		if p3d != null and is_instance_valid(p3d) and p3d.has_method("apply_interaction_rules"):
+			p3d.call("apply_interaction_rules", rules)
+	for det_var in _detached.values():
+		var det_p3d := det_var as Node3D
+		if det_p3d != null and is_instance_valid(det_p3d) and det_p3d.has_method("apply_interaction_rules"):
+			det_p3d.call("apply_interaction_rules", rules)
 
 
 func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStringArray = PackedStringArray()) -> void:
@@ -1711,6 +1893,33 @@ func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStrin
 			lab_panel.call("set_layout_mode_display", mode_idx)
 
 
+func _set_right_hand_gauges_ui(ui_action: String) -> void:
+	var gmenu: Node3D = _get_right_gauge_menu()
+	if gmenu == null:
+		return
+	var cam := _find_xr_camera()
+	var xf := Transform3D.IDENTITY
+	if cam != null:
+		xf.origin = cam.global_position + cam.global_basis.x * 0.24 - cam.global_basis.z * 0.48 - cam.global_basis.y * 0.08
+	match ui_action:
+		"open_gauges":
+			if gmenu.has_method("set_menu_open"):
+				gmenu.call("set_menu_open", true, xf)
+		"close_gauges":
+			if gmenu.has_method("set_pinned"):
+				gmenu.call("set_pinned", false)
+			if gmenu.has_method("set_menu_open"):
+				gmenu.call("set_menu_open", false, Transform3D.IDENTITY, true)
+		"pin_gauges":
+			if gmenu.has_method("set_menu_open") and not bool(gmenu.call("is_menu_open")):
+				gmenu.call("set_menu_open", true, xf)
+			if gmenu.has_method("set_pinned"):
+				gmenu.call("set_pinned", true)
+		"unpin_gauges":
+			if gmenu.has_method("set_pinned"):
+				gmenu.call("set_pinned", false)
+
+
 func apply_voice_settings_command(utterance: String, _source: String = "voice") -> Dictionary:
 	var mgr: SpatialSettingsManagerScript = get_settings_manager()
 	if mgr == null:
@@ -1723,6 +1932,8 @@ func apply_voice_settings_command(utterance: String, _source: String = "voice") 
 		_open_transcript_settings("xr")
 	elif ui_action == "close_settings":
 		_open_transcript_settings("close")
+	elif ui_action in ["open_gauges", "close_gauges", "pin_gauges", "unpin_gauges"]:
+		_set_right_hand_gauges_ui(ui_action)
 	var summary: String = str(res.get("summary", ""))
 	if not summary.is_empty():
 		_show_settings_toast("🎛️ " + summary)

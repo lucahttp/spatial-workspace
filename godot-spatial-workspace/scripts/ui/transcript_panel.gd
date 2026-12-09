@@ -20,6 +20,7 @@ signal live_audio_delta_received(pcm16_24khz: PackedByteArray)
 signal live_barge_in_requested()
 signal live_tool_call_requested(call_id: String, tool_name: String, arguments: Dictionary)
 signal live_user_transcript_received(text: String)
+signal live_connection_changed(connected: bool)
 
 const THEME := preload("res://assets/themes/vaporwave_sunset.tres")
 const LiveModelManagerScript := preload("res://scripts/ai/live_model_manager.gd")
@@ -102,6 +103,10 @@ var _xr_settings_scroll: ScrollContainer = null
 var _xr_settings_list: VBoxContainer = null
 var _xr_tab_btn: Button = null
 var _ai_tab_btn: Button = null
+var _live_json_tab_btn: Button = null
+var _live_json_panel: VBoxContainer = null
+var _live_json_meta_label: Label = null
+var _live_json_preview: RichTextLabel = null
 var _xr_value_controls: Dictionary = {}
 var _active_settings_tab: String = "xr"
 
@@ -165,13 +170,11 @@ func _sync_gpt_live_config() -> void:
 	var merged_instr: String = base_instr
 	if merged_instr.is_empty():
 		merged_instr = GptLiveClientScript.DEFAULT_INSTRUCTIONS
-	elif not merged_instr.contains("adjust_settings"):
+	elif not merged_instr.contains("patch_live_interaction_json"):
 		merged_instr += (
-			" También puedes ajustar por voz la sensibilidad de pinza, agarre, suavizado del puntero, pinch-lock, "
-			+ "umbral de arrastre, radio directo, rayo láser, retícula, toque directo, menú palma, recentrado bimanual, "
-			+ "háptica, esqueleto de manos, barra inferior, snap a paredes, passthrough MR/VR, malla 3D, audio SFX, "
-			+ "umbral VAD y presets (preciso, balanceado, rápido, minimalista, accesible) o restaurar ajustes por defecto. "
-			+ "Usa adjust_settings o get_settings (o delega la frase exacta al cliente) y confirma brevemente el valor aplicado."
+			" Todo el comportamiento de interacción, sensibilidad, física 3D y gauges de la mano derecha vive en `live_interaction_profile.json`. "
+			+ "Puedes consultar el perfil con `get_live_interaction_json` / `get_settings` y modificar ajustes, reglas (`interaction_rules`) "
+			+ "o los gauges visibles (`right_hand_gauges`) usando `patch_live_interaction_json` o `adjust_settings`. Confirma en voz alta lo cambiado."
 		)
 	_gpt_live.configure(
 		String(cfg.get("api_key", "")),
@@ -275,6 +278,7 @@ func _on_gpt_live_connection_changed(connected: bool, status_text: String) -> vo
 			_start_button.text = "🔴 HEY BUDDY / INICIAR"
 			_start_button.modulate = Color(1.0, 1.0, 1.0)
 	orb_state_changed.emit(1 if connected else 0)
+	live_connection_changed.emit(connected)
 	_on_message_logged("GPT-LIVE", status_text, "#38bdf8" if connected else "#94a3b8")
 
 
@@ -722,6 +726,16 @@ func _setup_xr_settings_ui() -> void:
 	)
 	tab_row.add_child(_ai_tab_btn)
 
+	_live_json_tab_btn = Button.new()
+	_live_json_tab_btn.text = "📄 Live JSON"
+	_live_json_tab_btn.custom_minimum_size = Vector2(114, 34)
+	_live_json_tab_btn.focus_mode = Control.FOCUS_NONE
+	_live_json_tab_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		_switch_settings_tab("json")
+	)
+	tab_row.add_child(_live_json_tab_btn)
+
 	var voice_quick_btn := Button.new()
 	voice_quick_btn.text = "🎙️ Voz Live"
 	voice_quick_btn.custom_minimum_size = Vector2(110, 34)
@@ -744,6 +758,59 @@ func _setup_xr_settings_ui() -> void:
 
 	_settings_view.add_child(tab_row)
 	_settings_view.move_child(tab_row, 0)
+
+	_live_json_panel = VBoxContainer.new()
+	_live_json_panel.name = "LiveJsonPanel"
+	_live_json_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_live_json_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_live_json_panel.add_theme_constant_override("separation", 6)
+	_live_json_panel.visible = false
+	_settings_view.add_child(_live_json_panel)
+
+	var json_toolbar := HBoxContainer.new()
+	json_toolbar.add_theme_constant_override("separation", 6)
+	_live_json_meta_label = Label.new()
+	_live_json_meta_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_live_json_meta_label.text = "Perfil JSON en vivo · rev 0"
+	_live_json_meta_label.add_theme_font_size_override("font_size", 13)
+	_live_json_meta_label.add_theme_color_override("font_color", Color(0.55, 0.90, 1.0, 0.95))
+	json_toolbar.add_child(_live_json_meta_label)
+
+	var reload_json_btn := Button.new()
+	reload_json_btn.text = "↻ Recargar Archivo"
+	reload_json_btn.custom_minimum_size = Vector2(142, 32)
+	reload_json_btn.focus_mode = Control.FOCUS_NONE
+	reload_json_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+		if mgr.has_method("poll_external_live_json"):
+			mgr.call("poll_external_live_json")
+		_refresh_live_json_ui()
+	)
+	json_toolbar.add_child(reload_json_btn)
+
+	var reset_json_btn := Button.new()
+	reset_json_btn.text = "↺ Reset JSON"
+	reset_json_btn.custom_minimum_size = Vector2(112, 32)
+	reset_json_btn.focus_mode = Control.FOCUS_NONE
+	reset_json_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+		mgr.reset_defaults(true)
+		_refresh_live_json_ui()
+	)
+	json_toolbar.add_child(reset_json_btn)
+	_live_json_panel.add_child(json_toolbar)
+
+	_live_json_preview = RichTextLabel.new()
+	_live_json_preview.name = "LiveJsonPreview"
+	_live_json_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_live_json_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_live_json_preview.selection_enabled = true
+	_live_json_preview.scroll_following = false
+	_live_json_preview.add_theme_font_size_override("normal_font_size", 12)
+	_live_json_preview.add_theme_color_override("default_color", Color(0.78, 0.94, 1.0, 0.96))
+	_live_json_panel.add_child(_live_json_preview)
 
 	_xr_settings_scroll = ScrollContainer.new()
 	_xr_settings_scroll.name = "XrSettingsScroll"
@@ -907,27 +974,68 @@ func bind_settings_manager(mgr: RefCounted) -> void:
 	_settings_mgr = mgr
 	if mgr.has_signal("settings_changed") and not mgr.is_connected("settings_changed", _on_bound_settings_changed):
 		mgr.connect("settings_changed", _on_bound_settings_changed)
+	if mgr.has_signal("live_json_updated") and not mgr.is_connected("live_json_updated", _on_bound_live_json_updated):
+		mgr.connect("live_json_updated", _on_bound_live_json_updated)
 	_refresh_xr_settings_ui()
+	_refresh_live_json_ui()
 
 
 func _on_bound_settings_changed(_changed_keys: PackedStringArray, _snapshot: Dictionary) -> void:
 	_refresh_xr_settings_ui()
+	_refresh_live_json_ui()
+
+
+func _on_bound_live_json_updated(_changed_keys: PackedStringArray, _document: Dictionary, _actor: String) -> void:
+	_refresh_xr_settings_ui()
+	_refresh_live_json_ui()
 
 
 func _switch_settings_tab(tab_name: String) -> void:
-	_active_settings_tab = "ai" if tab_name == "ai" else "xr"
+	if tab_name == "ai" or tab_name == "json" or tab_name == "xr":
+		_active_settings_tab = tab_name
+	else:
+		_active_settings_tab = "xr"
 	var show_xr: bool = (_active_settings_tab == "xr")
+	var show_ai: bool = (_active_settings_tab == "ai")
+	var show_json: bool = (_active_settings_tab == "json")
 	if _xr_settings_scroll != null:
 		_xr_settings_scroll.visible = show_xr
 	for ctrl in _ai_settings_nodes:
 		if ctrl != null and is_instance_valid(ctrl):
-			ctrl.visible = not show_xr
+			ctrl.visible = show_ai
+	if _live_json_panel != null:
+		_live_json_panel.visible = show_json
 	if _xr_tab_btn != null:
 		_xr_tab_btn.modulate = Color(0.35, 1.0, 0.82) if show_xr else Color(0.72, 0.78, 0.88)
 	if _ai_tab_btn != null:
-		_ai_tab_btn.modulate = Color(0.35, 1.0, 0.82) if not show_xr else Color(0.72, 0.78, 0.88)
+		_ai_tab_btn.modulate = Color(0.35, 1.0, 0.82) if show_ai else Color(0.72, 0.78, 0.88)
+	if _live_json_tab_btn != null:
+		_live_json_tab_btn.modulate = Color(0.35, 1.0, 0.82) if show_json else Color(0.72, 0.78, 0.88)
 	if show_xr:
 		_refresh_xr_settings_ui()
+	elif show_json:
+		_refresh_live_json_ui()
+
+
+func _refresh_live_json_ui() -> void:
+	if _live_json_preview == null or not is_instance_valid(_live_json_preview):
+		return
+	var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+	var doc: Dictionary = mgr.get_live_document()
+	var profile_name: String = str(doc.get("profile_name", "balanceado"))
+	var updated_by: String = str(doc.get("updated_by", "system"))
+	var gauges: Array[String] = mgr.get_right_hand_gauges()
+	var adaptive_d: Dictionary = doc.get("adaptive_model", {})
+	var hist_arr: Array = adaptive_d.get("history", [])
+	if _live_json_meta_label != null and is_instance_valid(_live_json_meta_label):
+		_live_json_meta_label.text = "perfil: %s · por: %s · cambios: %d · gauges derecha: %d · %s" % [
+			profile_name,
+			updated_by,
+			hist_arr.size(),
+			gauges.size(),
+			SpatialSettingsManagerScript.LIVE_JSON_PATH,
+		]
+	_live_json_preview.text = mgr.get_live_json_string(true)
 
 
 func _refresh_xr_settings_ui() -> void:

@@ -37,13 +37,14 @@ const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings
 const DEFAULT_INSTRUCTIONS := (
 	"Eres el copiloto espacial GPT Live en el visor PICO 4 Ultra. "
 	+ "Responde en español claro, conciso y natural por voz. "
-	+ "El usuario puede ajustar por voz la sensibilidad de pinza, agarre, suavizado del puntero, pinch-lock, "
-	+ "umbral de arrastre, radio de agarre directo, rayo láser, retícula, toque directo, menú de palma, "
-	+ "recentrado bimanual, háptica, opacidad/visibilidad del esqueleto de manos, barra inferior, snap a paredes, "
-	+ "auto-orientar ventanas, movimiento reducido, passthrough MR/VR, malla 3D, volumen/silencio SFX, umbral de micrófono VAD "
-	+ "y presets (preciso, balanceado, rápido, minimalista, accesible) o restaurar ajustes por defecto. "
-	+ "Cuando pida cambiar o consultar cualquier sensibilidad o ajuste XR/manos/audio, usa `adjust_settings` o `get_settings` "
-	+ "(o delega esa instrucción exacta al cliente) y confirma brevemente en voz alta el valor aplicado. "
+	+ "Todo el comportamiento de interacción, sensibilidad, gestos, física de ventanas 3D y la barra de gauges de la mano derecha "
+	+ "vive en un perfil JSON en vivo (`live_interaction_profile.json`). "
+	+ "Cuando el usuario quiera ajustar cualquier sensibilidad, precisión, agarre, suavizado, distancia de rayo, "
+	+ "reglas de interacción (escala/rotación bimanual, prioridad poke vs rayo, snap a paredes, amortiguación) "
+	+ "o los gauges visibles en su mano derecha (o simplemente diga cómo se siente: muy rápido, tiembla, cuesta agarrar, muy pesado), "
+	+ "consulta `get_live_interaction_json` si hace falta y modifica el perfil con `patch_live_interaction_json` "
+	+ "(pasando `settings`, `interaction_rules`, `right_hand_gauges` o `reason`) o usa `adjust_settings` / `get_settings`. "
+	+ "Confirma brevemente en voz alta qué parámetros del JSON modificaste. "
 	+ "Cuando el usuario pida delegar código, revisar repositorios, ver archivos o mostrar previews, "
 	+ "delega la tarea al cliente o usa las herramientas disponibles."
 )
@@ -459,6 +460,53 @@ func build_session_update_payload() -> Dictionary:
 						"properties": {},
 					},
 				},
+				{
+					"type": "function",
+					"name": "get_live_interaction_json",
+					"description": (
+						"Devuelve el JSON en vivo completo (`live_interaction_profile.json`) con settings, "
+						+ "interaction_rules, right_hand_gauges e historial adaptativo del modelo."
+					),
+					"parameters": {
+						"type": "object",
+						"properties": {},
+					},
+				},
+				{
+					"type": "function",
+					"name": "patch_live_interaction_json",
+					"description": (
+						"Modifica el JSON en vivo (`live_interaction_profile.json`) que gobierna la sensibilidad, "
+						+ "física de ventanas 3D, reglas de interacción (bimanual_scale_enabled, direct_poke_priority, etc.) "
+						+ "y los gauges visibles en la barra de la mano derecha (`right_hand_gauges`)."
+					),
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"settings": {
+								"type": "object",
+								"description": "Diccionario clave->valor con ajustes de sensibilidad, manos, audio o entorno.",
+							},
+							"interaction_rules": {
+								"type": "object",
+								"description": "Diccionario clave->valor con reglas de interacción espacial.",
+							},
+							"right_hand_gauges": {
+								"type": "array",
+								"items": {"type": "string"},
+								"description": "Lista ordenada de claves de ajustes a mostrar como gauges en la mano derecha.",
+							},
+							"preset": {
+								"type": "string",
+								"description": "Preset opcional a aplicar: preciso, balanceado, rapido, minimalista, accesible.",
+							},
+							"reason": {
+								"type": "string",
+								"description": "Motivo breve del ajuste registrado en adaptive_model.history.",
+							},
+						},
+					},
+				},
 			],
 			"tool_choice": "auto",
 		},
@@ -601,7 +649,10 @@ func handle_server_event(event: Dictionary) -> void:
 					dlg_prompt = str(dlg_dict.get("prompt", dlg_dict.get("task", "")))
 			if dlg_prompt.is_empty():
 				dlg_prompt = "Tarea delegada por voz GPT Live"
-			if SpatialSettingsManagerScript.looks_like_settings_command(dlg_prompt):
+			var inline_patch: Dictionary = SpatialSettingsManagerScript.extract_json_patch_from_text(dlg_prompt)
+			if not inline_patch.is_empty():
+				tool_call_received.emit(dlg_id, "patch_live_interaction_json", inline_patch)
+			elif SpatialSettingsManagerScript.looks_like_settings_command(dlg_prompt):
 				tool_call_received.emit(dlg_id, "adjust_settings", {
 					"command": dlg_prompt,
 				})

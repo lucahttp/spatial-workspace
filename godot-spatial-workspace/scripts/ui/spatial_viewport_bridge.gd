@@ -75,7 +75,32 @@ func _process(delta: float) -> void:
 	if _scroll_cooldown > 0.0:
 		_scroll_cooldown = maxf(0.0, _scroll_cooldown - delta)
 
-	# 1. Near-field direct finger poke takes priority over laser ray
+	var poke_priority: bool = true
+	if _xr_manager != null and _xr_manager.has_method("is_direct_poke_priority"):
+		poke_priority = bool(_xr_manager.call("is_direct_poke_priority"))
+
+	if poke_priority:
+		if _try_finger_poke_step():
+			return
+		_try_ray_pointer_step()
+	else:
+		if _try_ray_pointer_step():
+			_clear_poke_state()
+			return
+		_try_finger_poke_step()
+
+
+func _clear_poke_state() -> void:
+	if _poke_down or _poke_hand >= 0:
+		if _poke_down:
+			_poke_down = false
+			_push_button(_last_position, false)
+		if _poke_hand >= 0 and _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+			_xr_manager.call("set_near_field_interaction", _poke_hand, false)
+		_poke_hand = -1
+
+
+func _try_finger_poke_step() -> bool:
 	var poke := _resolve_finger_poke()
 	if not poke.is_empty():
 		var poke_px: Vector2 = poke["pixels"]
@@ -97,26 +122,22 @@ func _process(delta: float) -> void:
 				if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 					_xr_manager.call("pulse_haptic", _active_hand, 140.0, 0.22, 0.035)
 				clicked.emit()
-		return
-	elif _poke_down or _poke_hand >= 0:
-		if _poke_down:
-			_poke_down = false
-			_push_button(_last_position, false)
-		if _poke_hand >= 0 and _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
-			_xr_manager.call("set_near_field_interaction", _poke_hand, false)
-		_poke_hand = -1
+		return true
+	_clear_poke_state()
+	return false
 
-	# 2. Laser raycast pointer (XR controller / hand ray / desktop mouse)
+
+func _try_ray_pointer_step() -> bool:
 	var hit := _resolve_pointer()
 	if hit.is_empty():
 		_active_hand = -1
 		_set_hovering(false)
-		return
+		return false
 	var world_position: Vector3 = hit["position"]
 	var local := _surface.to_local(world_position)
 	var size := _surface_size()
 	if size.x <= 0.0 or size.y <= 0.0:
-		return
+		return false
 	var uv := Vector2(
 		(local.x / size.x) + 0.5,
 		0.5 - (local.y / size.y)
@@ -124,10 +145,11 @@ func _process(delta: float) -> void:
 	if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
 		_active_hand = -1
 		_set_hovering(false)
-		return
+		return false
 	_set_hovering(true)
 	_push_motion(Vector2(uv.x * _viewport.size.x, uv.y * _viewport.size.y))
 	_process_thumbstick_scroll()
+	return true
 
 
 func _unhandled_input(event: InputEvent) -> void:

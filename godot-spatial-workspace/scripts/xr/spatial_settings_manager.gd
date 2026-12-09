@@ -1,11 +1,128 @@
 class_name SpatialSettingsManager
 extends RefCounted
-## Central runtime manager & bilingual voice command parser for all XR, hand,
-## visual, audio, and workspace settings. Persists state in user://spatial_settings.json.
+## Central Live JSON engine & bilingual voice/tool controller for all XR,
+## hand tracking, interaction rules, visuals, audio, and workspace settings.
+## Persists a live editable JSON profile in user://live_interaction_profile.json
+## (mirrored on Android) with hot-reload polling and model-driven patching.
 
 signal settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary)
+signal live_json_updated(changed_keys: PackedStringArray, document: Dictionary, actor: String)
 
 const SETTINGS_PATH := "user://spatial_settings.json"
+const LIVE_JSON_PATH := "user://live_interaction_profile.json"
+const ANDROID_MIRROR_PATH := "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/live_interaction_profile.json"
+
+const DEFAULT_RIGHT_HAND_GAUGES: Array = [
+	"pinch_sensitivity",
+	"grip_sensitivity",
+	"pointer_smoothing",
+	"pinch_lock_strength",
+	"pinch_drag_threshold_cm",
+	"hand_skeleton_opacity",
+	"direct_grab_radius_cm",
+	"audio_volume",
+]
+
+const DEFAULT_LEFT_PALM_ACTIONS: Array = [
+	"voice",
+	"settings",
+	"recenter",
+	"toggle_mr",
+	"spawn_note",
+]
+
+const RULE_SPECS := {
+	"bimanual_scale_enabled": {
+		"type": "bool",
+		"default": true,
+		"label_es": "Escalado Bimanual",
+		"category": "Reglas XR",
+	},
+	"bimanual_rotate_enabled": {
+		"type": "bool",
+		"default": true,
+		"label_es": "Rotación Bimanual",
+		"category": "Reglas XR",
+	},
+	"direct_poke_priority": {
+		"type": "bool",
+		"default": true,
+		"label_es": "Prioridad Toque Directo",
+		"category": "Reglas XR",
+	},
+	"thumbstick_depth_speed": {
+		"type": "float",
+		"default": 1.6,
+		"min": 0.4,
+		"max": 4.0,
+		"step": 0.3,
+		"unit": "m/s",
+		"label_es": "Velocidad Profundidad",
+		"category": "Reglas XR",
+	},
+	"panel_drag_yaw_follow_speed": {
+		"type": "float",
+		"default": 6.0,
+		"min": 1.0,
+		"max": 14.0,
+		"step": 1.5,
+		"unit": "x",
+		"label_es": "Giro Al Mover Ventana",
+		"category": "Reglas XR",
+	},
+	"panel_wall_snap_offset_cm": {
+		"type": "float",
+		"default": 4.5,
+		"min": 1.5,
+		"max": 12.0,
+		"step": 1.0,
+		"unit": "cm",
+		"label_es": "Separación Pared",
+		"category": "Reglas XR",
+	},
+	"hover_elevation_mm": {
+		"type": "float",
+		"default": 8.0,
+		"min": 0.0,
+		"max": 20.0,
+		"step": 2.0,
+		"unit": "mm",
+		"label_es": "Elevación Al Apuntar",
+		"category": "Reglas XR",
+	},
+	"focus_dim_alpha": {
+		"type": "float",
+		"default": 0.82,
+		"min": 0.45,
+		"max": 1.00,
+		"step": 0.06,
+		"unit": "%",
+		"label_es": "Brillo Ventanas Inactivas",
+		"category": "Reglas XR",
+	},
+	"palm_menu_grace_sec": {
+		"type": "float",
+		"default": 0.35,
+		"min": 0.10,
+		"max": 1.50,
+		"step": 0.10,
+		"unit": "s",
+		"label_es": "Retención Menú Palma",
+		"category": "Reglas XR",
+	},
+	"right_hand_gauges": {
+		"type": "array",
+		"default": DEFAULT_RIGHT_HAND_GAUGES,
+		"label_es": "Gauges Mano Derecha",
+		"category": "Reglas XR",
+	},
+	"left_palm_actions": {
+		"type": "array",
+		"default": DEFAULT_LEFT_PALM_ACTIONS,
+		"label_es": "Acciones Palma Izquierda",
+		"category": "Reglas XR",
+	},
+}
 
 const SETTING_SPECS := {
 	"pinch_sensitivity": {
@@ -295,12 +412,22 @@ const SPANISH_NUMBERS := {
 }
 
 var _values: Dictionary = {}
+var _rules: Dictionary = {}
+var _profile_name: String = "balanceado"
+var _updated_by: String = "default"
+var _last_model_note: String = ""
+var _history: Array[Dictionary] = []
+var _last_saved_mtime: int = 0
+var _last_mirror_mtime: int = 0
+var _last_saved_hash: int = 0
+var _last_mirror_hash: int = 0
 
 
 func _init(auto_load: bool = true) -> void:
 	_apply_defaults_in_memory()
 	if auto_load:
-		load_settings()
+		if not load_settings(LIVE_JSON_PATH):
+			save_settings(LIVE_JSON_PATH)
 
 
 func _apply_defaults_in_memory() -> void:
@@ -309,43 +436,302 @@ func _apply_defaults_in_memory() -> void:
 		var key: String = str(key_var)
 		var spec: Dictionary = SETTING_SPECS[key]
 		_values[key] = spec["default"]
+	_rules.clear()
+	for r_var in RULE_SPECS.keys():
+		var r_key: String = str(r_var)
+		var r_spec: Dictionary = RULE_SPECS[r_key]
+		var def_v: Variant = r_spec["default"]
+		_rules[r_key] = (def_v as Array).duplicate(true) if def_v is Array else def_v
+	_profile_name = "balanceado"
+	_updated_by = "default"
+	_last_model_note = ""
 
 
-func load_settings(path: String = SETTINGS_PATH) -> bool:
-	if path.is_empty() or not FileAccess.file_exists(path):
+static func get_spec(key: String) -> Dictionary:
+	if SETTING_SPECS.has(key):
+		return SETTING_SPECS[key]
+	if RULE_SPECS.has(key):
+		return RULE_SPECS[key]
+	return {}
+
+
+static func is_setting_key(key: String) -> bool:
+	return SETTING_SPECS.has(key)
+
+
+static func is_rule_key(key: String) -> bool:
+	return RULE_SPECS.has(key)
+
+
+func load_settings(path: String = LIVE_JSON_PATH) -> bool:
+	var candidate: String = path
+	if candidate == LIVE_JSON_PATH:
+		var user_mtime: int = int(FileAccess.get_modified_time(LIVE_JSON_PATH)) if FileAccess.file_exists(LIVE_JSON_PATH) else 0
+		var mirror_mtime: int = 0
+		if OS.get_name() == "Android" and FileAccess.file_exists(ANDROID_MIRROR_PATH):
+			mirror_mtime = int(FileAccess.get_modified_time(ANDROID_MIRROR_PATH))
+		if mirror_mtime > user_mtime:
+			candidate = ANDROID_MIRROR_PATH
+		elif not FileAccess.file_exists(LIVE_JSON_PATH) and FileAccess.file_exists(SETTINGS_PATH):
+			candidate = SETTINGS_PATH
+	if candidate.is_empty() or not FileAccess.file_exists(candidate):
 		return false
-	var raw_txt: String = FileAccess.get_file_as_string(path)
+	var raw_txt: String = FileAccess.get_file_as_string(candidate)
 	if raw_txt.is_empty():
 		return false
 	var parsed: Variant = JSON.parse_string(raw_txt)
 	if not (parsed is Dictionary):
 		return false
-	var data: Dictionary = parsed
-	for key_var in data.keys():
-		var key: String = str(key_var)
-		if SETTING_SPECS.has(key):
-			_values[key] = _coerce_value(key, data[key])
+	_apply_loaded_document(parsed as Dictionary)
+	if FileAccess.file_exists(LIVE_JSON_PATH):
+		_last_saved_mtime = int(FileAccess.get_modified_time(LIVE_JSON_PATH))
+		_last_saved_hash = FileAccess.get_file_as_string(LIVE_JSON_PATH).hash()
+	if OS.get_name() == "Android" and FileAccess.file_exists(ANDROID_MIRROR_PATH):
+		_last_mirror_mtime = int(FileAccess.get_modified_time(ANDROID_MIRROR_PATH))
+		_last_mirror_hash = FileAccess.get_file_as_string(ANDROID_MIRROR_PATH).hash()
 	return true
 
 
-func save_settings(path: String = SETTINGS_PATH) -> bool:
+func _apply_loaded_document(data: Dictionary) -> Array[String]:
+	var changed: Array[String] = []
+	var settings_src: Dictionary = data.get("settings", {}) if data.get("settings", null) is Dictionary else data
+	for key_var in settings_src.keys():
+		var key: String = str(key_var)
+		if SETTING_SPECS.has(key):
+			var coerced: Variant = _coerce_value(key, settings_src[key_var])
+			if _values_differ(key, _values.get(key, null), coerced):
+				changed.append(key)
+			_values[key] = coerced
+
+	var rules_src: Dictionary = data.get("interaction_rules", {}) if data.get("interaction_rules", null) is Dictionary else {}
+	for r_var in rules_src.keys():
+		var r_key: String = str(r_var)
+		if RULE_SPECS.has(r_key):
+			var coerced_r: Variant = _coerce_value(r_key, rules_src[r_var])
+			if _values_differ(r_key, _rules.get(r_key, null), coerced_r):
+				changed.append(r_key)
+			_rules[r_key] = coerced_r
+	# Also allow flat rule keys on patch/legacy imports
+	for flat_r in RULE_SPECS.keys():
+		var fr_key: String = str(flat_r)
+		if not rules_src.has(fr_key) and data.has(fr_key):
+			var coerced_fr: Variant = _coerce_value(fr_key, data[fr_key])
+			if _values_differ(fr_key, _rules.get(fr_key, null), coerced_fr):
+				changed.append(fr_key)
+			_rules[fr_key] = coerced_fr
+
+	if data.has("profile_name") and not str(data["profile_name"]).strip_edges().is_empty():
+		_profile_name = str(data["profile_name"]).strip_edges()
+	if data.has("updated_by") and not str(data["updated_by"]).strip_edges().is_empty():
+		_updated_by = str(data["updated_by"]).strip_edges()
+	var adapt_var: Variant = data.get("adaptive_model", null)
+	if adapt_var is Dictionary:
+		var adapt: Dictionary = adapt_var
+		if adapt.has("last_note"):
+			_last_model_note = str(adapt.get("last_note", ""))
+		var hist_var: Variant = adapt.get("history", null)
+		if hist_var is Array:
+			_history.clear()
+			for entry_v in (hist_var as Array):
+				if entry_v is Dictionary:
+					_history.append(entry_v as Dictionary)
+			while _history.size() > 16:
+				_history.pop_front()
+	return changed
+
+
+func save_settings(path: String = LIVE_JSON_PATH) -> bool:
 	if path.is_empty():
 		return false
+	var json_str: String = get_live_json_string(true)
 	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		return false
-	var payload: Dictionary = _values.duplicate(true)
-	payload["updated_at"] = Time.get_datetime_string_from_system()
-	f.store_string(JSON.stringify(payload, "  "))
+	f.store_string(json_str)
 	f.flush()
+	if path == LIVE_JSON_PATH or path == SETTINGS_PATH:
+		if FileAccess.file_exists(path):
+			_last_saved_mtime = int(FileAccess.get_modified_time(path))
+		_last_saved_hash = json_str.hash()
+		if OS.get_name() == "Android":
+			var mf: FileAccess = FileAccess.open(ANDROID_MIRROR_PATH, FileAccess.WRITE)
+			if mf != null:
+				mf.store_string(json_str)
+				mf.flush()
+				_last_mirror_mtime = int(FileAccess.get_modified_time(ANDROID_MIRROR_PATH))
+				_last_mirror_hash = json_str.hash()
 	return true
+
+
+func poll_external_live_json(path: String = LIVE_JSON_PATH) -> Dictionary:
+	var watch_path: String = ""
+	var disk_mtime: int = 0
+	var raw_txt: String = ""
+	if FileAccess.file_exists(path):
+		var m_main: int = int(FileAccess.get_modified_time(path))
+		var main_txt: String = FileAccess.get_file_as_string(path)
+		if m_main > _last_saved_mtime or (not main_txt.is_empty() and main_txt.hash() != _last_saved_hash):
+			watch_path = path
+			disk_mtime = m_main
+			raw_txt = main_txt
+	if OS.get_name() == "Android" and FileAccess.file_exists(ANDROID_MIRROR_PATH):
+		var m_mir: int = int(FileAccess.get_modified_time(ANDROID_MIRROR_PATH))
+		var mir_txt: String = FileAccess.get_file_as_string(ANDROID_MIRROR_PATH)
+		if (m_mir > _last_mirror_mtime or (not mir_txt.is_empty() and mir_txt.hash() != _last_mirror_hash)) and m_mir >= disk_mtime:
+			watch_path = ANDROID_MIRROR_PATH
+			disk_mtime = m_mir
+			raw_txt = mir_txt
+	if watch_path.is_empty() or raw_txt.is_empty():
+		return {"reloaded": false, "changed_keys": [], "summary": ""}
+
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return {"reloaded": false, "changed_keys": [], "summary": ""}
+
+	var changed: Array[String] = _apply_loaded_document(parsed as Dictionary)
+	if watch_path == ANDROID_MIRROR_PATH:
+		_last_mirror_mtime = disk_mtime
+		_last_mirror_hash = raw_txt.hash()
+		var synced_txt: String = get_live_json_string(true)
+		var uf: FileAccess = FileAccess.open(LIVE_JSON_PATH, FileAccess.WRITE)
+		if uf != null:
+			uf.store_string(synced_txt)
+			uf.flush()
+			_last_saved_mtime = int(FileAccess.get_modified_time(LIVE_JSON_PATH))
+			_last_saved_hash = synced_txt.hash()
+	else:
+		_last_saved_mtime = disk_mtime
+		_last_saved_hash = raw_txt.hash()
+		if OS.get_name() == "Android":
+			var synced_m: String = get_live_json_string(true)
+			var mf2: FileAccess = FileAccess.open(ANDROID_MIRROR_PATH, FileAccess.WRITE)
+			if mf2 != null:
+				mf2.store_string(synced_m)
+				mf2.flush()
+				_last_mirror_mtime = int(FileAccess.get_modified_time(ANDROID_MIRROR_PATH))
+				_last_mirror_hash = synced_m.hash()
+
+	if changed.is_empty():
+		return {"reloaded": false, "changed_keys": [], "summary": ""}
+
+	_updated_by = "live_json_file"
+	_append_history("live_json_file", "Recarga externa desde %s" % watch_path.get_file(), changed)
+	_emit_updates(changed, "live_json_file")
+	return {
+		"reloaded": true,
+		"changed_keys": changed,
+		"summary": "Live JSON recargado (%s)" % ", ".join(changed),
+	}
+
+
+func _append_history(actor: String, reason: String, changed: Array[String]) -> void:
+	_updated_by = actor
+	if not reason.is_empty():
+		_last_model_note = reason
+	_history.append({
+		"ts": Time.get_datetime_string_from_system(),
+		"actor": actor,
+		"reason": reason,
+		"changed": changed.duplicate(),
+	})
+	while _history.size() > 16:
+		_history.pop_front()
+
+
+func _emit_updates(changed_list: Array[String], actor: String) -> void:
+	var packed := PackedStringArray()
+	for k in changed_list:
+		packed.append(k)
+	settings_changed.emit(packed, get_all_settings())
+	live_json_updated.emit(packed, get_live_document(), actor)
+
+
+func get_live_document() -> Dictionary:
+	return {
+		"schema_version": 1,
+		"profile_name": _profile_name,
+		"updated_by": _updated_by,
+		"updated_at": Time.get_datetime_string_from_system(),
+		"live_json_path": ANDROID_MIRROR_PATH if OS.get_name() == "Android" else LIVE_JSON_PATH,
+		"settings": get_all_settings(),
+		"interaction_rules": get_all_rules(),
+		"adaptive_model": {
+			"last_note": _last_model_note,
+			"history": _history.duplicate(true),
+		},
+	}
+
+
+func get_live_json_string(pretty: bool = true) -> String:
+	var doc: Dictionary = get_live_document()
+	return JSON.stringify(doc, "  ") if pretty else JSON.stringify(doc)
+
+
+func get_all_rules() -> Dictionary:
+	return _rules.duplicate(true)
+
+
+func get_rule(key: String, fallback: Variant = null) -> Variant:
+	if _rules.has(key):
+		return _rules[key]
+	if RULE_SPECS.has(key):
+		var spec: Dictionary = RULE_SPECS[key]
+		return spec.get("default", fallback)
+	return fallback
+
+
+func get_rule_float(key: String) -> float:
+	var val: Variant = get_rule(key, 0.0)
+	if val is float or val is int:
+		return float(val)
+	if val is bool:
+		return 1.0 if bool(val) else 0.0
+	return float(str(val))
+
+
+func get_rule_bool(key: String) -> bool:
+	var val: Variant = get_rule(key, false)
+	if val is bool:
+		return bool(val)
+	if val is float or val is int:
+		return float(val) != 0.0
+	var s: String = str(val).strip_edges().to_lower()
+	return s == "true" or s == "1" or s == "on" or s == "si"
+
+
+func get_right_hand_gauges() -> Array[String]:
+	var out: Array[String] = []
+	var raw_var: Variant = get_rule("right_hand_gauges", DEFAULT_RIGHT_HAND_GAUGES)
+	if raw_var is Array:
+		for item_v in (raw_var as Array):
+			var k: String = str(item_v).strip_edges()
+			if (SETTING_SPECS.has(k) or (RULE_SPECS.has(k) and str(RULE_SPECS[k].get("type", "")) != "array")) and not out.has(k):
+				out.append(k)
+	if out.is_empty():
+		for dk in DEFAULT_RIGHT_HAND_GAUGES:
+			out.append(str(dk))
+	return out
+
+
+func get_profile_name() -> String:
+	return _profile_name
+
+
+func get_last_actor() -> String:
+	return _updated_by
+
+
+func get_last_model_note() -> String:
+	return _last_model_note
 
 
 func get_setting(key: String, fallback: Variant = null) -> Variant:
 	if _values.has(key):
 		return _values[key]
-	if SETTING_SPECS.has(key):
-		var spec: Dictionary = SETTING_SPECS[key]
+	if _rules.has(key):
+		return _rules[key]
+	var spec: Dictionary = get_spec(key)
+	if not spec.is_empty():
 		return spec.get("default", fallback)
 	return fallback
 
@@ -378,16 +764,16 @@ func get_all_settings() -> Dictionary:
 
 
 func get_label(key: String) -> String:
-	if SETTING_SPECS.has(key):
-		var spec: Dictionary = SETTING_SPECS[key]
+	var spec: Dictionary = get_spec(key)
+	if not spec.is_empty():
 		return str(spec.get("label_es", key))
 	return key
 
 
 func format_value(key: String) -> String:
-	if not SETTING_SPECS.has(key):
+	var spec: Dictionary = get_spec(key)
+	if spec.is_empty():
 		return str(get_setting(key, ""))
-	var spec: Dictionary = SETTING_SPECS[key]
 	var t: String = str(spec.get("type", "float"))
 	if t == "bool":
 		return "Activado" if get_bool(key) else "Desactivado"
@@ -401,6 +787,10 @@ func format_value(key: String) -> String:
 			"neon":
 				return "Neón"
 		return v
+	if t == "array":
+		var arr_v: Variant = get_setting(key, [])
+		var arr_len: int = (arr_v as Array).size() if arr_v is Array else 0
+		return "%d ítems" % arr_len
 	var num: float = get_float(key)
 	var unit: String = str(spec.get("unit", ""))
 	if unit == "%":
@@ -409,22 +799,39 @@ func format_value(key: String) -> String:
 		return "%.2fx" % num
 	if unit == "cm":
 		return "%.1f cm" % num
+	if unit == "mm":
+		return "%.0f mm" % num
+	if unit == "m/s":
+		return "%.1f m/s" % num
 	if unit == "s":
 		return "%.2f s" % num
 	return "%.3f" % num
 
 
-func set_setting(key: String, value: Variant, persist: bool = true) -> Dictionary:
-	if not SETTING_SPECS.has(key):
+func set_rule(key: String, value: Variant, persist: bool = true, actor: String = "user") -> Dictionary:
+	return set_setting(key, value, persist, actor)
+
+
+func set_right_hand_gauges(gauge_keys: Array, persist: bool = true, actor: String = "user") -> Dictionary:
+	return set_setting("right_hand_gauges", gauge_keys, persist, actor)
+
+
+func set_setting(key: String, value: Variant, persist: bool = true, actor: String = "user") -> Dictionary:
+	var spec: Dictionary = get_spec(key)
+	if spec.is_empty():
 		return {"ok": false, "changed": false, "summary": "Ajuste desconocido: %s" % key}
 	var coerced: Variant = _coerce_value(key, value)
-	var prev: Variant = _values.get(key, null)
+	var is_rule := RULE_SPECS.has(key)
+	var prev: Variant = _rules.get(key, null) if is_rule else _values.get(key, null)
 	var changed: bool = _values_differ(key, prev, coerced)
-	_values[key] = coerced
+	if is_rule:
+		_rules[key] = coerced
+	else:
+		_values[key] = coerced
+	_append_history(actor, "", [key])
 	if persist:
 		save_settings()
-	var changed_arr: PackedStringArray = PackedStringArray([key])
-	settings_changed.emit(changed_arr, get_all_settings())
+	_emit_updates([key], actor)
 	var summary: String = "%s: %s" % [get_label(key), format_value(key)]
 	return {
 		"ok": true,
@@ -434,16 +841,18 @@ func set_setting(key: String, value: Variant, persist: bool = true) -> Dictionar
 		"changed_keys": [key],
 		"summary": summary,
 		"settings": get_all_settings(),
+		"interaction_rules": get_all_rules(),
+		"live_document": get_live_document(),
 	}
 
 
-func step_setting(key: String, direction: int, steps: int = 1, persist: bool = true) -> Dictionary:
-	if not SETTING_SPECS.has(key):
+func step_setting(key: String, direction: int, steps: int = 1, persist: bool = true, actor: String = "user") -> Dictionary:
+	var spec: Dictionary = get_spec(key)
+	if spec.is_empty():
 		return {"ok": false, "changed": false, "summary": "Ajuste desconocido: %s" % key}
-	var spec: Dictionary = SETTING_SPECS[key]
 	var t: String = str(spec.get("type", "float"))
 	if t == "bool":
-		return set_setting(key, direction > 0, persist)
+		return set_setting(key, direction > 0, persist, actor)
 	if t == "enum":
 		var vals: Array = spec.get("values", [])
 		if vals.is_empty():
@@ -452,42 +861,39 @@ func step_setting(key: String, direction: int, steps: int = 1, persist: bool = t
 		if idx < 0:
 			idx = 0
 		var next_idx: int = (idx + (1 if direction >= 0 else -1) * maxi(steps, 1) + vals.size() * 4) % vals.size()
-		return set_setting(key, str(vals[next_idx]), persist)
+		return set_setting(key, str(vals[next_idx]), persist, actor)
 	var cur: float = get_float(key)
 	var step_sz: float = float(spec.get("step", 0.1)) * float(maxi(steps, 1))
 	var next_val: float = cur + (step_sz if direction >= 0 else -step_sz)
-	return set_setting(key, next_val, persist)
+	return set_setting(key, next_val, persist, actor)
 
 
-func apply_settings_patch(patch: Dictionary, persist: bool = true, summary_prefix: String = "") -> Dictionary:
+func apply_settings_patch(patch: Dictionary, persist: bool = true, summary_prefix: String = "", actor: String = "user") -> Dictionary:
 	var changed_list: Array[String] = []
+	var touched_keys: Array[String] = []
 	for key_var in patch.keys():
 		var key: String = str(key_var)
-		if not SETTING_SPECS.has(key):
+		if get_spec(key).is_empty():
 			continue
+		touched_keys.append(key)
 		var coerced: Variant = _coerce_value(key, patch[key_var])
-		var prev: Variant = _values.get(key, null)
-		if _values_differ(key, prev, coerced) or not _values.has(key):
+		var is_rule := RULE_SPECS.has(key)
+		var prev: Variant = _rules.get(key, null) if is_rule else _values.get(key, null)
+		if _values_differ(key, prev, coerced) or (is_rule and not _rules.has(key)) or (not is_rule and not _values.has(key)):
 			changed_list.append(key)
-		_values[key] = coerced
+		if is_rule:
+			_rules[key] = coerced
+		else:
+			_values[key] = coerced
+	_append_history(actor, summary_prefix, changed_list if not changed_list.is_empty() else touched_keys)
 	if persist:
 		save_settings()
-	var packed := PackedStringArray()
-	for k in changed_list:
-		packed.append(k)
-	if not patch.is_empty():
-		if packed.is_empty():
-			for key_var in patch.keys():
-				var ks: String = str(key_var)
-				if SETTING_SPECS.has(ks):
-					packed.append(ks)
-		settings_changed.emit(packed, get_all_settings())
+	if not touched_keys.is_empty():
+		_emit_updates(changed_list if not changed_list.is_empty() else touched_keys, actor)
 
 	var parts: Array[String] = []
-	for key_var in patch.keys():
-		var ks: String = str(key_var)
-		if SETTING_SPECS.has(ks):
-			parts.append("%s %s" % [get_label(ks), format_value(ks)])
+	for ks in touched_keys:
+		parts.append("%s %s" % [get_label(ks), format_value(ks)])
 	var desc: String = ", ".join(parts)
 	if not summary_prefix.is_empty():
 		desc = "%s (%s)" % [summary_prefix, desc] if not desc.is_empty() else summary_prefix
@@ -497,51 +903,139 @@ func apply_settings_patch(patch: Dictionary, persist: bool = true, summary_prefi
 		"changed_keys": changed_list,
 		"summary": desc,
 		"settings": get_all_settings(),
+		"interaction_rules": get_all_rules(),
+		"live_document": get_live_document(),
 	}
 
 
-func apply_preset(preset_name: String, persist: bool = true) -> Dictionary:
+func apply_live_json_patch(patch_or_json: Variant, persist: bool = true, actor: String = "model", reason: String = "") -> Dictionary:
+	var patch_dict: Dictionary = {}
+	if patch_or_json is Dictionary:
+		patch_dict = patch_or_json as Dictionary
+	elif patch_or_json is String:
+		var parsed: Variant = JSON.parse_string(str(patch_or_json))
+		if parsed is Dictionary:
+			patch_dict = parsed as Dictionary
+	if patch_dict.is_empty():
+		return {"ok": false, "handled": false, "changed_keys": [], "summary": "JSON patch vacío o inválido"}
+
+	if patch_dict.has("live_json_patch") and patch_dict["live_json_patch"] is Dictionary:
+		patch_dict = patch_dict["live_json_patch"] as Dictionary
+
+	var note: String = str(patch_dict.get("reason", reason)).strip_edges()
+	if bool(patch_dict.get("reset", false)):
+		return reset_defaults(persist, actor)
+
+	var flat_patch: Dictionary = {}
+	var s_sub: Variant = patch_dict.get("settings", null)
+	if s_sub is Dictionary:
+		for sk_v in (s_sub as Dictionary).keys():
+			var sk: String = str(sk_v)
+			if SETTING_SPECS.has(sk):
+				flat_patch[sk] = (s_sub as Dictionary)[sk_v]
+	var r_sub: Variant = patch_dict.get("interaction_rules", null)
+	if r_sub is Dictionary:
+		for rk_v in (r_sub as Dictionary).keys():
+			var rk: String = str(rk_v)
+			if RULE_SPECS.has(rk):
+				flat_patch[rk] = (r_sub as Dictionary)[rk_v]
+	for top_k_v in patch_dict.keys():
+		var top_k: String = str(top_k_v)
+		if SETTING_SPECS.has(top_k) or RULE_SPECS.has(top_k):
+			flat_patch[top_k] = patch_dict[top_k_v]
+
+	var preset_arg: String = str(patch_dict.get("preset", "")).strip_edges()
+	var resolved_preset: String = _resolve_preset_key(preset_arg) if not preset_arg.is_empty() else ""
+	var preset_summary: String = ""
+	if not resolved_preset.is_empty() and PRESETS.has(resolved_preset):
+		_profile_name = resolved_preset
+		var p_dict: Dictionary = PRESETS[_profile_name]
+		for pk_v in p_dict.keys():
+			var pk: String = str(pk_v)
+			if not flat_patch.has(pk):
+				flat_patch[pk] = p_dict[pk_v]
+		preset_summary = "Perfil %s" % _profile_name.capitalize()
+	elif patch_dict.has("profile_name") and not str(patch_dict["profile_name"]).strip_edges().is_empty():
+		var raw_pn: String = str(patch_dict["profile_name"]).strip_edges()
+		var resolved_pn: String = _resolve_preset_key(raw_pn)
+		_profile_name = resolved_pn if not resolved_pn.is_empty() else raw_pn.to_lower()
+
+	var prefix: String = note if not note.is_empty() else preset_summary
+	var res: Dictionary = apply_settings_patch(flat_patch, persist, prefix, actor)
+	res["handled"] = true
+	res["live_document"] = get_live_document()
+	return res
+
+
+static func _resolve_preset_key(preset_name: String) -> String:
 	var norm: String = normalize_text(preset_name)
-	var resolved: String = ""
+	if norm.is_empty():
+		return ""
 	if norm.contains("precis") or norm.contains("fino") or norm.contains("fine") or norm.contains("quirurg"):
-		resolved = "preciso"
-	elif norm.contains("rapid") or norm.contains("agil") or norm.contains("veloz") or norm.contains("fast") or norm.contains("snappy"):
-		resolved = "rapido"
-	elif norm.contains("minimal") or norm.contains("limpio") or norm.contains("clean"):
-		resolved = "minimalista"
-	elif norm.contains("accesib") or norm.contains("comodo") or norm.contains("suave"):
-		resolved = "accesible"
-	elif norm.contains("balance") or norm.contains("normal") or norm.contains("equilibr"):
-		resolved = "balanceado"
-	elif PRESETS.has(norm):
-		resolved = norm
+		return "preciso"
+	if norm.contains("rapid") or norm.contains("agil") or norm.contains("veloz") or norm.contains("fast") or norm.contains("snappy"):
+		return "rapido"
+	if norm.contains("minimal") or norm.contains("limpio") or norm.contains("clean"):
+		return "minimalista"
+	if norm.contains("accesib") or norm.contains("accessib") or norm.contains("comodo") or norm.contains("suave"):
+		return "accesible"
+	if norm.contains("balance") or norm.contains("normal") or norm.contains("equilibr"):
+		return "balanceado"
+	if PRESETS.has(norm):
+		return norm
+	return ""
+
+
+func apply_preset(preset_name: String, persist: bool = true, actor: String = "user") -> Dictionary:
+	var resolved: String = _resolve_preset_key(preset_name)
 
 	if resolved.is_empty() or not PRESETS.has(resolved):
 		return {"ok": false, "changed": false, "summary": "Preset no reconocido: %s" % preset_name}
+	_profile_name = resolved
 	var preset_dict: Dictionary = PRESETS[resolved]
-	var res: Dictionary = apply_settings_patch(preset_dict, persist, "Preset %s aplicado" % resolved.capitalize())
+	var res: Dictionary = apply_settings_patch(preset_dict, persist, "Preset %s aplicado" % resolved.capitalize(), actor)
 	res["preset"] = resolved
 	return res
 
 
-func reset_defaults(persist: bool = true) -> Dictionary:
+func reset_defaults(persist: bool = true, actor: String = "user") -> Dictionary:
 	_apply_defaults_in_memory()
-	if persist:
-		save_settings()
-	var keys := PackedStringArray()
 	var keys_arr: Array[String] = []
 	for k_var in SETTING_SPECS.keys():
-		var ks: String = str(k_var)
-		keys.append(ks)
-		keys_arr.append(ks)
-	settings_changed.emit(keys, get_all_settings())
+		keys_arr.append(str(k_var))
+	for r_var in RULE_SPECS.keys():
+		keys_arr.append(str(r_var))
+	_append_history(actor, "Reset defaults", keys_arr)
+	if persist:
+		save_settings()
+	_emit_updates(keys_arr, actor)
 	return {
 		"ok": true,
 		"changed": true,
 		"changed_keys": keys_arr,
-		"summary": "Ajustes XR y de manos restaurados a valores por defecto",
+		"summary": "Ajustes XR y reglas Live JSON restaurados a valores por defecto",
 		"settings": get_all_settings(),
+		"interaction_rules": get_all_rules(),
+		"live_document": get_live_document(),
 	}
+
+
+static func extract_json_patch_from_text(text: String) -> Dictionary:
+	var start_idx: int = text.find("{")
+	var end_idx: int = text.rfind("}")
+	if start_idx < 0 or end_idx <= start_idx:
+		return {}
+	var slice: String = text.substr(start_idx, end_idx - start_idx + 1)
+	var parsed: Variant = JSON.parse_string(slice)
+	if not (parsed is Dictionary):
+		return {}
+	var d: Dictionary = parsed as Dictionary
+	if d.has("live_json_patch") or d.has("settings") or d.has("interaction_rules") or d.has("right_hand_gauges"):
+		return d
+	for k_v in d.keys():
+		if not get_spec(str(k_v)).is_empty():
+			return d
+	return {}
 
 
 func get_human_summary() -> String:
@@ -617,7 +1111,7 @@ static func _is_blocked_non_settings_utterance(norm: String) -> bool:
 		return true
 	# Plain panel visibility toggles belong to Workspace / Needle, not GrabBar / XR visual settings
 	var panel_words := ["editor", "wzed", "preview", "navegador", "browser", "transcripcion", "carrusel", "fuentes", "mapa", "grafo", "bandejas", "orquestador", "escaneo", "spatial lab"]
-	var mentions_setting := norm.contains("barra") or norm.contains("snap") or norm.contains("orientar") or norm.contains("sensibilidad") or norm.contains("ajust")
+	var mentions_setting := norm.contains("barra") or norm.contains("snap") or norm.contains("orientar") or norm.contains("sensibilidad") or norm.contains("ajust") or norm.contains("gauge") or norm.contains("regla") or norm.contains("bimanual") or norm.contains("elevacion") or norm.contains("brillo") or norm.contains("tiembla") or norm.contains("pinch") or norm.contains("live json")
 	if not mentions_setting:
 		for pw in panel_words:
 			if norm.contains(pw) and (norm.contains("oculta") or norm.contains("muestra") or norm.contains("mostra") or norm.contains("abre") or norm.contains("cierra")):
@@ -656,6 +1150,11 @@ static func looks_like_settings_command(utterance: String) -> bool:
 		"arrastre", "radio directo", "agarre directo",
 		"ajustes", "configuracion", "settings",
 		"modo preciso", "preset preciso", "modo rapido", "preset rapido", "modo balanceado", "preset balanceado", "modo minimalista", "preset minimalista", "modo accesible",
+		"gauge", "gauges", "mano derecha", "live json", "json live", "reglas de interaccion",
+		"escalado bimanual", "escala bimanual", "rotacion bimanual", "prioridad toque", "prioridad poke",
+		"velocidad de profundidad", "velocidad profundidad", "giro de ventanas", "giro al mover", "ventanas giren",
+		"separacion pared", "elevacion al apuntar", "brillo de ventanas", "brillo ventanas", "oscurecer inactivas", "retencion palma",
+		"tiembla", "tembloroso", "arrastra sin querer", "al hacer clic", "cuesta agarrar", "no agarra", "clics accidentales", "clicks accidentales",
 	]
 	for c in cues:
 		if norm.contains(c):
@@ -677,9 +1176,40 @@ func parse_and_apply_voice_command(utterance: String, persist: bool = true) -> D
 			"changed_keys": [],
 			"summary": "",
 			"settings": get_all_settings(),
+			"interaction_rules": get_all_rules(),
 			"ui_action": "",
 			"is_query": false,
 		}
+
+	# 0a. Qualitative comfort / feel tuning ("me tiembla mucho", "se mueven las tarjetas al hacer clic", etc.)
+	var qual_res: Dictionary = _try_qualitative_comfort_patch(norm, persist)
+	if bool(qual_res.get("handled", false)):
+		return qual_res
+
+	# 0b. Right-hand Gauges Bar open/close/pin or customize ("pon volumen en los gauges de mi mano derecha")
+	if norm.contains("gauge") or norm.contains("mano derecha"):
+		var wants_add_gauge: bool = (norm.contains("pone") or norm.contains("pon ") or norm.contains("agrega") or norm.contains("anad") or norm.contains("mete") or norm.contains("inclui")) and not norm.contains("abre") and not norm.contains("abri") and not norm.contains("cierra") and not norm.contains("oculta") and not norm.contains("muestra") and not norm.contains("mostra") and not norm.contains("fija") and not norm.contains("suelta") and not norm.contains("solt")
+		if wants_add_gauge:
+			var g_targets: Array[String] = _detect_setting_targets(norm)
+			if not g_targets.is_empty():
+				var g_key: String = g_targets[0]
+				var cur_gauges: Array[String] = get_right_hand_gauges()
+				cur_gauges.erase(g_key)
+				cur_gauges.push_front(g_key)
+				var g_res: Dictionary = set_right_hand_gauges(cur_gauges, persist, "voice")
+				g_res["handled"] = true
+				g_res["ui_action"] = "open_gauges"
+				g_res["is_query"] = false
+				g_res["summary"] = "Gauge '%s' agregado a mano derecha" % get_label(g_key)
+				return g_res
+		if norm.contains("fija") or norm.contains("ancla") or norm.contains("pin"):
+			return {"handled": true, "changed_keys": [], "summary": "Barra de gauges fijada en el espacio", "settings": get_all_settings(), "interaction_rules": get_all_rules(), "ui_action": "pin_gauges", "is_query": false}
+		if norm.contains("suelta") or norm.contains("solt") or norm.contains("desancla") or norm.contains("desfija"):
+			return {"handled": true, "changed_keys": [], "summary": "Barra de gauges liberada", "settings": get_all_settings(), "interaction_rules": get_all_rules(), "ui_action": "unpin_gauges", "is_query": false}
+		if norm.contains("cierra") or norm.contains("cerra") or norm.contains("oculta") or norm.contains("esconde") or norm.contains("saca") or norm.contains("close") or norm.contains("hide"):
+			return {"handled": true, "changed_keys": [], "summary": "Barra de gauges cerrada", "settings": get_all_settings(), "interaction_rules": get_all_rules(), "ui_action": "close_gauges", "is_query": false}
+		if norm.contains("abre") or norm.contains("abri") or norm.contains("muestra") or norm.contains("mostra") or norm.contains("ver ") or norm.contains("activa") or norm.contains("open") or norm.contains("show"):
+			return {"handled": true, "changed_keys": [], "summary": "Mostrando gauges en tu mano derecha", "settings": get_all_settings(), "interaction_rules": get_all_rules(), "ui_action": "open_gauges", "is_query": false}
 
 	# 1. Explicit UI open/close commands for Settings view
 	if (norm.contains("ajuste") or norm.contains("configuracion") or norm.contains("settings") or norm.contains("calibracion")) and not _contains_mutation_verb(norm):
@@ -808,6 +1338,53 @@ func _split_compound_clauses(norm: String) -> Array[String]:
 	return candidates
 
 
+func _try_qualitative_comfort_patch(norm: String, persist: bool) -> Dictionary:
+	if norm.contains("tiembla") or norm.contains("tembloroso") or norm.contains("mucho jitter"):
+		var r_j: Dictionary = apply_settings_patch({
+			"pointer_smoothing": get_float("pointer_smoothing") + 0.20,
+			"pinch_lock_strength": get_float("pinch_lock_strength") + 0.15,
+		}, persist, "Estabilización anti-temblor", "voice_model")
+		r_j["handled"] = true
+		r_j["ui_action"] = ""
+		r_j["is_query"] = false
+		return r_j
+	if norm.contains("mueven las tarjetas") or norm.contains("mueve al hacer clic") or norm.contains("arrastra sin querer") or norm.contains("mueve al pellizcar"):
+		var r_d: Dictionary = apply_settings_patch({
+			"pinch_drag_threshold_cm": get_float("pinch_drag_threshold_cm") + 1.0,
+			"pinch_lock_strength": get_float("pinch_lock_strength") + 0.15,
+		}, persist, "Click firme sin arrastre accidental", "voice_model")
+		r_d["handled"] = true
+		r_d["ui_action"] = ""
+		r_d["is_query"] = false
+		return r_d
+	if norm.contains("no me toma el pinch") or norm.contains("no detecta pinza") or norm.contains("cuesta pellizcar") or norm.contains("cuesta hacer pinza"):
+		var r_p: Dictionary = apply_settings_patch({
+			"pinch_sensitivity": get_float("pinch_sensitivity") + 0.25,
+		}, persist, "Pinza más sensible", "voice_model")
+		r_p["handled"] = true
+		r_p["ui_action"] = ""
+		r_p["is_query"] = false
+		return r_p
+	if norm.contains("hace pinch solo") or norm.contains("clicks accidentales") or norm.contains("clics accidentales") or norm.contains("pellizca solo"):
+		var r_lp: Dictionary = apply_settings_patch({
+			"pinch_sensitivity": get_float("pinch_sensitivity") - 0.25,
+		}, persist, "Menos clicks accidentales", "voice_model")
+		r_lp["handled"] = true
+		r_lp["ui_action"] = ""
+		r_lp["is_query"] = false
+		return r_lp
+	if norm.contains("cuesta agarrar") or norm.contains("no agarra") or norm.contains("no me toma el agarre"):
+		var r_g: Dictionary = apply_settings_patch({
+			"grip_sensitivity": get_float("grip_sensitivity") + 0.25,
+			"direct_grab_radius_cm": get_float("direct_grab_radius_cm") + 3.0,
+		}, persist, "Agarre más amplio y sensible", "voice_model")
+		r_g["handled"] = true
+		r_g["ui_action"] = ""
+		r_g["is_query"] = false
+		return r_g
+	return {"handled": false}
+
+
 func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 	# Special phrase: room mesh mode ("malla wireframe", "malla neon", "malla oclusion")
 	if norm.contains("malla") or norm.contains("mesh") or norm.contains("wireframe") or norm.contains("oclusion"):
@@ -832,12 +1409,13 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 			"changed_keys": [],
 			"summary": "",
 			"settings": get_all_settings(),
+			"interaction_rules": get_all_rules(),
 			"ui_action": "",
 			"is_query": false,
 		}
 
 	var first_key: String = targets[0]
-	var spec: Dictionary = SETTING_SPECS.get(first_key, {})
+	var spec: Dictionary = get_spec(first_key)
 	var spec_type: String = str(spec.get("type", "float"))
 
 	# Special bool phrases where "modo vr" disables passthrough and "modo mr" enables it
@@ -859,8 +1437,8 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 	if norm.contains("por defecto") or norm.contains("default"):
 		var patch_def: Dictionary = {}
 		for k in targets:
-			if SETTING_SPECS.has(k):
-				var ks: Dictionary = SETTING_SPECS[k]
+			var ks: Dictionary = get_spec(k)
+			if not ks.is_empty():
 				patch_def[k] = ks["default"]
 		var r_def: Dictionary = apply_settings_patch(patch_def, persist)
 		r_def["handled"] = true
@@ -951,7 +1529,7 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 
 	var patch_step: Dictionary = {}
 	for tk in targets:
-		var s_spec: Dictionary = SETTING_SPECS[tk]
+		var s_spec: Dictionary = get_spec(tk)
 		var s_sz: float = float(s_spec.get("step", 0.2)) * float(step_mult)
 		patch_step[tk] = _coerce_value(tk, get_float(tk) + (s_sz if dir > 0 else -s_sz))
 	var r_patch: Dictionary = apply_settings_patch(patch_step, persist)
@@ -963,6 +1541,35 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 
 func _detect_setting_targets(norm: String) -> Array[String]:
 	var out: Array[String] = []
+
+	# Interaction Rules checked first where specific
+	if norm.contains("escalado bimanual") or norm.contains("escala bimanual") or norm.contains("escalar con dos manos"):
+		out.append("bimanual_scale_enabled")
+		return out
+	if norm.contains("rotacion bimanual") or norm.contains("rotar con dos manos") or norm.contains("giro bimanual"):
+		out.append("bimanual_rotate_enabled")
+		return out
+	if norm.contains("prioridad toque") or norm.contains("prioridad de toque") or norm.contains("prioridad poke"):
+		out.append("direct_poke_priority")
+		return out
+	if norm.contains("velocidad de profundidad") or norm.contains("velocidad profundidad"):
+		out.append("thumbstick_depth_speed")
+		return out
+	if norm.contains("giro de ventanas") or norm.contains("giro al mover") or norm.contains("ventanas giren"):
+		out.append("panel_drag_yaw_follow_speed")
+		return out
+	if norm.contains("separacion pared") or norm.contains("distancia a la pared"):
+		out.append("panel_wall_snap_offset_cm")
+		return out
+	if norm.contains("elevacion al apuntar") or norm.contains("elevacion hover"):
+		out.append("hover_elevation_mm")
+		return out
+	if norm.contains("brillo de ventanas") or norm.contains("brillo ventanas") or norm.contains("oscurecer inactivas"):
+		out.append("focus_dim_alpha")
+		return out
+	if norm.contains("retencion palma") or norm.contains("retencion menu palma") or norm.contains("tiempo de retencion palma"):
+		out.append("palm_menu_grace_sec")
+		return out
 
 	var has_pinch := norm.contains("pinza") or norm.contains("pellizc") or norm.contains("pinch")
 	var has_grip := norm.contains("agarre") or norm.contains("puno") or norm.contains("grip") or norm.contains("grasp")
@@ -1077,6 +1684,11 @@ func _detect_direction(norm: String, key: String) -> int:
 			return -1
 		if norm.contains("mas lento") or norm.contains("mas estable") or norm.contains("mas suave") or norm.contains("menos temblor") or norm.contains("menos jitter"):
 			return 1
+	if key == "panel_drag_yaw_follow_speed":
+		if norm.contains("mas rapido") or norm.contains("mas agil"):
+			return 1
+		if norm.contains("mas lento") or norm.contains("mas suave"):
+			return -1
 	if key == "mic_vad_threshold":
 		if norm.contains("mas sensible") or norm.contains("mas sensibilidad") or norm.contains("detecta mas facil"):
 			return -1
@@ -1095,7 +1707,7 @@ func _detect_direction(norm: String, key: String) -> int:
 
 
 func _extract_numeric_target(norm: String, key: String) -> Dictionary:
-	var spec: Dictionary = SETTING_SPECS.get(key, {})
+	var spec: Dictionary = get_spec(key)
 	var min_v: float = float(spec.get("min", 0.0))
 	var max_v: float = float(spec.get("max", 1.0))
 	var unit: String = str(spec.get("unit", ""))
@@ -1131,7 +1743,7 @@ func _extract_numeric_target(norm: String, key: String) -> Dictionary:
 	if unit == "%":
 		if has_percent_sign or raw_num > max_v + 0.001:
 			resolved = raw_num / 100.0
-	elif unit == "x":
+	elif unit == "x" and key != "panel_drag_yaw_follow_speed":
 		if has_percent_sign or raw_num > 5.0:
 			resolved = raw_num / 100.0
 	elif key == "mic_vad_threshold" and (has_percent_sign or raw_num >= 1.0):
@@ -1141,7 +1753,7 @@ func _extract_numeric_target(norm: String, key: String) -> Dictionary:
 
 
 func _coerce_value(key: String, raw_val: Variant) -> Variant:
-	var spec: Dictionary = SETTING_SPECS.get(key, {})
+	var spec: Dictionary = get_spec(key)
 	var t: String = str(spec.get("type", "float"))
 	if t == "bool":
 		if raw_val is bool:
@@ -1156,6 +1768,23 @@ func _coerce_value(key: String, raw_val: Variant) -> Variant:
 		if vals.has(s_val):
 			return s_val
 		return spec.get("default", "")
+	if t == "array":
+		var out_arr: Array[String] = []
+		if raw_val is Array:
+			for it_v in (raw_val as Array):
+				var ks: String = str(it_v).strip_edges()
+				if key == "right_hand_gauges":
+					var gspec: Dictionary = get_spec(ks)
+					if not gspec.is_empty() and str(gspec.get("type", "")) != "array" and not out_arr.has(ks):
+						out_arr.append(ks)
+				elif not ks.is_empty() and not out_arr.has(ks):
+					out_arr.append(ks)
+		if out_arr.is_empty():
+			var def_arr: Variant = spec.get("default", [])
+			if def_arr is Array:
+				for d_v in (def_arr as Array):
+					out_arr.append(str(d_v))
+		return out_arr
 	var min_v: float = float(spec.get("min", 0.0))
 	var max_v: float = float(spec.get("max", 1.0))
 	var f_val: float = float(raw_val)
@@ -1167,20 +1796,25 @@ func _coerce_value(key: String, raw_val: Variant) -> Variant:
 func _values_differ(key: String, a: Variant, b: Variant) -> bool:
 	if a == null:
 		return true
-	var spec: Dictionary = SETTING_SPECS.get(key, {})
+	var spec: Dictionary = get_spec(key)
 	var t: String = str(spec.get("type", "float"))
 	if t == "float":
 		return not is_equal_approx(float(a), float(b))
+	if t == "array":
+		return JSON.stringify(a) != JSON.stringify(b)
 	return a != b
 
 
 func apply_structured_tool_call(arguments: Dictionary, persist: bool = true) -> Dictionary:
 	if bool(arguments.get("reset", false)):
-		return reset_defaults(persist)
+		return reset_defaults(persist, "model")
+
+	if arguments.has("settings") or arguments.has("interaction_rules") or arguments.has("right_hand_gauges") or arguments.has("live_json_patch"):
+		return apply_live_json_patch(arguments, persist, "model", str(arguments.get("reason", "")))
 
 	var preset_arg: String = str(arguments.get("preset", "")).strip_edges()
 	if not preset_arg.is_empty():
-		return apply_preset(preset_arg, persist)
+		return apply_preset(preset_arg, persist, "model")
 
 	var command_arg: String = str(arguments.get("command", "")).strip_edges()
 	if not command_arg.is_empty():
@@ -1195,7 +1829,7 @@ func apply_structured_tool_call(arguments: Dictionary, persist: bool = true) -> 
 		var keys_to_apply: Array[String] = []
 		if setting_arg == "all_sensitivity" or setting_arg == "sensitivity" or setting_arg == "sensibilidad":
 			keys_to_apply = ["pinch_sensitivity", "grip_sensitivity"]
-		elif SETTING_SPECS.has(setting_arg):
+		elif not get_spec(setting_arg).is_empty():
 			keys_to_apply = [setting_arg]
 
 		if not keys_to_apply.is_empty():
@@ -1203,25 +1837,25 @@ func apply_structured_tool_call(arguments: Dictionary, persist: bool = true) -> 
 				var patch: Dictionary = {}
 				for k in keys_to_apply:
 					patch[k] = arguments.get("value")
-				return apply_settings_patch(patch, persist)
+				return apply_settings_patch(patch, persist, str(arguments.get("reason", "")), "model")
 			if dir_arg == "up" or dir_arg == "increase" or dir_arg == "subir":
 				var patch_up: Dictionary = {}
 				for k in keys_to_apply:
-					var sp: Dictionary = SETTING_SPECS[k]
+					var sp: Dictionary = get_spec(k)
 					patch_up[k] = _coerce_value(k, get_float(k) + float(sp.get("step", 0.15)))
-				return apply_settings_patch(patch_up, persist)
+				return apply_settings_patch(patch_up, persist, str(arguments.get("reason", "")), "model")
 			if dir_arg == "down" or dir_arg == "decrease" or dir_arg == "bajar":
 				var patch_dn: Dictionary = {}
 				for k in keys_to_apply:
-					var sp: Dictionary = SETTING_SPECS[k]
+					var sp: Dictionary = get_spec(k)
 					patch_dn[k] = _coerce_value(k, get_float(k) - float(sp.get("step", 0.15)))
-				return apply_settings_patch(patch_dn, persist)
+				return apply_settings_patch(patch_dn, persist, str(arguments.get("reason", "")), "model")
 			if dir_arg == "toggle":
 				var k0: String = keys_to_apply[0]
-				var t_spec: Dictionary = SETTING_SPECS[k0]
+				var t_spec: Dictionary = get_spec(k0)
 				if str(t_spec.get("type", "")) == "bool":
-					return set_setting(k0, not get_bool(k0), persist)
-				return step_setting(k0, 1, 1, persist)
+					return set_setting(k0, not get_bool(k0), persist, "model")
+				return step_setting(k0, 1, 1, persist, "model")
 
 	if not command_arg.is_empty():
 		return {
@@ -1237,4 +1871,6 @@ func apply_structured_tool_call(arguments: Dictionary, persist: bool = true) -> 
 		"changed_keys": [],
 		"summary": get_human_summary(),
 		"settings": get_all_settings(),
+		"interaction_rules": get_all_rules(),
+		"live_document": get_live_document(),
 	}

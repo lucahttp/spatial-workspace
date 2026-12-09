@@ -88,6 +88,13 @@ var _elevation_amount := 0.0
 var _bottom_bar_visible := true
 var _grab_bar_enabled := true
 var _panel_visible := true
+var _bimanual_scale_enabled: bool = true
+var _bimanual_rotate_enabled: bool = true
+var _thumbstick_depth_speed: float = 1.6
+var _panel_drag_yaw_follow_speed: float = 6.0
+var _panel_wall_snap_offset_m: float = 0.045
+var _hover_elevation_m: float = HOVER_ELEVATION
+var _focus_dim_alpha: float = 0.82
 var _resize_base_scale := Vector3.ZERO
 var _visionos_ui_ready := false
 
@@ -450,7 +457,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 	if not _direct_grab_mode and _xr_manager != null and _xr_manager.has_method("get_thumbstick"):
 		var stick: Vector2 = _xr_manager.call("get_thumbstick", hand)
 		if absf(stick.y) > 0.2:
-			_depth[hand] = clampf(float(_depth.get(hand, 1.2)) + stick.y * delta * 1.6, 0.42, 3.6)
+			_depth[hand] = clampf(float(_depth.get(hand, 1.2)) + stick.y * delta * _thumbstick_depth_speed, 0.42, 3.6)
 
 	var point := Vector3.ZERO
 	if _direct_grab_mode and _xr_manager != null and _xr_manager.has_method("get_hand_grab_point"):
@@ -478,7 +485,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 				var hit_pos: Vector3 = room_hit["position"]
 				var hit_normal: Vector3 = (room_hit["normal"] as Vector3).normalized()
 				if origin.distance_to(hit_pos) <= origin.distance_to(target_pos) + 0.04:
-					target_pos = hit_pos + hit_normal * 0.045
+					target_pos = hit_pos + hit_normal * _panel_wall_snap_offset_m
 					if absf(hit_normal.y) < 0.35 and (hit_normal.x * hit_normal.x + hit_normal.z * hit_normal.z) > 0.01:
 						var wall_yaw := atan2(hit_normal.x, hit_normal.z)
 						rotation.y = lerp_angle(rotation.y, wall_yaw, delta * 8.0)
@@ -494,7 +501,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			to_cam.y = 0.0
 			if to_cam.length_squared() > 0.04:
 				var target_yaw := atan2(to_cam.x, to_cam.z)
-				rotation.y = lerp_angle(rotation.y, target_yaw, delta * 6.0)
+				rotation.y = lerp_angle(rotation.y, target_yaw, clampf(delta * _panel_drag_yaw_follow_speed, 0.0, 1.0))
 
 
 # --- Bimanual manipulation -------------------------------------------------
@@ -534,11 +541,13 @@ func _update_bimanual() -> void:
 		return
 	var pa: Vector3 = a["position"]
 	var pb: Vector3 = b["position"]
-	var distance := pa.distance_to(pb)
-	var angle := _yaw_between(pa, pb)
-	var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
-	scale = _bimanual_start_scale * clampf(ratio, 0.45, 2.5)
-	rotation.y = _bimanual_start_rotation + (angle - _bimanual_start_angle)
+	if _bimanual_scale_enabled:
+		var distance := pa.distance_to(pb)
+		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
+		scale = _bimanual_start_scale * clampf(ratio, 0.45, 2.5)
+	if _bimanual_rotate_enabled:
+		var angle := _yaw_between(pa, pb)
+		rotation.y = _bimanual_start_rotation + (angle - _bimanual_start_angle)
 	# The panel follows the midpoint of both grips seamlessly without popping.
 	global_position = ((pa + pb) * 0.5) + _bimanual_mid_offset
 
@@ -782,7 +791,7 @@ func _update_elevation() -> void:
 		return
 	var target := 0.0
 	if not _hovered_buttons.is_empty() or not _focused_buttons.is_empty():
-		target = HOVER_ELEVATION
+		target = _hover_elevation_m
 	if is_equal_approx(target, _elevation_amount):
 		return
 	_set_elevation(target)
@@ -945,6 +954,24 @@ func apply_spatial_settings(settings: Dictionary) -> void:
 		auto_face_user = bool(settings.get("panel_auto_face_user", true))
 	if settings.has("grab_bar_visible"):
 		set_grab_bar_visible(bool(settings.get("grab_bar_visible", true)))
+	apply_interaction_rules(settings)
+
+
+func apply_interaction_rules(rules: Dictionary) -> void:
+	if rules.has("bimanual_scale_enabled"):
+		_bimanual_scale_enabled = bool(rules.get("bimanual_scale_enabled", true))
+	if rules.has("bimanual_rotate_enabled"):
+		_bimanual_rotate_enabled = bool(rules.get("bimanual_rotate_enabled", true))
+	if rules.has("thumbstick_depth_speed"):
+		_thumbstick_depth_speed = clampf(float(rules.get("thumbstick_depth_speed", 1.6)), 0.4, 4.0)
+	if rules.has("panel_drag_yaw_follow_speed"):
+		_panel_drag_yaw_follow_speed = clampf(float(rules.get("panel_drag_yaw_follow_speed", 6.0)), 1.0, 14.0)
+	if rules.has("panel_wall_snap_offset_cm"):
+		_panel_wall_snap_offset_m = clampf(float(rules.get("panel_wall_snap_offset_cm", 4.5)) * 0.01, 0.015, 0.12)
+	if rules.has("hover_elevation_mm"):
+		_hover_elevation_m = clampf(float(rules.get("hover_elevation_mm", 8.0)) * 0.001, 0.0, 0.020)
+	if rules.has("focus_dim_alpha"):
+		_focus_dim_alpha = clampf(float(rules.get("focus_dim_alpha", 0.82)), 0.45, 1.0)
 
 
 # --- VisionOS Glass Surface, SDF Shadow, Near-Field Grab & Corner Resize ---
@@ -952,7 +979,7 @@ func apply_spatial_settings(settings: Dictionary) -> void:
 func set_focus_dim(dimmed: bool) -> void:
 	if _glass_material == null:
 		return
-	var target := 0.82 if dimmed else 1.0
+	var target := _focus_dim_alpha if dimmed else 1.0
 	if _focus_tween != null and _focus_tween.is_valid():
 		_focus_tween.kill()
 	if not is_inside_tree():

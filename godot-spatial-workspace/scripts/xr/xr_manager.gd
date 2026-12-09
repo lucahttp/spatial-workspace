@@ -32,6 +32,7 @@ signal hand_pose_changed(hand: int, pose_name: String, active: bool)
 signal palm_menu_toggled(hand: int, active: bool, palm_transform: Transform3D)
 signal bimanual_gesture_triggered(gesture_name: String)
 signal spatial_settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary)
+signal live_json_reloaded(changed_keys: PackedStringArray, document: Dictionary, actor: String)
 
 enum Runtime { NONE, OPENXR, REALITYKIT }
 enum Hand { LEFT = 0, RIGHT = 1 }
@@ -121,6 +122,10 @@ var _hand_skeleton_opacity: float = 1.0
 var _pinch_drag_threshold_m: float = 0.022
 var _direct_grab_radius_m: float = 0.14
 var _haptic_strength: float = 1.0
+var _direct_poke_priority: bool = true
+var _palm_menu_grace_sec: float = 0.35
+var _live_json_poll_timer: float = 0.0
+var _gauge_menu: Node3D = null
 var _hand_pose_names: Array[String] = ["idle", "idle"]
 var _hand_pinch_strength: Array[float] = [0.0, 0.0]
 var _hand_grab_points: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -154,6 +159,8 @@ func _ready() -> void:
 		_settings_manager = SpatialSettingsManagerScript.new(true)
 	if not _settings_manager.settings_changed.is_connected(_on_settings_manager_changed):
 		_settings_manager.settings_changed.connect(_on_settings_manager_changed)
+	if not _settings_manager.live_json_updated.is_connected(_on_settings_live_json_updated):
+		_settings_manager.live_json_updated.connect(_on_settings_live_json_updated)
 	apply_spatial_settings(_settings_manager.get_all_settings())
 	_apply_launch_env_overrides()
 	# The runtime has to be detected before the session starts, otherwise the
@@ -189,6 +196,11 @@ func _apply_launch_env_overrides() -> void:
 
 
 func _process(delta: float) -> void:
+	_live_json_poll_timer += delta
+	if _live_json_poll_timer >= 0.5:
+		_live_json_poll_timer = 0.0
+		if _settings_manager != null:
+			_settings_manager.poll_external_live_json()
 	if runtime == Runtime.NONE:
 		_process_desktop_controls(delta)
 		return
@@ -314,11 +326,10 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 			_hand_pose_names[hand] = next_pose
 			hand_pose_changed.emit(hand, next_pose, next_pose != "idle")
 
-		if hand == Hand.LEFT:
-			var next_palm_menu := _palm_menu_enabled and bool(res.get("palm_up_held", false))
-			if next_palm_menu != _hand_palm_menu_active[hand] or next_palm_menu:
-				_hand_palm_menu_active[hand] = next_palm_menu
-				palm_menu_toggled.emit(hand, next_palm_menu, palm_xf)
+		var next_palm_menu := _palm_menu_enabled and bool(res.get("palm_up_held", false))
+		if next_palm_menu != _hand_palm_menu_active[hand] or next_palm_menu:
+			_hand_palm_menu_active[hand] = next_palm_menu
+			palm_menu_toggled.emit(hand, next_palm_menu, palm_xf)
 		return
 
 	if has_hand_ext:
@@ -531,10 +542,23 @@ func _setup_hand_visuals() -> void:
 			var palm_menu := palm_menu_script.new() as Node3D
 			palm_menu.name = "HandPalmMenu3D"
 			origin.add_child(palm_menu)
-			if not palm_menu_toggled.is_connected(Callable(palm_menu, "set_menu_open")):
-				palm_menu_toggled.connect(func(_h: int, active: bool, xf: Transform3D) -> void:
+			palm_menu_toggled.connect(func(h: int, active: bool, xf: Transform3D) -> void:
+				if h == Hand.LEFT:
 					palm_menu.set_menu_open(active, xf)
-				)
+			)
+	if not origin.has_node("HandGaugeMenu3D"):
+		var gauge_script: GDScript = load("res://scripts/xr/hand_gauge_menu.gd") as GDScript
+		if gauge_script != null:
+			var gauge_menu := gauge_script.new() as Node3D
+			gauge_menu.name = "HandGaugeMenu3D"
+			origin.add_child(gauge_menu)
+			_gauge_menu = gauge_menu
+			if gauge_menu.has_method("bind_settings_manager"):
+				gauge_menu.call("bind_settings_manager", get_settings_manager())
+			palm_menu_toggled.connect(func(h: int, active: bool, xf: Transform3D) -> void:
+				if h == Hand.RIGHT:
+					gauge_menu.call("set_menu_open", active, xf)
+			)
 
 
 func _setup_spatial_environment(demo: bool = false) -> Node3D:
@@ -548,6 +572,7 @@ func _setup_spatial_environment(demo: bool = false) -> Node3D:
 		origin.add_child(environment_manager)
 	if demo and environment_manager.has_method("enable_demo_mode"):
 		environment_manager.call("enable_demo_mode", true)
+	_setup_hand_visuals()
 	return environment_manager
 
 
@@ -1258,6 +1283,17 @@ func _on_settings_manager_changed(changed_keys: PackedStringArray, snapshot: Dic
 	spatial_settings_changed.emit(changed_keys, snapshot)
 
 
+func _on_settings_live_json_updated(changed_keys: PackedStringArray, document: Dictionary, actor: String) -> void:
+	var rules_var: Variant = document.get("interaction_rules", null)
+	if rules_var is Dictionary:
+		var rules_d: Dictionary = rules_var
+		if rules_d.has("direct_poke_priority"):
+			_direct_poke_priority = bool(rules_d.get("direct_poke_priority", true))
+		if rules_d.has("palm_menu_grace_sec"):
+			_palm_menu_grace_sec = clampf(float(rules_d.get("palm_menu_grace_sec", 0.35)), 0.10, 1.50)
+	live_json_reloaded.emit(changed_keys, document, actor)
+
+
 func apply_spatial_settings(settings: Dictionary) -> void:
 	if _pose_engine != null:
 		_pose_engine.apply_settings(settings)
@@ -1313,10 +1349,17 @@ func apply_spatial_settings(settings: Dictionary) -> void:
 	_pinch_drag_threshold_m = clampf(float(settings.get("pinch_drag_threshold_cm", 2.2)) * 0.01, 0.008, 0.060)
 	_direct_grab_radius_m = clampf(float(settings.get("direct_grab_radius_cm", 14.0)) * 0.01, 0.06, 0.28)
 	_haptic_strength = clampf(float(settings.get("haptic_strength", 1.0)), 0.0, 1.5)
+	if _settings_manager != null:
+		_direct_poke_priority = _settings_manager.get_rule_bool("direct_poke_priority")
+		_palm_menu_grace_sec = _settings_manager.get_rule_float("palm_menu_grace_sec")
+	elif settings.has("direct_poke_priority"):
+		_direct_poke_priority = bool(settings.get("direct_poke_priority", true))
 
-	if not _palm_menu_enabled and _hand_palm_menu_active[Hand.LEFT]:
-		_hand_palm_menu_active[Hand.LEFT] = false
-		palm_menu_toggled.emit(Hand.LEFT, false, _hand_palm_transforms[Hand.LEFT])
+	if not _palm_menu_enabled:
+		for h_idx: int in [Hand.LEFT, Hand.RIGHT]:
+			if _hand_palm_menu_active[h_idx]:
+				_hand_palm_menu_active[h_idx] = false
+				palm_menu_toggled.emit(h_idx, false, _hand_palm_transforms[h_idx])
 
 
 func get_pinch_drag_threshold_m() -> float:
@@ -1349,6 +1392,22 @@ func get_hand_skeleton_opacity() -> float:
 
 func is_palm_menu_enabled() -> bool:
 	return _palm_menu_enabled
+
+
+func is_direct_poke_priority() -> bool:
+	return _direct_poke_priority
+
+
+func get_palm_menu_grace_sec() -> float:
+	return _palm_menu_grace_sec
+
+
+func get_live_interaction_document() -> Dictionary:
+	return get_settings_manager().get_live_document()
+
+
+func get_right_hand_gauge_menu() -> Node3D:
+	return _gauge_menu
 
 
 # --- Shared raycast helper ------------------------------------------------

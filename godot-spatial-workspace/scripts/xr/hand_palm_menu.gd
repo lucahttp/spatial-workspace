@@ -117,7 +117,11 @@ func _build_menu_nodes() -> void:
 
 func _on_button_clicked(action_id: String) -> void:
 	SpatialAudioScript.play_click(get_tree(), global_position)
-	_grace_timer = GRACE_HOLD_SEC
+	var grace: float = GRACE_HOLD_SEC
+	var xr_mgr := get_tree().get_first_node_in_group("xr_manager") if is_inside_tree() else null
+	if xr_mgr != null and xr_mgr.has_method("get_palm_menu_grace_sec"):
+		grace = float(xr_mgr.call("get_palm_menu_grace_sec"))
+	_grace_timer = grace
 	action_selected.emit(action_id)
 
 
