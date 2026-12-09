@@ -68,6 +68,8 @@ var _log_lines: Array[String] = []
 var _capabilities: Dictionary = {}
 var _demo_mode := false
 var _layout_visual_mode := 0
+var _last_yolo_log_sig: String = ""
+var _last_yolo_log_msec: int = 0
 
 
 func _ready() -> void:
@@ -356,7 +358,7 @@ func _on_scan_models_pressed() -> void:
 	if not _ensure_spatial_env() or _ai_mgr == null:
 		_set_status("SpatialEnvironment no disponible.")
 		return
-	var models: PackedStringArray = _ai_mgr.call("list_available_models")
+	var models: PackedStringArray = _ai_mgr.call("list_available_models", true)
 	if models.is_empty():
 		_append_log("[color=#fbbf24]0 modelos .serialized.bin detectados.[/color]\nRuta ADB esperada:\n/sdcard/Android/data/com.spatialworkspace.pico/files/models/")
 		_set_status("Sin modelos QNN locales todavía.")
@@ -671,15 +673,24 @@ func _on_detections_ready(detections: Array) -> void:
 		return
 	_mark_capability("YOLO")
 	var lines := PackedStringArray()
+	var sig_parts := PackedStringArray()
 	var limit := mini(6, detections.size())
 	for i in range(limit):
 		var d: Dictionary = detections[i]
+		var lbl_str: String = String(d.get("label", "obj"))
 		var pct := int(round(float(d.get("confidence", 0.0)) * 100.0))
 		var dist := float(d.get("distance", 0.0))
 		var src := "mesh" if bool(d.get("hit_mesh", false)) else "est"
-		lines.append("• %s %d%% (%.1fm · %s)" % [String(d.get("label", "obj")), pct, dist, src])
-	_append_log("[b][color=#22d3ee]YOLOv11 3D (%d):[/color][/b]\n%s" % [detections.size(), "\n".join(lines)])
+		lines.append("• %s %d%% (%.1fm · %s)" % [lbl_str, pct, dist, src])
+		sig_parts.append("%s:%d" % [lbl_str, int(round(dist * 10.0))])
 	_set_status("YOLOv11 3D: %d objetos" % detections.size())
+
+	var sig := ",".join(sig_parts)
+	var now_msec := Time.get_ticks_msec()
+	if sig != _last_yolo_log_sig or (now_msec - _last_yolo_log_msec) >= 4000:
+		_last_yolo_log_sig = sig
+		_last_yolo_log_msec = now_msec
+		_append_log("[b][color=#22d3ee]YOLOv11 3D (%d):[/color][/b]\n%s" % [detections.size(), "\n".join(lines)])
 
 
 func _on_npu_state_changed(active_mode: String, running: bool) -> void:

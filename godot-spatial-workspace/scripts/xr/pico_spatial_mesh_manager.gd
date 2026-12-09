@@ -91,13 +91,21 @@ func set_demo_mode(enabled: bool) -> void:
 		return
 	_demo_mode = enabled
 	if _demo_mode:
+		if _ext != null and (_mesh_active or _start_requested):
+			_ext.call("stop_spatial_mesh")
+		_mesh_active = false
+		_start_requested = false
 		clear_meshes()
+		mesh_lod = 0
 		visual_mode = VisualMode.SEMANTIC_DEBUG
 		start_demo_mesh()
 	else:
 		clear_meshes()
 		_mesh_active = false
 		_start_requested = false
+		visual_mode = VisualMode.OCCLUSION
+		if _ext != null and auto_start and is_supported():
+			_try_start_spatial_mesh()
 
 
 ## Builds the procedural demo room and feeds it through the regular block
@@ -209,7 +217,7 @@ func clear_meshes() -> void:
 			root_node.queue_free()
 	_blocks.clear()
 	_first_mesh_emitted = false
-	if _ext != null:
+	if _ext != null and not _demo_mode:
 		_ext.call("clear_mesh_cache")
 
 
@@ -267,12 +275,12 @@ func _connect_extension_signals() -> void:
 		_ext.connect("session_ready", _on_xr_session_ready)
 	if not _ext.is_connected("provider_started", _on_provider_started):
 		_ext.connect("provider_started", _on_provider_started)
-	if not _ext.is_connected("mesh_block_updated", _on_mesh_block_updated):
-		_ext.connect("mesh_block_updated", _on_mesh_block_updated)
-	if not _ext.is_connected("mesh_block_removed", _on_mesh_block_removed):
-		_ext.connect("mesh_block_removed", _on_mesh_block_removed)
-	if not _ext.is_connected("mesh_snapshot_completed", _on_mesh_snapshot_completed):
-		_ext.connect("mesh_snapshot_completed", _on_mesh_snapshot_completed)
+	if not _ext.is_connected("mesh_block_updated", _on_ext_mesh_block_updated):
+		_ext.connect("mesh_block_updated", _on_ext_mesh_block_updated)
+	if not _ext.is_connected("mesh_block_removed", _on_ext_mesh_block_removed):
+		_ext.connect("mesh_block_removed", _on_ext_mesh_block_removed)
+	if not _ext.is_connected("mesh_snapshot_completed", _on_ext_mesh_snapshot_completed):
+		_ext.connect("mesh_snapshot_completed", _on_ext_mesh_snapshot_completed)
 
 
 func _disconnect_extension_signals() -> void:
@@ -280,15 +288,35 @@ func _disconnect_extension_signals() -> void:
 		_ext.disconnect("session_ready", _on_xr_session_ready)
 	if _ext.is_connected("provider_started", _on_provider_started):
 		_ext.disconnect("provider_started", _on_provider_started)
-	if _ext.is_connected("mesh_block_updated", _on_mesh_block_updated):
-		_ext.disconnect("mesh_block_updated", _on_mesh_block_updated)
-	if _ext.is_connected("mesh_block_removed", _on_mesh_block_removed):
-		_ext.disconnect("mesh_block_removed", _on_mesh_block_removed)
-	if _ext.is_connected("mesh_snapshot_completed", _on_mesh_snapshot_completed):
-		_ext.disconnect("mesh_snapshot_completed", _on_mesh_snapshot_completed)
+	if _ext.is_connected("mesh_block_updated", _on_ext_mesh_block_updated):
+		_ext.disconnect("mesh_block_updated", _on_ext_mesh_block_updated)
+	if _ext.is_connected("mesh_block_removed", _on_ext_mesh_block_removed):
+		_ext.disconnect("mesh_block_removed", _on_ext_mesh_block_removed)
+	if _ext.is_connected("mesh_snapshot_completed", _on_ext_mesh_snapshot_completed):
+		_ext.disconnect("mesh_snapshot_completed", _on_ext_mesh_snapshot_completed)
+
+
+func _on_ext_mesh_block_updated(uuid: String, block_data: Dictionary) -> void:
+	if _demo_mode:
+		return
+	_on_mesh_block_updated(uuid, block_data)
+
+
+func _on_ext_mesh_block_removed(uuid: String) -> void:
+	if _demo_mode:
+		return
+	_on_mesh_block_removed(uuid)
+
+
+func _on_ext_mesh_snapshot_completed(total_blocks: int, updated_blocks: int, removed_blocks: int) -> void:
+	if _demo_mode:
+		return
+	_on_mesh_snapshot_completed(total_blocks, updated_blocks, removed_blocks)
 
 
 func _on_xr_session_ready() -> void:
+	if _demo_mode:
+		return
 	if auto_start and is_supported():
 		_try_start_spatial_mesh()
 
@@ -465,7 +493,7 @@ void fragment() {
 
 	var sem_shader := Shader.new()
 	sem_shader.code = """shader_type spatial;
-render_mode unshaded, cull_back, depth_draw_opaque;
+render_mode unshaded, cull_back, depth_draw_never;
 varying vec3 world_pos;
 
 void vertex() {
@@ -489,9 +517,9 @@ void fragment() {
 	int label = int(round(COLOR.r * 255.0));
 	vec3 base = semantic_palette(label);
 	vec3 grid = abs(fract(world_pos * 4.0 - 0.5) - 0.5) / fwidth(world_pos * 4.0);
-	float line = 1.0 - min(min(grid.x, grid.y), grid.z);
-	ALBEDO = mix(base * 0.65, base * 1.25, clamp(line * 0.7, 0.0, 1.0));
-	ALPHA = 0.52;
+	float line = clamp((1.0 - min(min(grid.x, grid.y), grid.z)) * 0.7, 0.0, 1.0);
+	ALBEDO = mix(base * 0.65, base * 1.25, line);
+	ALPHA = mix(0.22, 0.50, line);
 }
 """
 	_material_semantic = ShaderMaterial.new()

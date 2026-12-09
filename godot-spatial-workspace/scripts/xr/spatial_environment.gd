@@ -26,9 +26,9 @@ signal demo_nim_analysis_ready(text: String)
 ## Starts the offline demo pipeline as soon as the environment is ready.
 @export var demo_mode := false
 ## Simulated camera resolution used by the demo pipeline.
-@export var demo_camera_width := 320
-@export var demo_camera_height := 240
-@export var demo_camera_fps := 15
+@export var demo_camera_width := 128
+@export var demo_camera_height := 96
+@export var demo_camera_fps := 4
 
 var _planes: Dictionary = {}
 var _pico_mesh_manager: Node3D = null
@@ -148,7 +148,8 @@ func start_demo_pipeline() -> bool:
 		if not _demo_mode:
 			return false
 	if _pico_mesh_manager != null and _pico_mesh_manager.has_method("start_demo_mesh"):
-		_pico_mesh_manager.call("start_demo_mesh")
+		if not (_pico_mesh_manager.has_method("has_mesh_blocks") and bool(_pico_mesh_manager.call("has_mesh_blocks"))):
+			_pico_mesh_manager.call("start_demo_mesh")
 	if _ondevice_ai_manager != null and _ondevice_ai_manager.has_method("start_camera_stream"):
 		_ondevice_ai_manager.call("start_camera_stream", 2, demo_camera_width, demo_camera_height, demo_camera_fps, true)
 	if _ondevice_ai_manager != null and _ondevice_ai_manager.has_method("start_yolo_npu"):

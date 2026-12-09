@@ -26,8 +26,9 @@ const RES_MODELS_DIR := "res://models"
 const ANDROID_EXT_EXPORTS_DIR := "/storage/emulated/0/Android/data/com.spatialworkspace.pico/files/exports"
 ## Demo pacing: the simulated camera never runs faster than 5 fps and the
 ## simulated NPU inference runs at 4 Hz, which reads well on a demo capture.
-const DEMO_CAMERA_INTERVAL_SEC := 0.2
-const DEMO_NPU_INTERVAL_SEC := 0.25
+const DEMO_CAMERA_INTERVAL_SEC := 0.5
+const DEMO_NPU_INTERVAL_SEC := 0.6
+const DEMO_CACHE_SLOTS := 12
 
 @export var max_keyframes_cached := 16
 
@@ -63,6 +64,10 @@ var _demo_frame_width: int = DemoSimulator.CAMERA_FRAME_WIDTH
 var _demo_frame_height: int = DemoSimulator.CAMERA_FRAME_HEIGHT
 var _demo_frames_acquired: int = 0
 var _demo_npu_executions: int = 0
+var _demo_cam_cache: Dictionary = {}
+var _demo_depth_cache: Dictionary = {}
+var _cached_models: PackedStringArray = PackedStringArray()
+var _models_scanned: bool = false
 
 
 func _ready() -> void:
@@ -191,6 +196,8 @@ func set_demo_mode(enabled: bool) -> void:
 	_demo_cam_elapsed = 0.0
 	_demo_frames_acquired = 0
 	_demo_npu_executions = 0
+	_demo_cam_cache.clear()
+	_demo_depth_cache.clear()
 	if not enabled:
 		_demo_camera_on = false
 		stop_npu()
@@ -214,9 +221,18 @@ func _process_demo(delta: float) -> void:
 
 
 func _emit_demo_camera_frame() -> void:
-	var frame: Dictionary = DemoSimulator.generate_demo_camera_frame(
-		_demo_time, _demo_frame_width, _demo_frame_height
-	)
+	var period: float = float(DEMO_CACHE_SLOTS) * DEMO_CAMERA_INTERVAL_SEC
+	var slot: int = int(floor(fposmod(_demo_time, period) / DEMO_CAMERA_INTERVAL_SEC)) % DEMO_CACHE_SLOTS
+	var cache_key: String = "%d_%dx%d" % [slot, _demo_frame_width, _demo_frame_height]
+	var frame: Dictionary = {}
+	if _demo_cam_cache.has(cache_key):
+		frame = _demo_cam_cache[cache_key]
+	else:
+		var slot_time: float = float(slot) * DEMO_CAMERA_INTERVAL_SEC
+		frame = DemoSimulator.generate_demo_camera_frame(
+			slot_time, _demo_frame_width, _demo_frame_height
+		)
+		_demo_cam_cache[cache_key] = frame
 	_demo_frames_acquired += 1
 	_on_frame_received(frame)
 
@@ -224,7 +240,13 @@ func _emit_demo_camera_frame() -> void:
 func _emit_demo_npu_tensor() -> void:
 	var payload: Dictionary = {}
 	if _npu_mode == "depth":
-		payload = DemoSimulator.generate_demo_depth_tensor(_demo_time)
+		var period: float = float(DEMO_CACHE_SLOTS) * DEMO_NPU_INTERVAL_SEC
+		var slot: int = int(floor(fposmod(_demo_time, period) / DEMO_NPU_INTERVAL_SEC)) % DEMO_CACHE_SLOTS
+		if _demo_depth_cache.has(slot):
+			payload = _demo_depth_cache[slot]
+		else:
+			payload = DemoSimulator.generate_demo_depth_tensor(float(slot) * DEMO_NPU_INTERVAL_SEC)
+			_demo_depth_cache[slot] = payload
 	elif _npu_mode == "yolo":
 		payload = DemoSimulator.generate_demo_yolo_tensor(_demo_time)
 	else:
@@ -247,7 +269,9 @@ func resolve_model_path(model_name_or_path: String) -> String:
 	return ""
 
 
-func list_available_models() -> PackedStringArray:
+func list_available_models(force_refresh: bool = false) -> PackedStringArray:
+	if _models_scanned and not force_refresh:
+		return _cached_models
 	var found: Dictionary = {}
 	for base_dir: String in [USER_MODELS_DIR, ANDROID_EXT_MODELS_DIR, RES_MODELS_DIR]:
 		var da := DirAccess.open(base_dir)
@@ -264,7 +288,9 @@ func list_available_models() -> PackedStringArray:
 	for k in found.keys():
 		list.append(String(k))
 	list.sort()
-	return list
+	_cached_models = list
+	_models_scanned = true
+	return _cached_models
 
 
 func _read_model_sidecar(resolved_bin_path: String) -> Dictionary:

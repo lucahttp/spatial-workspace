@@ -116,6 +116,24 @@ func _ready() -> void:
 		if close_btn != null:
 			close_btn.pressed.connect(request_close)
 	_setup_visionos_ui()
+	_sync_viewport_update_mode()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_sync_viewport_update_mode()
+
+
+func _sync_viewport_update_mode() -> void:
+	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
+	var mode: SubViewport.UpdateMode = SubViewport.UPDATE_ALWAYS if vis else SubViewport.UPDATE_DISABLED
+	var vp := get_node_or_null(viewport_path) as SubViewport
+	if vp != null:
+		vp.render_target_update_mode = mode
+	if _bottom_bar != null:
+		var bar_vp := _bottom_bar.get_node_or_null(^"BarViewport") as SubViewport
+		if bar_vp != null:
+			bar_vp.render_target_update_mode = mode
 
 
 ## Instantiates the 2D content inside the panel viewport when one is set.

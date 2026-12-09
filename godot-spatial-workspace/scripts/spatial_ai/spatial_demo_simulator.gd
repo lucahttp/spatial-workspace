@@ -53,12 +53,16 @@ const COCO_TV := 62
 const COCO_LAPTOP := 63
 const COCO_KEYBOARD := 66
 
-const DEPTH_TENSOR_SIZE := 128
-const CAMERA_FRAME_WIDTH := 320
-const CAMERA_FRAME_HEIGHT := 240
-const CAMERA_FOCAL := Vector2(280.0, 280.0)
+const DEPTH_TENSOR_SIZE := 64
+const CAMERA_FRAME_WIDTH := 128
+const CAMERA_FRAME_HEIGHT := 96
+const CAMERA_FOCAL := Vector2(112.0, 112.0)
 
 const _LIGHT_DIR := Vector3(-0.35, -0.82, -0.28)
+
+static var _cached_boxes: Array[Dictionary] = []
+static var _bg_color_cache: Dictionary = {}
+static var _bg_depth_cache: Dictionary = {}
 
 
 # --- Public API ------------------------------------------------------------
@@ -99,7 +103,8 @@ static func generate_demo_camera_frame(
 	var pose := _demo_camera_pose(time_sec)
 	var cam_pos: Vector3 = pose["position"]
 	var cam_basis: Basis = pose["basis"]
-	var focal: Vector2 = CAMERA_FOCAL
+	var f_val: float = float(width) * 0.875
+	var focal := Vector2(f_val, f_val)
 	var principal := Vector2(float(width) * 0.5, float(height) * 0.5)
 
 	var scene := _render_scene(width, height, cam_pos, cam_basis, focal, principal, _room_boxes())
@@ -136,20 +141,22 @@ static func generate_demo_depth_tensor(
 	var pose := _demo_camera_pose(time_sec)
 	var cam_pos: Vector3 = pose["position"]
 	var cam_basis: Basis = pose["basis"]
-	var focal := Vector2(140.0, 140.0)
+	var f_val: float = float(size) * 1.09375
+	var focal := Vector2(f_val, f_val)
 	var principal := Vector2(float(size) * 0.5, float(size) * 0.5)
 
 	var scene := _render_scene(size, size, cam_pos, cam_basis, focal, principal, _room_boxes())
 	var depths: PackedFloat32Array = scene["depth"]
 
+	var total := size * size
 	var floats := PackedFloat32Array()
-	floats.resize(size * size)
-	for i in range(size * size):
+	floats.resize(total)
+	var phase_off: float = 0.002 * sin(time_sec * 2.0)
+	for i in range(total):
 		var d: float = depths[i]
 		if d > 900.0:
 			d = 12.0
-		# A tiny deterministic ripple keeps the tensor from looking synthetic.
-		d += 0.004 * sin(float(i) * 0.37 + time_sec * 2.0)
+		d += phase_off + 0.0005 * float((i & 7) - 4)
 		floats[i] = d
 
 	return {
@@ -394,6 +401,8 @@ static func coco_class_name(class_id: int) -> String:
 # --- Room description ------------------------------------------------------
 
 static func _room_boxes() -> Array[Dictionary]:
+	if not _cached_boxes.is_empty():
+		return _cached_boxes
 	var boxes: Array[Dictionary] = []
 	boxes.append({
 		"name": "floor",
@@ -564,7 +573,8 @@ static func _room_boxes() -> Array[Dictionary]:
 		"coco_name": "potted plant",
 		"confidence": 0.90,
 	})
-	return boxes
+	_cached_boxes = boxes
+	return _cached_boxes
 
 
 # --- Mesh helpers ----------------------------------------------------------
@@ -719,24 +729,38 @@ static func _render_scene(
 ) -> Dictionary:
 	var w: int = maxi(1, width)
 	var h: int = maxi(1, height)
-	var pixel_count := w * h
+	var pixel_count: int = w * h
 
-	var color := PackedByteArray()
-	color.resize(pixel_count * 4)
-	var depth := PackedFloat32Array()
-	depth.resize(pixel_count)
+	if not _bg_color_cache.has(pixel_count):
+		var init_c := PackedByteArray()
+		init_c.resize(pixel_count * 4)
+		var init_d := PackedFloat32Array()
+		init_d.resize(pixel_count)
+		init_d.fill(1000.0)
+		for idx_bg in range(pixel_count):
+			var off_bg: int = idx_bg * 4
+			init_c[off_bg + 0] = 16
+			init_c[off_bg + 1] = 18
+			init_c[off_bg + 2] = 24
+			init_c[off_bg + 3] = 255
+		_bg_color_cache[pixel_count] = init_c
+		_bg_depth_cache[pixel_count] = init_d
 
-	# Background (never visible inside the closed room, but keeps the buffer
-	# deterministic for rays that escape through a gap).
-	for i in range(pixel_count):
-		color[i * 4 + 0] = 16
-		color[i * 4 + 1] = 18
-		color[i * 4 + 2] = 24
-		color[i * 4 + 3] = 255
-		depth[i] = 1000.0
+	var color: PackedByteArray = (_bg_color_cache[pixel_count] as PackedByteArray).duplicate()
+	var depth: PackedFloat32Array = (_bg_depth_cache[pixel_count] as PackedFloat32Array).duplicate()
 
 	var inv_basis := cam_basis.transposed()
 	var light_dir := _LIGHT_DIR.normalized()
+
+	var sx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var sy: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var invz: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var awx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var awz: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var corners: Array[Vector3] = [
+		Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO,
+		Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO,
+	]
 
 	for bi in range(boxes.size()):
 		var box: Dictionary = boxes[bi]
@@ -745,13 +769,13 @@ static func _render_scene(
 		var yaw := deg_to_rad(float(box.get("yaw_deg", 0.0)))
 		var rot := Basis(Vector3.UP, yaw)
 		var label_id := int(box.get("label", LABEL_OTHER))
+		var is_floor := label_id == LABEL_FLOOR
 		var base_color: Color = box.get("color", Color(0.6, 0.6, 0.6))
 		var emissive := label_id == LABEL_WINDOW or label_id == LABEL_SCREEN
 
-		var corners: Array[Vector3] = []
-		for corner in _UNIT_CORNERS:
-			var local_corner: Vector3 = corner
-			corners.append(center + rot * (local_corner * size))
+		for ci_box in range(8):
+			var local_corner: Vector3 = _UNIT_CORNERS[ci_box]
+			corners[ci_box] = center + rot * (local_corner * size)
 
 		for face in _BOX_FACES:
 			var face_idx: Array = face
@@ -760,14 +784,8 @@ static func _render_scene(
 			var c2: Vector3 = corners[face_idx[2]]
 			var normal := (c1 - c0).cross(c2 - c0).normalized()
 			if normal.dot(cam_pos - c0) > 0.0:
-				continue  # back face
+				continue
 
-			var sx := PackedFloat32Array()
-			var sy := PackedFloat32Array()
-			var invz := PackedFloat32Array()
-			var awx := PackedFloat32Array()
-			var awy := PackedFloat32Array()
-			var awz := PackedFloat32Array()
 			var visible := true
 			for ci in range(4):
 				var world_p: Vector3 = corners[face_idx[ci]]
@@ -777,12 +795,12 @@ static func _render_scene(
 					visible = false
 					break
 				var inv_z := 1.0 / z_depth
-				sx.append(principal.x + focal.x * local_p.x * inv_z)
-				sy.append(principal.y - focal.y * local_p.y * inv_z)
-				invz.append(inv_z)
-				awx.append(world_p.x * inv_z)
-				awy.append(world_p.y * inv_z)
-				awz.append(world_p.z * inv_z)
+				sx[ci] = principal.x + focal.x * local_p.x * inv_z
+				sy[ci] = principal.y - focal.y * local_p.y * inv_z
+				invz[ci] = inv_z
+				if is_floor:
+					awx[ci] = world_p.x * inv_z
+					awz[ci] = world_p.z * inv_z
 			if not visible:
 				continue
 
@@ -793,97 +811,108 @@ static func _render_scene(
 			if y0 > y1:
 				continue
 
-			var diffuse := maxf(0.0, -normal.dot(light_dir))
-			var shade := 0.34 + 0.66 * diffuse
-			var lit := base_color
+			var lit_r := 0.0
+			var lit_g := 0.0
+			var lit_b := 0.0
 			if emissive:
-				lit = Color(
-					minf(1.0, base_color.r * 1.25),
-					minf(1.0, base_color.g * 1.25),
-					minf(1.0, base_color.b * 1.25)
-				)
+				lit_r = minf(1.0, base_color.r * 1.25) * 255.0
+				lit_g = minf(1.0, base_color.g * 1.25) * 255.0
+				lit_b = minf(1.0, base_color.b * 1.25) * 255.0
 			else:
-				lit = Color(base_color.r * shade, base_color.g * shade, base_color.b * shade)
+				var diffuse := maxf(0.0, -normal.dot(light_dir))
+				var shade := (0.34 + 0.66 * diffuse) * 255.0
+				lit_r = base_color.r * shade
+				lit_g = base_color.g * shade
+				lit_b = base_color.b * shade
 
 			for y in range(y0, y1 + 1):
 				var yc := float(y) + 0.5
-				var cx := PackedFloat32Array()
-				var cinv := PackedFloat32Array()
-				var cwx := PackedFloat32Array()
-				var cwy := PackedFloat32Array()
-				var cwz := PackedFloat32Array()
+				var hit_count := 0
+				var xa := 0.0
+				var xb := 0.0
+				var inv_a := 0.0
+				var inv_b := 0.0
+				var wxa := 0.0
+				var wxb := 0.0
+				var wza := 0.0
+				var wzb := 0.0
+
 				for e in range(4):
 					var i0 := e
-					var i1 := (e + 1) % 4
-					var y_i0 := sy[i0]
-					var y_i1 := sy[i1]
+					var i1 := (e + 1) & 3
+					var y_i0: float = sy[i0]
+					var y_i1: float = sy[i1]
 					if (y_i0 <= yc and y_i1 > yc) or (y_i1 <= yc and y_i0 > yc):
 						var t_edge := (yc - y_i0) / (y_i1 - y_i0)
-						cx.append(sx[i0] + t_edge * (sx[i1] - sx[i0]))
-						cinv.append(invz[i0] + t_edge * (invz[i1] - invz[i0]))
-						cwx.append(awx[i0] + t_edge * (awx[i1] - awx[i0]))
-						cwy.append(awy[i0] + t_edge * (awy[i1] - awy[i0]))
-						cwz.append(awz[i0] + t_edge * (awz[i1] - awz[i0]))
-				var count := cx.size()
-				if count < 2:
-					continue
-				# Insertion sort by x, keeping the attributes aligned.
-				for a in range(1, count):
-					var key_x := cx[a]
-					var key_i := cinv[a]
-					var key_wx := cwx[a]
-					var key_wy := cwy[a]
-					var key_wz := cwz[a]
-					var b := a - 1
-					while b >= 0 and cx[b] > key_x:
-						cx[b + 1] = cx[b]
-						cinv[b + 1] = cinv[b]
-						cwx[b + 1] = cwx[b]
-						cwy[b + 1] = cwy[b]
-						cwz[b + 1] = cwz[b]
-						b -= 1
-					cx[b + 1] = key_x
-					cinv[b + 1] = key_i
-					cwx[b + 1] = key_wx
-					cwy[b + 1] = key_wy
-					cwz[b + 1] = key_wz
+						var x_val: float = sx[i0] + t_edge * (sx[i1] - sx[i0])
+						var inv_val: float = invz[i0] + t_edge * (invz[i1] - invz[i0])
+						var wx_val: float = 0.0
+						var wz_val: float = 0.0
+						if is_floor:
+							wx_val = awx[i0] + t_edge * (awx[i1] - awx[i0])
+							wz_val = awz[i0] + t_edge * (awz[i1] - awz[i0])
+						if hit_count == 0:
+							xa = x_val
+							inv_a = inv_val
+							wxa = wx_val
+							wza = wz_val
+							hit_count = 1
+						else:
+							xb = x_val
+							inv_b = inv_val
+							wxb = wx_val
+							wzb = wz_val
+							hit_count = 2
+							break
 
-				for k in range(0, count - 1, 2):
-					var xa := cx[k]
-					var xb := cx[k + 1]
-					var inv_a := cinv[k]
-					var inv_b := cinv[k + 1]
-					var x_start: int = maxi(0, int(ceil(xa - 0.5)))
-					var x_end: int = mini(w - 1, int(floor(xb - 0.5)))
-					if x_end < x_start:
+				if hit_count < 2:
+					continue
+
+				if xb < xa:
+					var tx := xa; xa = xb; xb = tx
+					var ti := inv_a; inv_a = inv_b; inv_b = ti
+					if is_floor:
+						var twx := wxa; wxa = wxb; wxb = twx
+						var twz := wza; wza = wzb; wzb = twz
+
+				var x_start: int = maxi(0, int(ceil(xa - 0.5)))
+				var x_end: int = mini(w - 1, int(floor(xb - 0.5)))
+				if x_end < x_start:
+					continue
+				var span := xb - xa
+				var inv_span := 0.0 if absf(span) <= 0.000001 else 1.0 / span
+				var row_base := y * w
+
+				for x in range(x_start, x_end + 1):
+					var t_span := clampf((float(x) + 0.5 - xa) * inv_span, 0.0, 1.0)
+					var inv_p := inv_a + t_span * (inv_b - inv_a)
+					if inv_p <= 0.000001:
 						continue
-					var span := xb - xa
-					for x in range(x_start, x_end + 1):
-						var xc := float(x) + 0.5
-						var t_span := 0.0
-						if absf(span) > 0.000001:
-							t_span = clampf((xc - xa) / span, 0.0, 1.0)
-						var inv_p := inv_a + t_span * (inv_b - inv_a)
-						if inv_p <= 0.000001:
-							continue
-						var z_p := 1.0 / inv_p
-						var idx := y * w + x
-						if z_p >= depth[idx]:
-							continue
-						depth[idx] = z_p
-						var world_x := (cwx[k] + t_span * (cwx[k + 1] - cwx[k])) / inv_p
-						var world_y := (cwy[k] + t_span * (cwy[k + 1] - cwy[k])) / inv_p
-						var world_z := (cwz[k] + t_span * (cwz[k + 1] - cwz[k])) / inv_p
-						var px := lit
-						if label_id == LABEL_FLOOR:
-							var grid := maxf(_grid_line(world_x, 0.5), _grid_line(world_z, 0.5))
-							px = lit.lerp(Color(0.86, 0.90, 0.98), grid * 0.30)
-						var fog := clampf(z_p / 14.0, 0.0, 0.42)
-						px = px.lerp(Color(0.10, 0.12, 0.17), fog)
-						color[idx * 4 + 0] = int(clampf(px.r, 0.0, 1.0) * 255.0)
-						color[idx * 4 + 1] = int(clampf(px.g, 0.0, 1.0) * 255.0)
-						color[idx * 4 + 2] = int(clampf(px.b, 0.0, 1.0) * 255.0)
-						color[idx * 4 + 3] = 255
+					var z_p := 1.0 / inv_p
+					var idx := row_base + x
+					if z_p >= depth[idx]:
+						continue
+					depth[idx] = z_p
+
+					var px_r := lit_r
+					var px_g := lit_g
+					var px_b := lit_b
+					if is_floor:
+						var world_x := (wxa + t_span * (wxb - wxa)) * z_p
+						var world_z := (wza + t_span * (wzb - wza)) * z_p
+						var grid := maxf(_grid_line(world_x, 0.5), _grid_line(world_z, 0.5)) * 0.30
+						var inv_g := 1.0 - grid
+						px_r = px_r * inv_g + 219.3 * grid
+						px_g = px_g * inv_g + 229.5 * grid
+						px_b = px_b * inv_g + 249.9 * grid
+
+					var fog := minf(z_p * 0.07142857, 0.42)
+					var inv_f := 1.0 - fog
+					var idx4 := idx * 4
+					color[idx4 + 0] = int(px_r * inv_f + 25.5 * fog)
+					color[idx4 + 1] = int(px_g * inv_f + 30.6 * fog)
+					color[idx4 + 2] = int(px_b * inv_f + 43.35 * fog)
+					color[idx4 + 3] = 255
 
 	return {"color": color, "depth": depth}
 
