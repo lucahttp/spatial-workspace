@@ -148,6 +148,35 @@ func _run_checks() -> void:
 		_assert(stick_val == Vector2.ZERO, "Inactive controller thumbstick should be ZERO")
 		xr_mgr.call("set_passthrough", false)
 
+		_assert(xr_mgr.has_method("get_passthrough_backend"), "XRManager missing get_passthrough_backend")
+		_assert(xr_mgr.has_method("set_pcvr_chroma_preset"), "XRManager missing set_pcvr_chroma_preset")
+		_assert(xr_mgr.has_method("cycle_pcvr_chroma_preset"), "XRManager missing cycle_pcvr_chroma_preset")
+		_assert(xr_mgr.has_method("apply_pcvr_chroma_passthrough"), "XRManager missing apply_pcvr_chroma_passthrough")
+		_assert(bool(xr_mgr.call("set_pcvr_chroma_preset", "green")), "set_pcvr_chroma_preset('green') failed")
+		_assert(String(xr_mgr.call("get_pcvr_chroma_hex")) == "#00FF00", "Expected green chroma hex #00FF00")
+		var world_env := main_inst.find_child("WorldEnvironment", true, false) as WorldEnvironment
+		var floor_node := main_inst.find_child("FloorHorizon", true, false) as Node3D
+		_assert(bool(xr_mgr.call("apply_pcvr_chroma_passthrough", true)), "apply_pcvr_chroma_passthrough(true) failed")
+		_assert(bool(xr_mgr.call("is_passthrough_enabled")), "PCVR chroma should mark passthrough enabled")
+		_assert(String(xr_mgr.call("get_passthrough_backend")) == "pcvr_chroma", "Expected passthrough backend pcvr_chroma")
+		if world_env != null and world_env.environment != null:
+			_assert(world_env.environment.tonemap_mode == Environment.TONE_MAPPER_LINEAR, "PCVR chroma should set Linear tonemap")
+			_assert(world_env.environment.background_color.is_equal_approx(Color(0.0, 1.0, 0.0, 1.0)), "PCVR chroma background should be #00FF00")
+		if floor_node != null:
+			_assert(not floor_node.visible, "PCVR chroma should hide FloorHorizon")
+		var next_preset: String = String(xr_mgr.call("cycle_pcvr_chroma_preset"))
+		_assert(next_preset == "black", "Expected cycled chroma preset 'black', got %s" % next_preset)
+		if world_env != null and world_env.environment != null:
+			_assert(world_env.environment.background_color.is_equal_approx(Color(0.0, 0.0, 0.0, 1.0)), "PCVR chroma cycled black should update background_color")
+		_assert(bool(xr_mgr.call("apply_pcvr_chroma_passthrough", false)), "apply_pcvr_chroma_passthrough(false) failed")
+		_assert(not bool(xr_mgr.call("is_passthrough_enabled")), "PCVR chroma off should disable passthrough")
+		_assert(String(xr_mgr.call("get_passthrough_backend")) == "off", "Expected passthrough backend off")
+		if floor_node != null:
+			_assert(floor_node.visible, "Disabling passthrough should restore FloorHorizon visibility")
+		if world_env != null and world_env.environment != null:
+			_assert(world_env.environment.tonemap_mode == Environment.TONE_MAPPER_ACES, "Disabling passthrough should restore ACES tonemap")
+		xr_mgr.call("set_pcvr_chroma_preset", "green")
+
 	_assert(hub_panel.has_signal("drag_ended"), "SpatialPanel3D missing drag_ended signal")
 	_assert(bool(hub_panel.get("snap_to_room_surfaces")), "SpatialPanel3D snap_to_room_surfaces should default true")
 	_assert(bool(coord.call("save_xr_layout")), "Coordinator.save_xr_layout failed")

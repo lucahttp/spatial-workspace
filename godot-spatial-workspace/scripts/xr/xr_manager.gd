@@ -24,6 +24,7 @@ signal runtime_detected(runtime: int)
 signal session_started(runtime: int)
 signal session_stopped()
 signal passthrough_changed(enabled: bool)
+signal passthrough_backend_changed(backend: String, chroma_hex: String)
 signal grip_changed(hand: int, pressed: bool)
 signal trigger_changed(hand: int, pressed: bool)
 signal voice_trigger_pressed()
@@ -46,6 +47,13 @@ const HAND_TRACKER_PATH := "/user/hand_tracker/"
 const HandVisualsScript := preload("res://scripts/xr/hand_visuals.gd")
 const SpatialEnvironmentScript := preload("res://scripts/xr/spatial_environment.gd")
 
+const PCVR_CHROMA_PRESETS := {
+	"green": Color(0.0, 1.0, 0.0, 1.0),
+	"black": Color(0.0, 0.0, 0.0, 1.0),
+	"blue": Color(0.0, 0.0, 1.0, 1.0),
+}
+const PCVR_CHROMA_ORDER := ["green", "black", "blue"]
+
 ## Analog inputs above this threshold count as pressed.
 const GRIP_THRESHOLD := 0.55
 const TRIGGER_THRESHOLD := 0.55
@@ -59,10 +67,16 @@ const MIDDLE_PINCH_RELEASE_DIST := 0.038
 ## Builds the spatial stack with the offline demo pipeline when no XR runtime
 ## is available, so the whole pipeline can be rehearsed on Desktop.
 @export var enable_spatial_demo_on_desktop := true
+@export var allow_pcvr_chroma_passthrough := true
+@export var force_pcvr_chroma_passthrough := false
+@export var pcvr_chroma_color: Color = Color(0.0, 1.0, 0.0, 1.0)
 
 var runtime: Runtime = Runtime.NONE
 var xr_interface: XRInterface = null
 var _passthrough_enabled := false
+var _passthrough_backend: String = "off"
+var _pcvr_chroma_preset: String = "green"
+var _auto_demo_in_xr: bool = false
 
 var _controllers: Array = [null, null]
 var _grip_down: Array[bool] = [false, false]
@@ -75,6 +89,7 @@ var _saved_env_valid: bool = false
 var _saved_bg_mode: int = Environment.BG_COLOR
 var _saved_bg_color: Color = Color(0.023, 0.031, 0.062, 1.0)
 var _saved_ambient_source: int = Environment.AMBIENT_SOURCE_COLOR
+var _saved_tonemap_mode: int = Environment.TONE_MAPPER_ACES
 
 # Adaptive aim smoothing per hand
 var _smooth_origin: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -93,6 +108,7 @@ var _cam_initialized: bool = false
 
 
 func _ready() -> void:
+	_apply_launch_env_overrides()
 	# The runtime has to be detected before the session starts, otherwise the
 	# controllers are never bound to the right interface.
 	runtime = _detect_runtime()
@@ -103,6 +119,26 @@ func _ready() -> void:
 		_setup_spatial_environment(true)
 	if auto_start_session:
 		start_session()
+
+
+func _apply_launch_env_overrides() -> void:
+	var start_mr_env := OS.get_environment("SPATIAL_START_MR").strip_edges().to_lower()
+	if start_mr_env == "1" or start_mr_env == "true":
+		start_in_ar = true
+	elif start_mr_env == "0" or start_mr_env == "false":
+		start_in_ar = false
+
+	var chroma_env := OS.get_environment("SPATIAL_PCVR_CHROMA").strip_edges().to_lower()
+	if chroma_env == "1" or chroma_env == "true":
+		force_pcvr_chroma_passthrough = true
+
+	var chroma_color_env := OS.get_environment("SPATIAL_MR_CHROMA_COLOR").strip_edges()
+	if not chroma_color_env.is_empty():
+		set_pcvr_chroma_preset(chroma_color_env)
+
+	var auto_demo_env := OS.get_environment("SPATIAL_AUTO_DEMO").strip_edges().to_lower()
+	if auto_demo_env == "1" or auto_demo_env == "true":
+		_auto_demo_in_xr = true
 
 
 func _process(delta: float) -> void:
@@ -326,15 +362,17 @@ func start_session() -> bool:
 	_setup_hand_visuals()
 	var spatial_env := _setup_spatial_environment()
 	if spatial_env != null and spatial_env.has_method("enable_demo_mode"):
-		# A real PICO Android headset with the native extension drives live sensors;
-		# otherwise keep Demo Mode available if enabled for desktop/PCVR testing.
-		var has_native_pico := false
-		if OS.get_name() == "Android" and Engine.has_singleton("OpenXRBdSpatialSensingExtension"):
-			var pico_ext: Object = Engine.get_singleton("OpenXRBdSpatialSensingExtension")
-			has_native_pico = pico_ext != null and bool(pico_ext.call("is_spatial_mesh_supported"))
-		spatial_env.call("enable_demo_mode", not has_native_pico and enable_spatial_demo_on_desktop)
+		# Keep the procedural Demo Room off during live XR sessions (both
+		# standalone PICO and PCVR MR) so it does not block real passthrough.
+		spatial_env.call("enable_demo_mode", _auto_demo_in_xr)
 	if start_in_ar:
 		set_passthrough(true)
+	print("XR: session active (%s) | passthrough=%s (%s) | demo_room=%s" % [
+		xr_interface.get_name(),
+		str(_passthrough_enabled),
+		_passthrough_backend,
+		str(_auto_demo_in_xr),
+	])
 	session_started.emit(runtime)
 	return true
 
@@ -420,8 +458,10 @@ func _active_interface() -> XRInterface:
 # --- Passthrough -----------------------------------------------------------
 
 ## Enables AR passthrough when the runtime supports it.
-## Opaque  -> VR. Additive -> AR on see-through optics. Alpha -> AR with
-## video passthrough (needs a transparent viewport background).
+## Opaque -> VR. Additive -> AR on see-through optics. Alpha -> AR with
+## video passthrough (needs a transparent viewport background). On desktop PCVR
+## runtimes without alpha/additive blend (e.g. SteamVR + PICO Connect Chroma Key),
+## falls back cleanly to a Linear-tonemapped Chroma Key background.
 func set_passthrough(enabled: bool) -> bool:
 	var interface := _active_interface()
 	if interface == null:
@@ -430,30 +470,109 @@ func set_passthrough(enabled: bool) -> bool:
 	if viewport == null:
 		return false
 	var modes := interface.get_supported_environment_blend_modes()
+	var next_backend := "off"
 	if enabled:
-		if XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes:
+		var native_alpha := XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes
+		var native_additive := XRInterface.XR_ENV_BLEND_MODE_ADDITIVE in modes
+		if not force_pcvr_chroma_passthrough and native_alpha:
 			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
 			viewport.transparent_bg = true
-		elif XRInterface.XR_ENV_BLEND_MODE_ADDITIVE in modes:
+			next_backend = "alpha_blend"
+			_clear_environment(Color(0, 0, 0, 0), false)
+		elif not force_pcvr_chroma_passthrough and native_additive:
 			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ADDITIVE
 			viewport.transparent_bg = false
+			next_backend = "additive"
+			_clear_environment(Color(0, 0, 0, 0), false)
+		elif allow_pcvr_chroma_passthrough and OS.get_name() != "Android":
+			if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in modes:
+				interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+			viewport.transparent_bg = false
+			next_backend = "pcvr_chroma"
+			_clear_environment(pcvr_chroma_color, true)
 		else:
 			push_warning("XR: no passthrough blend mode supported.")
 			return false
-		# Black (transparent) background: additive blends over it, alpha lets
-		# the camera feed through.
-		_clear_environment()
 	else:
 		if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in modes:
 			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 		viewport.transparent_bg = false
 		_restore_environment()
-	var floor_node := get_tree().root.find_child("FloorHorizon", true, false) as Node3D
-	if floor_node != null:
-		floor_node.visible = not enabled
+	_set_floor_visible(not enabled)
+	_passthrough_enabled = enabled
+	_passthrough_backend = next_backend
+	passthrough_changed.emit(enabled)
+	passthrough_backend_changed.emit(_passthrough_backend, get_pcvr_chroma_hex())
+	return true
+
+
+## Applies or restores the PCVR Chroma Key passthrough environment directly.
+## Works both during a PCVR OpenXR session and in desktop/headless preview.
+func apply_pcvr_chroma_passthrough(enabled: bool) -> bool:
+	var interface := _active_interface()
+	if interface != null:
+		var modes := interface.get_supported_environment_blend_modes()
+		if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in modes:
+			interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+	var viewport := get_viewport()
+	if viewport != null:
+		viewport.transparent_bg = false
+	if enabled:
+		_clear_environment(pcvr_chroma_color, true)
+		_passthrough_backend = "pcvr_chroma"
+	else:
+		_restore_environment()
+		_passthrough_backend = "off"
+	_set_floor_visible(not enabled)
 	_passthrough_enabled = enabled
 	passthrough_changed.emit(enabled)
+	passthrough_backend_changed.emit(_passthrough_backend, get_pcvr_chroma_hex())
 	return true
+
+
+## Active passthrough backend identifier: "alpha_blend", "additive", "pcvr_chroma", or "off".
+func get_passthrough_backend() -> String:
+	return _passthrough_backend
+
+
+func get_pcvr_chroma_preset() -> String:
+	return _pcvr_chroma_preset
+
+
+func get_pcvr_chroma_hex() -> String:
+	return "#%s" % pcvr_chroma_color.to_html(false).to_upper()
+
+
+## Sets the PCVR Chroma Key background color by preset ("green", "black", "blue")
+## or valid HTML hex string ("#00FF00"). Updates live when pcvr_chroma is active.
+func set_pcvr_chroma_preset(preset_or_hex: String) -> bool:
+	var key := preset_or_hex.strip_edges().to_lower()
+	if PCVR_CHROMA_PRESETS.has(key):
+		var preset_color: Color = PCVR_CHROMA_PRESETS[key]
+		pcvr_chroma_color = preset_color
+		_pcvr_chroma_preset = key
+	elif Color.html_is_valid(key):
+		pcvr_chroma_color = Color.html(key)
+		pcvr_chroma_color.a = 1.0
+		_pcvr_chroma_preset = "custom"
+	else:
+		return false
+
+	if _passthrough_enabled and _passthrough_backend == "pcvr_chroma":
+		var env := _active_xr_environment()
+		if env != null:
+			env.background_color = pcvr_chroma_color
+		passthrough_backend_changed.emit(_passthrough_backend, get_pcvr_chroma_hex())
+	return true
+
+
+## Cycles the PCVR Chroma Key color through green -> black -> blue and returns the preset name.
+func cycle_pcvr_chroma_preset() -> String:
+	var idx := PCVR_CHROMA_ORDER.find(_pcvr_chroma_preset)
+	var next_idx := (idx + 1) % PCVR_CHROMA_ORDER.size()
+	var next_preset: String = PCVR_CHROMA_ORDER[next_idx]
+	set_pcvr_chroma_preset(next_preset)
+	return next_preset
 
 
 ## True while the session shows the real world (MR) instead of a void (VR).
@@ -461,37 +580,50 @@ func is_passthrough_enabled() -> bool:
 	return _passthrough_enabled
 
 
-func _clear_environment() -> void:
+func _set_floor_visible(is_visible: bool) -> void:
+	if not is_inside_tree() or get_tree().root == null:
+		return
+	var floor_node := get_tree().root.find_child("FloorHorizon", true, false) as Node3D
+	if floor_node != null:
+		floor_node.visible = is_visible
+
+
+func _active_xr_environment() -> Environment:
+	if not is_inside_tree():
+		return null
 	var node := get_tree().get_first_node_in_group("xr_environment")
 	var world_environment := node as WorldEnvironment
 	if world_environment == null:
-		return
-	var env := world_environment.environment
+		return null
+	return world_environment.environment
+
+
+func _clear_environment(bg_color: Color = Color(0, 0, 0, 0), linear_tonemap: bool = false) -> void:
+	var env := _active_xr_environment()
 	if env == null:
 		return
 	if not _saved_env_valid:
 		_saved_bg_mode = env.background_mode
 		_saved_bg_color = env.background_color
 		_saved_ambient_source = env.ambient_light_source
+		_saved_tonemap_mode = env.tonemap_mode
 		_saved_env_valid = true
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0, 0, 0, 0)
+	env.background_color = bg_color
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if linear_tonemap else _saved_tonemap_mode
 
 
 func _restore_environment() -> void:
 	if not _saved_env_valid:
 		return
-	var node := get_tree().get_first_node_in_group("xr_environment")
-	var world_environment := node as WorldEnvironment
-	if world_environment == null:
-		return
-	var env := world_environment.environment
+	var env := _active_xr_environment()
 	if env == null:
 		return
 	env.background_mode = _saved_bg_mode
 	env.background_color = _saved_bg_color
 	env.ambient_light_source = _saved_ambient_source
+	env.tonemap_mode = _saved_tonemap_mode
 
 
 # --- Origin / play space ---------------------------------------------------

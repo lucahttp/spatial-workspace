@@ -150,8 +150,14 @@ func _ready() -> void:
 			_bars.settings_pressed.connect(_on_settings_pressed)
 
 	var xr_mgr := get_tree().get_first_node_in_group("xr_manager")
-	if xr_mgr != null and xr_mgr.has_signal("voice_trigger_pressed"):
-		xr_mgr.connect("voice_trigger_pressed", _on_controller_voice_pressed)
+	_xr_manager = xr_mgr as XRManagerScript
+	if xr_mgr != null:
+		if xr_mgr.has_signal("voice_trigger_pressed"):
+			xr_mgr.connect("voice_trigger_pressed", _on_controller_voice_pressed)
+		if xr_mgr.has_signal("passthrough_changed"):
+			xr_mgr.connect("passthrough_changed", _on_xr_passthrough_signal)
+		if xr_mgr.has_signal("passthrough_backend_changed"):
+			xr_mgr.connect("passthrough_backend_changed", _on_xr_backend_changed)
 
 	if _orb != null and _orb.has_signal("voice_trigger_requested"):
 		_orb.voice_trigger_requested.connect(_on_controller_voice_pressed)
@@ -529,8 +535,32 @@ func _on_dock_item_pressed(id: String) -> void:
 			recenter()
 
 
+func _on_xr_passthrough_signal(enabled: bool) -> void:
+	_on_passthrough_changed(0 if enabled else 1)
+
+
+func _on_xr_backend_changed(_backend: String, _chroma_hex: String) -> void:
+	if _xr_manager != null:
+		_on_passthrough_changed(0 if _xr_manager.is_passthrough_enabled() else 1)
+
+
 func _on_passthrough_changed(mode: int) -> void:
-	_status("Modo XR cambiado: %s" % ("MR Passthrough" if mode == 0 else "VR Espacio"))
+	if mode != 0:
+		_status("Modo XR: VR Espacio")
+		return
+	var backend := ""
+	var chroma_hex := ""
+	if _xr_manager != null:
+		if _xr_manager.has_method("get_passthrough_backend"):
+			backend = String(_xr_manager.call("get_passthrough_backend"))
+		if _xr_manager.has_method("get_pcvr_chroma_hex"):
+			chroma_hex = String(_xr_manager.call("get_pcvr_chroma_hex"))
+	if backend == "pcvr_chroma":
+		_status("Modo XR: MR Passthrough (PCVR Chroma %s · F8 color)" % chroma_hex)
+	elif not backend.is_empty() and backend != "off":
+		_status("Modo XR: MR Passthrough (%s)" % backend)
+	else:
+		_status("Modo XR cambiado: MR Passthrough")
 
 
 func _on_settings_pressed() -> void:
@@ -713,12 +743,35 @@ func _unhandled_input(event: InputEvent) -> void:
 				apply_device_profile(DeviceProfile.TV, true)
 			KEY_5:
 				apply_device_profile(DeviceProfile.MR_XR_VR, true)
+			KEY_F7:
+				_toggle_mr_passthrough_hotkey()
+			KEY_F8:
+				_cycle_pcvr_chroma_hotkey()
 			KEY_F9:
 				run_full_demo_showcase()
 			KEY_F10:
 				run_orchestrator_full_demo()
 			KEY_N:
 				spawn_spatial_note()
+
+
+func _toggle_mr_passthrough_hotkey() -> void:
+	if _xr_manager == null:
+		return
+	var next_enabled := not _xr_manager.is_passthrough_enabled()
+	if _xr_manager.is_session_active():
+		_xr_manager.set_passthrough(next_enabled)
+	else:
+		_xr_manager.apply_pcvr_chroma_passthrough(next_enabled)
+
+
+func _cycle_pcvr_chroma_hotkey() -> void:
+	if _xr_manager == null:
+		return
+	var preset: String = _xr_manager.cycle_pcvr_chroma_preset()
+	if _xr_manager.get_passthrough_backend() != "pcvr_chroma":
+		_xr_manager.apply_pcvr_chroma_passthrough(true)
+	_status("PCVR MR Chroma: %s (%s)" % [preset, _xr_manager.get_pcvr_chroma_hex()])
 
 
 # --- Spatial Notes and Demo Showcase --------------------------------------

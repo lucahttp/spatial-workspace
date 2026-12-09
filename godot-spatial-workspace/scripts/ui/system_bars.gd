@@ -60,6 +60,12 @@ func _ready() -> void:
 	_dock_bar_node = get_node_or_null("Dock")
 	_build_top_bar()
 	_build_dock()
+	if _xr != null:
+		if not _xr.passthrough_changed.is_connected(sync_passthrough_state):
+			_xr.passthrough_changed.connect(sync_passthrough_state)
+		if _xr.has_signal("passthrough_backend_changed"):
+			_xr.connect("passthrough_backend_changed", _on_xr_backend_changed)
+		call_deferred("sync_passthrough_state", _xr.is_passthrough_enabled())
 
 
 # --- Construction ----------------------------------------------------------
@@ -166,19 +172,32 @@ func _on_button_hover(button: Button, entered: bool) -> void:
 
 # --- Actions ---------------------------------------------------------------
 
+func _on_xr_backend_changed(_backend: String, _chroma_hex: String) -> void:
+	if _xr != null:
+		sync_passthrough_state(_xr.is_passthrough_enabled())
+
+
 func _on_passthrough_pressed() -> void:
 	if _xr == null:
 		return
 	# The button toggles between MR (passthrough on) and VR (opaque).
-	var enabled := not _xr.is_passthrough_enabled()
-	_xr.set_passthrough(enabled)
-	_update_passthrough_label(enabled)
-	passthrough_mode_changed.emit(0 if enabled else 1)
+	var want_enabled := not _xr.is_passthrough_enabled()
+	_xr.set_passthrough(want_enabled)
+	var actual := _xr.is_passthrough_enabled()
+	_update_passthrough_label(actual)
+	passthrough_mode_changed.emit(0 if actual else 1)
 
 
 func _update_passthrough_label(enabled: bool) -> void:
-	if _passthrough_button != null:
-		_passthrough_button.text = "Passthrough MR" if enabled else "VR"
+	if _passthrough_button == null:
+		return
+	if not enabled:
+		_passthrough_button.text = "VR"
+		return
+	var backend := ""
+	if _xr != null and _xr.has_method("get_passthrough_backend"):
+		backend = String(_xr.call("get_passthrough_backend"))
+	_passthrough_button.text = "MR Chroma" if backend == "pcvr_chroma" else "Passthrough MR"
 
 
 func _on_dock_pressed(id: String) -> void:

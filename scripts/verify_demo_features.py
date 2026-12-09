@@ -57,6 +57,15 @@ def check_suite1_godot_safety() -> None:
 def check_suite2_godot_contracts() -> None:
     print("\n=== Suite 2: Godot cross-script Demo API contracts ===")
     contracts = {
+        "scripts/xr/xr_manager.gd": [
+            "start_session",
+            "set_passthrough",
+            "apply_pcvr_chroma_passthrough",
+            "get_passthrough_backend",
+            "set_pcvr_chroma_preset",
+            "cycle_pcvr_chroma_preset",
+            "get_pcvr_chroma_hex",
+        ],
         "scripts/xr/spatial_environment.gd": [
             "is_demo_mode",
             "enable_demo_mode",
