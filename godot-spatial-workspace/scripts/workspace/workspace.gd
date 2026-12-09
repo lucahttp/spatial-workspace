@@ -16,6 +16,7 @@ const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const ProviderRevolverScript := preload("res://scripts/ai/provider_revolver.gd")
 const AgentOrchestratorBridgeScript := preload("res://scripts/ai/agent_orchestrator_bridge.gd")
 const McpSpatialAppsRegistryScript := preload("res://scripts/ai/mcp_spatial_apps_registry.gd")
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
 
@@ -71,6 +72,8 @@ var _demo_tour_step: int = 0
 var _demo_tour_timer: Timer = null
 var _note_counter: int = 0
 var _hand_hud_timer: float = 0.0
+var _fallback_settings_mgr: SpatialSettingsManagerScript = null
+var _last_voice_settings_exec: Dictionary = {}
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -165,6 +168,10 @@ func _ready() -> void:
 			xr_mgr.connect("passthrough_backend_changed", _on_xr_backend_changed)
 		if xr_mgr.has_signal("bimanual_gesture_triggered"):
 			xr_mgr.connect("bimanual_gesture_triggered", _on_bimanual_gesture)
+		if xr_mgr.has_signal("spatial_settings_changed"):
+			xr_mgr.connect("spatial_settings_changed", _on_xr_spatial_settings_changed)
+
+	call_deferred("_apply_persisted_spatial_settings_startup")
 
 	if _orb != null and _orb.has_signal("voice_trigger_requested"):
 		_orb.voice_trigger_requested.connect(_on_controller_voice_pressed)
@@ -268,6 +275,16 @@ func _connect_transcript_content() -> void:
 			)
 		if child.has_signal("live_tool_call_requested"):
 			child.connect("live_tool_call_requested", _on_gpt_live_tool_call.bind(child))
+		if child.has_signal("live_user_transcript_received"):
+			child.connect("live_user_transcript_received", _on_gpt_live_user_transcript.bind(child))
+		if child.has_method("bind_settings_manager"):
+			child.call("bind_settings_manager", get_settings_manager())
+		if child.has_method("get_audio_capture"):
+			var ac: Variant = child.call("get_audio_capture")
+			if ac != null and ac.has_method("apply_settings"):
+				var smgr: SpatialSettingsManagerScript = get_settings_manager()
+				if smgr != null:
+					ac.call("apply_settings", smgr.get_all_settings())
 
 
 func _on_voice_command_submitted(utterance: String) -> void:
@@ -399,6 +416,9 @@ func detach_view(view_id: String) -> void:
 	panel.panel_size = Vector2(0.7, 0.44)
 	panel.position = _studio.position + Vector3(0.95, 0.05, 0.35)
 	add_child(panel)
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	if smgr != null and panel.has_method("apply_spatial_settings"):
+		panel.call("apply_spatial_settings", smgr.get_all_settings())
 	_detached[view_id] = panel
 	if _studio.has_method("set_view_docked"):
 		_studio.set_view_docked(view_id, false)
@@ -573,16 +593,20 @@ func _on_passthrough_changed(mode: int) -> void:
 
 func _on_settings_pressed() -> void:
 	SpatialAudioScript.play_click(get_tree())
-	_status("Ajustes: Configuración de Modelo y Espacio")
-	if _transcript != null:
+	_status("Ajustes: Configuración de Manos, XR y Voz")
+	_open_transcript_settings("xr")
+
+
+func _open_transcript_settings(mode_or_tab: String = "xr") -> void:
+	if _transcript != null and mode_or_tab != "close":
 		_transcript.visible = true
-		var viewport := _transcript.get_node_or_null("PanelViewport") as SubViewport
-		if viewport != null:
-			var host := viewport.get_node_or_null("Content")
-			if host != null:
-				for child in host.get_children():
-					if child.has_method("show_settings"):
-						child.show_settings(true)
+	var child := _find_transcript_2d()
+	if child == null or not child.has_method("show_settings"):
+		return
+	if mode_or_tab == "close":
+		child.show_settings(false)
+	else:
+		child.show_settings(true, mode_or_tab)
 
 
 ## Recenters workspace directly in front of active viewpoint.
@@ -789,6 +813,10 @@ func _connect_palm_menu() -> void:
 
 func _on_palm_menu_action(action_id: String) -> void:
 	match action_id:
+		"voice":
+			_on_controller_voice_pressed()
+		"settings":
+			_on_settings_pressed()
 		"recenter":
 			recenter()
 		"toggle_mr":
@@ -1591,8 +1619,188 @@ func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dicti
 			elif action_str == "toggle_panel":
 				_on_workspace_action_requested("toggle_panel", arguments)
 				tool_result = {"ok": true, "action": "toggle_panel"}
+		"adjust_settings":
+			var dedup_hit: Dictionary = _consume_voice_settings_dedup(arguments)
+			if not dedup_hit.is_empty():
+				tool_result = dedup_hit
+			else:
+				tool_result = apply_structured_settings_tool(arguments)
+		"get_settings":
+			var mgr_read: SpatialSettingsManagerScript = get_settings_manager()
+			tool_result = {
+				"ok": true,
+				"summary": mgr_read.get_human_summary() if mgr_read != null else "",
+				"settings": mgr_read.get_all_settings() if mgr_read != null else {},
+			}
 
 	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 		var client: Variant = transcript_panel.call("get_gpt_live_client")
 		if client != null and client.has_method("send_tool_output"):
 			client.call("send_tool_output", call_id, tool_result)
+
+
+# --- Voice & Spatial Settings Engine Integration --------------------------
+
+func get_settings_manager() -> SpatialSettingsManagerScript:
+	var xr_mgr := _get_xr_manager()
+	if xr_mgr != null and xr_mgr.has_method("get_settings_manager"):
+		var mgr_var: Variant = xr_mgr.call("get_settings_manager")
+		if mgr_var is SpatialSettingsManagerScript:
+			return mgr_var as SpatialSettingsManagerScript
+	if _fallback_settings_mgr == null:
+		_fallback_settings_mgr = SpatialSettingsManagerScript.new(true)
+	return _fallback_settings_mgr
+
+
+func _apply_persisted_spatial_settings_startup() -> void:
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr == null:
+		return
+	_apply_all_spatial_settings(mgr.get_all_settings(), PackedStringArray())
+
+
+func _on_xr_spatial_settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary) -> void:
+	_apply_all_spatial_settings(snapshot, changed_keys)
+
+
+func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStringArray = PackedStringArray()) -> void:
+	SpatialAudioScript.apply_settings(settings)
+
+	if settings.has("reduced_motion"):
+		var rm: bool = bool(settings.get("reduced_motion", false))
+		VisionOSMotionScript.reduced_motion = rm
+		_reduced_motion = rm
+	if settings.has("bimanual_auto_recenter"):
+		allow_bimanual_auto_recenter = bool(settings.get("bimanual_auto_recenter", false))
+
+	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub]:
+		var p3d := panel_node as Node3D
+		if p3d != null and is_instance_valid(p3d) and p3d.has_method("apply_spatial_settings"):
+			p3d.call("apply_spatial_settings", settings)
+	for det_var in _detached.values():
+		var det_p3d := det_var as Node3D
+		if det_p3d != null and is_instance_valid(det_p3d) and det_p3d.has_method("apply_spatial_settings"):
+			det_p3d.call("apply_spatial_settings", settings)
+
+	var t2d: Node = _find_transcript_2d()
+	if t2d != null and t2d.has_method("get_audio_capture"):
+		var ac: Variant = t2d.call("get_audio_capture")
+		if ac != null and ac.has_method("apply_settings"):
+			ac.call("apply_settings", settings)
+
+	# Passthrough & Room Mesh Mode apply only when explicitly toggled so XR startup state is preserved
+	if changed_keys.has("passthrough_enabled"):
+		var want_pt: bool = bool(settings.get("passthrough_enabled", true))
+		var xr_mgr := _get_xr_manager()
+		if xr_mgr != null:
+			if xr_mgr.is_session_active():
+				xr_mgr.set_passthrough(want_pt)
+			else:
+				xr_mgr.apply_pcvr_chroma_passthrough(want_pt)
+
+	if changed_keys.has("room_mesh_mode"):
+		var mode_str: String = str(settings.get("room_mesh_mode", "occlusion"))
+		var mode_idx: int = 0
+		if mode_str == "wireframe":
+			mode_idx = 1
+		elif mode_str == "neon":
+			mode_idx = 2
+		_tour_apply_layout_mode(mode_idx)
+		var lab_panel: Node = _find_spatial_lab_panel()
+		if lab_panel != null and lab_panel.has_method("set_layout_mode_display"):
+			lab_panel.call("set_layout_mode_display", mode_idx)
+
+
+func apply_voice_settings_command(utterance: String, _source: String = "voice") -> Dictionary:
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr == null:
+		return {"handled": false, "changed_keys": [], "summary": ""}
+	var res: Dictionary = mgr.parse_and_apply_voice_command(utterance, true)
+	if not bool(res.get("handled", false)):
+		return res
+	var ui_action: String = str(res.get("ui_action", ""))
+	if ui_action == "open_settings":
+		_open_transcript_settings("xr")
+	elif ui_action == "close_settings":
+		_open_transcript_settings("close")
+	var summary: String = str(res.get("summary", ""))
+	if not summary.is_empty():
+		_show_settings_toast("🎛️ " + summary)
+	return res
+
+
+func apply_structured_settings_tool(arguments: Dictionary) -> Dictionary:
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr == null:
+		return {"ok": false, "handled": false, "summary": "Gestor de ajustes no disponible"}
+	var res: Dictionary = mgr.apply_structured_tool_call(arguments, true)
+	var summary: String = str(res.get("summary", ""))
+	if bool(res.get("ok", false)) and not summary.is_empty():
+		_show_settings_toast("🎛️ " + summary)
+	return res
+
+
+func _on_gpt_live_user_transcript(text: String, transcript_panel: Node) -> void:
+	var res: Dictionary = apply_voice_settings_command(text, "gpt_live_transcript")
+	if not bool(res.get("handled", false)):
+		return
+	var summary: String = str(res.get("summary", ""))
+	_last_voice_settings_exec = {
+		"ts_ms": Time.get_ticks_msec(),
+		"norm_text": SpatialSettingsManagerScript.normalize_text(text),
+		"result": res,
+	}
+	if transcript_panel != null and transcript_panel.has_method("append_log"):
+		transcript_panel.call("append_log", "🎛️ " + summary)
+	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
+		var client: Variant = transcript_panel.call("get_gpt_live_client")
+		if client != null and client.has_method("get_protocol_mode_name") and str(client.call("get_protocol_mode_name")) == "live_sessions":
+			if client.has_method("send_tool_output"):
+				client.call("send_tool_output", "", "Ajuste aplicado en el visor: %s. Confírmale brevemente al usuario el valor actual." % summary)
+
+
+func _consume_voice_settings_dedup(arguments: Dictionary) -> Dictionary:
+	if _last_voice_settings_exec.is_empty():
+		return {}
+	var age_ms: int = Time.get_ticks_msec() - int(_last_voice_settings_exec.get("ts_ms", -999999))
+	if age_ms < 0 or age_ms > 4000:
+		_last_voice_settings_exec.clear()
+		return {}
+	var prev_res: Dictionary = _last_voice_settings_exec.get("result", {})
+	var prev_norm: String = str(_last_voice_settings_exec.get("norm_text", ""))
+	var cmd_norm: String = SpatialSettingsManagerScript.normalize_text(str(arguments.get("command", "")))
+	var setting_arg: String = str(arguments.get("setting", ""))
+	var preset_arg: String = str(arguments.get("preset", ""))
+	var changed_keys: Array = prev_res.get("changed_keys", [])
+	var matched: bool = false
+	if not cmd_norm.is_empty() and (cmd_norm == prev_norm or prev_norm.contains(cmd_norm) or cmd_norm.contains(prev_norm)):
+		matched = true
+	elif not setting_arg.is_empty() and (changed_keys.has(setting_arg) or (setting_arg == "all_sensitivity" and (changed_keys.has("pinch_sensitivity") or changed_keys.has("grip_sensitivity")))):
+		matched = true
+	elif not preset_arg.is_empty() and preset_arg == str(prev_res.get("preset", "")):
+		matched = true
+	if not matched:
+		return {}
+	_last_voice_settings_exec.clear()
+	return prev_res
+
+
+func _find_transcript_2d() -> Node:
+	if _transcript == null or not is_instance_valid(_transcript):
+		return null
+	var viewport := _transcript.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var host := viewport.get_node_or_null("Content")
+	if host == null:
+		return null
+	for child in host.get_children():
+		if child.has_method("show_settings"):
+			return child
+	return null
+
+
+func _show_settings_toast(message: String) -> void:
+	_status(message)
+	if _bars != null and _bars.has_method("show_status_toast"):
+		_bars.call("show_status_toast", message, 4.0)

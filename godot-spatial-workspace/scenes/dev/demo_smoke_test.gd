@@ -419,6 +419,165 @@ func _run_checks() -> void:
 	_assert(menu_col != null and menu_col.collision_layer == 2, "Open HandPalmMenu3D MenuCollider must have collision_layer=2")
 	palm_menu.call("set_menu_open", false)
 
+	# 10. Voice-Controlled Sensitivity & Full XR/Workspace Settings
+	var SettingsScript := load("res://scripts/xr/spatial_settings_manager.gd")
+	var SpatialAudioScr := load("res://scripts/audio/spatial_audio.gd")
+	var sm: RefCounted = SettingsScript.new(false)
+
+	var r_inc: Dictionary = sm.call("parse_and_apply_voice_command", "subí la sensibilidad de pinza", false)
+	_assert(bool(r_inc.get("handled", false)), "Voice command 'subí la sensibilidad de pinza' should be handled")
+	_assert(absf(float(sm.call("get_float", "pinch_sensitivity")) - 1.20) < 0.01, "pinch_sensitivity should increment to 1.20 (got %.2f)" % float(sm.call("get_float", "pinch_sensitivity")))
+
+	var r_dec_big: Dictionary = sm.call("parse_and_apply_voice_command", "bajá mucho la sensibilidad de agarre", false)
+	_assert(bool(r_dec_big.get("handled", false)), "Voice command 'bajá mucho sensibilidad de agarre' should be handled")
+	_assert(absf(float(sm.call("get_float", "grip_sensitivity")) - 0.60) < 0.01, "grip_sensitivity should decrement by 2 steps to 0.60 (got %.2f)" % float(sm.call("get_float", "grip_sensitivity")))
+
+	sm.call("parse_and_apply_voice_command", "poné la sensibilidad de pinza al 80%", false)
+	_assert(absf(float(sm.call("get_float", "pinch_sensitivity")) - 0.80) < 0.01, "80% pinch should set 0.80")
+	sm.call("parse_and_apply_voice_command", "sensibilidad de agarre en 1.5", false)
+	_assert(absf(float(sm.call("get_float", "grip_sensitivity")) - 1.50) < 0.01, "1.5 grip should set 1.50")
+	sm.call("parse_and_apply_voice_command", "umbral de arrastre a 3.5 cm", false)
+	_assert(absf(float(sm.call("get_float", "pinch_drag_threshold_cm")) - 3.5) < 0.05, "drag threshold should set 3.5 cm")
+
+	var smooth_before: float = float(sm.call("get_float", "pointer_smoothing"))
+	sm.call("parse_and_apply_voice_command", "puntero más rápido", false)
+	_assert(float(sm.call("get_float", "pointer_smoothing")) < smooth_before, "'puntero más rápido' should lower pointer_smoothing")
+	sm.call("parse_and_apply_voice_command", "puntero más estable", false)
+	_assert(absf(float(sm.call("get_float", "pointer_smoothing")) - smooth_before) < 0.01, "'puntero más estable' should raise pointer_smoothing")
+
+	var vad_before: float = float(sm.call("get_float", "mic_vad_threshold"))
+	sm.call("parse_and_apply_voice_command", "micrófono más sensible", false)
+	_assert(float(sm.call("get_float", "mic_vad_threshold")) < vad_before, "'micrófono más sensible' should lower mic_vad_threshold")
+
+	sm.call("parse_and_apply_voice_command", "ocultá el rayo", false)
+	_assert(not bool(sm.call("get_bool", "ray_visible")), "'ocultá el rayo' should disable ray_visible")
+	sm.call("parse_and_apply_voice_command", "oculta las manos", false)
+	_assert(absf(float(sm.call("get_float", "hand_skeleton_opacity"))) < 0.01, "'oculta las manos' should set hand_skeleton_opacity=0")
+	sm.call("parse_and_apply_voice_command", "muestra las manos", false)
+	_assert(absf(float(sm.call("get_float", "hand_skeleton_opacity")) - 1.0) < 0.01, "'muestra las manos' should restore hand_skeleton_opacity=1")
+	sm.call("parse_and_apply_voice_command", "desactiva snap a paredes", false)
+	_assert(not bool(sm.call("get_bool", "panel_wall_snap")), "'desactiva snap a paredes' should set false")
+	sm.call("parse_and_apply_voice_command", "activa recentrado bimanual", false)
+	_assert(bool(sm.call("get_bool", "bimanual_auto_recenter")), "'activa recentrado bimanual' should set true")
+	sm.call("parse_and_apply_voice_command", "modo vr", false)
+	_assert(not bool(sm.call("get_bool", "passthrough_enabled")), "'modo vr' should disable passthrough_enabled")
+	sm.call("parse_and_apply_voice_command", "malla wireframe", false)
+	_assert(String(sm.call("get_string", "room_mesh_mode")) == "wireframe", "'malla wireframe' should set wireframe")
+
+	var r_comp: Dictionary = sm.call("parse_and_apply_voice_command", "subí pinza y baja el suavizado", false)
+	_assert(bool(r_comp.get("handled", false)) and (r_comp.get("changed_keys", []) as Array).size() >= 2, "Compound voice command should apply multiple keys")
+
+	sm.call("parse_and_apply_voice_command", "modo preciso", false)
+	_assert(absf(float(sm.call("get_float", "pinch_sensitivity")) - 0.78) < 0.01, "'modo preciso' should apply pinch=0.78")
+	_assert(absf(float(sm.call("get_float", "pointer_smoothing")) - 0.82) < 0.01, "'modo preciso' should apply smoothing=0.82")
+
+	var r_q: Dictionary = sm.call("parse_and_apply_voice_command", "qué ajustes tengo", false)
+	_assert(bool(r_q.get("handled", false)) and bool(r_q.get("is_query", false)), "Query command should return is_query=true")
+	var r_open: Dictionary = sm.call("parse_and_apply_voice_command", "abrir ajustes", false)
+	_assert(String(r_open.get("ui_action", "")) == "open_settings", "'abrir ajustes' should return ui_action=open_settings")
+	var r_close: Dictionary = sm.call("parse_and_apply_voice_command", "cerrar ajustes", false)
+	_assert(String(r_close.get("ui_action", "")) == "close_settings", "'cerrar ajustes' should return ui_action=close_settings")
+	sm.call("parse_and_apply_voice_command", "restaurar ajustes", false)
+	_assert(absf(float(sm.call("get_float", "pinch_sensitivity")) - 1.0) < 0.01, "'restaurar ajustes' should reset pinch_sensitivity=1.0")
+
+	for fp_phrase: String in ["Hey Buddy, busca WebXR", "corre wZed", "Recentra el espacio", "oculta el editor", "silencia el micrófono", "simula un limite 429 en el free revolver"]:
+		_assert(not bool(SettingsScript.call("looks_like_settings_command", fp_phrase)), "False-positive guard failed on: %s" % fp_phrase)
+
+	# Persistence round-trip
+	var tmp_settings_path := "user://test_spatial_settings_roundtrip.json"
+	sm.call("set_setting", "pinch_sensitivity", 1.45, false)
+	_assert(bool(sm.call("save_settings", tmp_settings_path)), "save_settings should succeed")
+	var sm2: RefCounted = SettingsScript.new(false)
+	_assert(bool(sm2.call("load_settings", tmp_settings_path)), "load_settings should succeed")
+	_assert(absf(float(sm2.call("get_float", "pinch_sensitivity")) - 1.45) < 0.01, "Persisted pinch_sensitivity mismatch")
+	if FileAccess.file_exists(tmp_settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_settings_path))
+
+	# Live Workspace propagation checks
+	var prev_settings_existed: bool = FileAccess.file_exists("user://spatial_settings.json")
+	var prev_settings_raw: String = FileAccess.get_file_as_string("user://spatial_settings.json") if prev_settings_existed else ""
+	var live_mgr: RefCounted = coord.call("get_settings_manager")
+	_assert(live_mgr != null, "Workspace.get_settings_manager() must not be null")
+	coord.call("apply_voice_settings_command", "poné la sensibilidad de pinza al 160%")
+	if xr_mgr != null:
+		_assert(float(xr_mgr.get("_trigger_threshold")) < 0.55, "XRManager _trigger_threshold should lower when pinch_sensitivity=1.60")
+		var pe: Variant = xr_mgr.get("_pose_engine")
+		if pe != null:
+			_assert(float(pe.get("pinch_abs_press_m")) > 0.028, "XRHandPoseEngine pinch_abs_press_m should widen when pinch_sensitivity=1.60")
+	coord.call("apply_voice_settings_command", "desactiva toque directo")
+	if xr_mgr != null:
+		_assert(not bool(xr_mgr.call("is_near_field_enabled")), "XRManager is_near_field_enabled should become false")
+	coord.call("apply_voice_settings_command", "desactiva snap a paredes")
+	_assert(not bool(hub_panel.get("snap_to_room_surfaces")), "SpatialPanel3D snap_to_room_surfaces should become false")
+	coord.call("apply_voice_settings_command", "apaga sonido")
+	_assert(bool(SpatialAudioScr.call("is_sfx_muted")), "SpatialAudio.sfx_muted should become true")
+	coord.call("apply_voice_settings_command", "activa el sonido")
+	_assert(not bool(SpatialAudioScr.call("is_sfx_muted")), "SpatialAudio.sfx_muted should become false after 'activa el sonido'")
+
+	var t2d: Node = coord.call("_find_transcript_2d")
+	_assert(t2d != null, "TranscriptPanel2D not found for live voice test")
+	if t2d != null:
+		var ac_node: Variant = t2d.call("get_audio_capture")
+		var old_vad: float = float(ac_node.get("speech_threshold"))
+		coord.call("apply_voice_settings_command", "micrófono más sensible")
+		_assert(float(ac_node.get("speech_threshold")) < old_vad, "AudioCaptureService speech_threshold should decrease")
+		coord.call("apply_voice_settings_command", "abrir ajustes")
+		await process_frame
+		var xr_scroll: Variant = t2d.get("_xr_settings_scroll")
+		_assert(xr_scroll != null and bool((xr_scroll as Control).visible), "Opening settings should display XR settings tab")
+
+		# 4-second transcript + tool dedup test
+		live_mgr.call("set_setting", "pinch_sensitivity", 1.0, false)
+		coord.call("_on_gpt_live_user_transcript", "subí la sensibilidad de pinza", t2d)
+		var after_tr: float = float(live_mgr.call("get_float", "pinch_sensitivity"))
+		_assert(absf(after_tr - 1.20) < 0.01, "Transcript settings command should advance pinch_sensitivity to 1.20 (got %.2f)" % after_tr)
+		coord.call("_on_gpt_live_tool_call", "call_dedup_test", "adjust_settings", {"command": "subí la sensibilidad de pinza"}, t2d)
+		var after_tool: float = float(live_mgr.call("get_float", "pinch_sensitivity"))
+		_assert(absf(after_tool - 1.20) < 0.01, "Dedup guard should prevent double-increment (got %.2f)" % after_tool)
+
+	# GptLiveClient payload + LIVE_SESSIONS delegation routing tests
+	var GptLiveScript := load("res://scripts/ai/gpt_live_client.gd")
+	var test_live: Node = GptLiveScript.new()
+	main_inst.add_child(test_live)
+	test_live.call("configure", "test-key", "gpt-4o-realtime-preview", "alloy", "", "")
+	var upd_payload: Dictionary = test_live.call("build_session_update_payload")
+	var upd_sess: Dictionary = upd_payload.get("session", {})
+	var tool_names: Array[String] = []
+	for t_def in (upd_sess.get("tools", []) as Array):
+		if t_def is Dictionary:
+			tool_names.append(String((t_def as Dictionary).get("name", "")))
+	_assert(tool_names.has("adjust_settings") and tool_names.has("get_settings"), "REALTIME_V1 tools must include adjust_settings & get_settings")
+
+	test_live.call("configure", "azure-test-key", "gpt-live-1", "marin", "", "https://example.services.ai.azure.com")
+	var emitted_tools: Array[Dictionary] = []
+	test_live.connect("tool_call_received", func(_cid: String, tname: String, targs: Dictionary) -> void:
+		emitted_tools.append({"name": tname, "args": targs})
+	)
+	test_live.call("handle_server_event", {
+		"type": "session.delegation.created",
+		"delegation_id": "dlg_set_1",
+		"delegation": {"prompt": "subí la sensibilidad de pinza"},
+	})
+	test_live.call("handle_server_event", {
+		"type": "session.delegation.created",
+		"delegation_id": "dlg_code_1",
+		"delegation": {"prompt": "refactoriza thinking_orb.gd"},
+	})
+	_assert(emitted_tools.size() == 2 and emitted_tools[0]["name"] == "adjust_settings" and emitted_tools[1]["name"] == "delegate_agent_task", "LIVE_SESSIONS delegation should route settings to adjust_settings and coding to delegate_agent_task")
+
+	# Restore clean settings state after test
+	if prev_settings_existed and not prev_settings_raw.is_empty():
+		var rf: FileAccess = FileAccess.open("user://spatial_settings.json", FileAccess.WRITE)
+		if rf != null:
+			rf.store_string(prev_settings_raw)
+			rf.flush()
+		live_mgr.call("load_settings")
+		live_mgr.call("apply_settings_patch", live_mgr.call("get_all_settings"), false)
+	else:
+		live_mgr.call("reset_defaults", false)
+		if FileAccess.file_exists("user://spatial_settings.json"):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path("user://spatial_settings.json"))
+
 	main_inst.queue_free()
 	for _j in range(3):
 		await process_frame

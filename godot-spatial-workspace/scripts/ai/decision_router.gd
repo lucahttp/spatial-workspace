@@ -160,7 +160,11 @@ func evaluate_offline_fallback(utterance: String, _context: Dictionary) -> Dicti
 		"recentra", "centrar", "recenter", "micro", "mute", "pantalla",
 		"desktop", "mobile", "tablet", "tv", "modelo", "cambia modelo",
 		"busca", "buscar", "search", "googlea", "encuentra", "investiga",
-		"navega", "browser", "preview", "web", "pagina", "página"
+		"navega", "browser", "preview", "web", "pagina", "página",
+		"sensibilidad", "pinza", "agarre", "suavizado", "pinch lock", "rayo",
+		"láser", "laser", "retícula", "reticula", "toque directo", "palma",
+		"esqueleto", "snap", "passthrough", "volumen", "haptica", "háptica",
+		"ajustes", "configuracion", "configuración", "settings", "preset"
 	]
 	
 	var deno_keywords := [

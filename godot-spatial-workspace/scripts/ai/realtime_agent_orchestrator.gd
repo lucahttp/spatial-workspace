@@ -42,6 +42,7 @@ const LiveModelManagerScript := preload("res://scripts/ai/live_model_manager.gd"
 const DecisionRouterScript := preload("res://scripts/ai/decision_router.gd")
 const NeedleToolEngineScript := preload("res://scripts/ai/needle_tool_engine.gd")
 const ProviderRevolverScript := preload("res://scripts/ai/provider_revolver.gd")
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 var state: State = State.IDLE
 var model_manager: LiveModelManagerScript
@@ -359,6 +360,17 @@ func _set_state(new_state: State) -> void:
 
 
 func _try_handle_spatial_orchestrator_intent(utterance: String) -> bool:
+	if SpatialSettingsManagerScript.looks_like_settings_command(utterance):
+		if coordinator_ref != null and coordinator_ref.has_method("apply_voice_settings_command"):
+			var s_res: Dictionary = coordinator_ref.call("apply_voice_settings_command", utterance, "orchestrator")
+			if bool(s_res.get("handled", false)):
+				var s_summary: String = str(s_res.get("summary", "Ajuste aplicado"))
+				_set_state(State.EXPERT_EXECUTING)
+				orb_state_requested.emit(4)
+				message_logged.emit("AJUSTES XR", "🎛️ " + s_summary, "#22d3ee")
+				_finish_with_speech("GPT-LIVE", s_summary)
+				return true
+
 	var lower := utterance.to_lower()
 	if lower.contains("429") or lower.contains("limite") or lower.contains("límite") or lower.contains("revolver") or lower.contains("failover"):
 		if provider_revolver == null:

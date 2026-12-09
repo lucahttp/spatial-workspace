@@ -19,6 +19,7 @@ signal mic_volume_meter_updated(volume: float)
 signal live_audio_delta_received(pcm16_24khz: PackedByteArray)
 signal live_barge_in_requested()
 signal live_tool_call_requested(call_id: String, tool_name: String, arguments: Dictionary)
+signal live_user_transcript_received(text: String)
 
 const THEME := preload("res://assets/themes/vaporwave_sunset.tres")
 const LiveModelManagerScript := preload("res://scripts/ai/live_model_manager.gd")
@@ -26,6 +27,7 @@ const RealtimeOrchestratorScript := preload("res://scripts/ai/realtime_agent_orc
 const AudioCaptureServiceScript := preload("res://scripts/audio/audio_capture_service.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const GptLiveClientScript := preload("res://scripts/ai/gpt_live_client.gd")
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 # Header Nodes
 @onready var _orb_state_label: Label = %OrbStateLabel
@@ -94,6 +96,14 @@ var _time := 0.0
 var _is_speaking := false
 var _current_mic_volume := 0.0
 var _model_http: HTTPRequest
+var _settings_mgr: RefCounted = null
+var _ai_settings_nodes: Array[Control] = []
+var _xr_settings_scroll: ScrollContainer = null
+var _xr_settings_list: VBoxContainer = null
+var _xr_tab_btn: Button = null
+var _ai_tab_btn: Button = null
+var _xr_value_controls: Dictionary = {}
+var _active_settings_tab: String = "xr"
 
 
 func _ready() -> void:
@@ -105,6 +115,7 @@ func _ready() -> void:
 	_setup_gpt_live()
 	_setup_http()
 	_setup_equalizer()
+	_setup_xr_settings_ui()
 	_prevent_virtual_keyboard_hijack()
 	_connect_signals()
 	_connect_orchestrator()
@@ -150,11 +161,23 @@ func _sync_gpt_live_config() -> void:
 	if _gpt_live == null or _model_manager == null:
 		return
 	var cfg: Dictionary = _model_manager.get_openai_realtime_config()
+	var base_instr: String = String(cfg.get("instructions", "")).strip_edges()
+	var merged_instr: String = base_instr
+	if merged_instr.is_empty():
+		merged_instr = GptLiveClientScript.DEFAULT_INSTRUCTIONS
+	elif not merged_instr.contains("adjust_settings"):
+		merged_instr += (
+			" También puedes ajustar por voz la sensibilidad de pinza, agarre, suavizado del puntero, pinch-lock, "
+			+ "umbral de arrastre, radio directo, rayo láser, retícula, toque directo, menú palma, recentrado bimanual, "
+			+ "háptica, esqueleto de manos, barra inferior, snap a paredes, passthrough MR/VR, malla 3D, audio SFX, "
+			+ "umbral VAD y presets (preciso, balanceado, rápido, minimalista, accesible) o restaurar ajustes por defecto. "
+			+ "Usa adjust_settings o get_settings (o delega la frase exacta al cliente) y confirma brevemente el valor aplicado."
+		)
 	_gpt_live.configure(
 		String(cfg.get("api_key", "")),
 		String(cfg.get("model", "gpt-4o-realtime-preview")),
 		String(cfg.get("voice", "alloy")),
-		String(cfg.get("instructions", "")),
+		merged_instr,
 		String(cfg.get("url", ""))
 	)
 
@@ -279,6 +302,7 @@ func _on_gpt_live_audio_delta(pcm16_24khz: PackedByteArray) -> void:
 
 func _on_gpt_live_user_transcript(text: String) -> void:
 	_on_message_logged("TÚ (VOZ)", text, "#67e8f9")
+	live_user_transcript_received.emit(text)
 
 
 func _on_gpt_live_assistant_turn_finished(full_text: String) -> void:
@@ -303,9 +327,9 @@ func _connect_signals() -> void:
 	if _settings_toggle_btn != null:
 		_settings_toggle_btn.pressed.connect(toggle_settings_view)
 	if _model_badge != null:
-		_model_badge.pressed.connect(toggle_settings_view)
+		_model_badge.pressed.connect(func() -> void: show_settings(true, "ai"))
 	if _model_direct_label != null:
-		_model_direct_label.pressed.connect(toggle_settings_view)
+		_model_direct_label.pressed.connect(func() -> void: show_settings(true, "ai"))
 	if _close_settings_btn != null:
 		_close_settings_btn.pressed.connect(func() -> void: show_settings(false))
 
@@ -650,13 +674,286 @@ func toggle_settings_view() -> void:
 	show_settings(_transcript_view.visible)
 
 
-func show_settings(show: bool) -> void:
+func show_settings(show: bool, tab: String = "") -> void:
+	if show and not tab.is_empty():
+		_switch_settings_tab(tab)
+	elif show:
+		_switch_settings_tab(_active_settings_tab)
 	if _transcript_view != null:
 		_transcript_view.visible = not show
 	if _settings_view != null:
 		_settings_view.visible = show
 	if _settings_toggle_btn != null:
 		_settings_toggle_btn.text = "◀" if show else "⚙️"
+	if show:
+		_refresh_xr_settings_ui()
+
+
+func _setup_xr_settings_ui() -> void:
+	if _settings_view == null or _xr_settings_scroll != null:
+		return
+	for child in _settings_view.get_children():
+		if child is Control:
+			_ai_settings_nodes.append(child as Control)
+
+	var tab_row := HBoxContainer.new()
+	tab_row.name = "SettingsTabsRow"
+	tab_row.add_theme_constant_override("separation", 6)
+
+	_xr_tab_btn = Button.new()
+	_xr_tab_btn.text = "✋ Manos y XR (Voz)"
+	_xr_tab_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xr_tab_btn.custom_minimum_size = Vector2(0, 34)
+	_xr_tab_btn.focus_mode = Control.FOCUS_NONE
+	_xr_tab_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		_switch_settings_tab("xr")
+	)
+	tab_row.add_child(_xr_tab_btn)
+
+	_ai_tab_btn = Button.new()
+	_ai_tab_btn.text = "🤖 Voz IA y Modelos"
+	_ai_tab_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ai_tab_btn.custom_minimum_size = Vector2(0, 34)
+	_ai_tab_btn.focus_mode = Control.FOCUS_NONE
+	_ai_tab_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		_switch_settings_tab("ai")
+	)
+	tab_row.add_child(_ai_tab_btn)
+
+	var voice_quick_btn := Button.new()
+	voice_quick_btn.text = "🎙️ Voz Live"
+	voice_quick_btn.custom_minimum_size = Vector2(110, 34)
+	voice_quick_btn.focus_mode = Control.FOCUS_NONE
+	voice_quick_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		trigger_voice_session()
+	)
+	tab_row.add_child(voice_quick_btn)
+
+	var back_top_btn := Button.new()
+	back_top_btn.text = "◀ Volver"
+	back_top_btn.custom_minimum_size = Vector2(88, 34)
+	back_top_btn.focus_mode = Control.FOCUS_NONE
+	back_top_btn.pressed.connect(func() -> void:
+		SpatialAudioScript.play_click(get_tree())
+		show_settings(false)
+	)
+	tab_row.add_child(back_top_btn)
+
+	_settings_view.add_child(tab_row)
+	_settings_view.move_child(tab_row, 0)
+
+	_xr_settings_scroll = ScrollContainer.new()
+	_xr_settings_scroll.name = "XrSettingsScroll"
+	_xr_settings_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_xr_settings_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xr_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_view.add_child(_xr_settings_scroll)
+
+	_xr_settings_list = VBoxContainer.new()
+	_xr_settings_list.name = "XrSettingsList"
+	_xr_settings_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xr_settings_list.add_theme_constant_override("separation", 6)
+	_xr_settings_scroll.add_child(_xr_settings_list)
+
+	var hint_lbl := Label.new()
+	hint_lbl.text = "🗣️ Ajusta todo por voz: 'subí sensibilidad de pinza', 'modo preciso', 'ocultá el rayo', 'baja suavizado'"
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_lbl.add_theme_color_override("font_color", Color(0.55, 0.90, 1.0, 0.95))
+	hint_lbl.add_theme_font_size_override("font_size", 14)
+	_xr_settings_list.add_child(hint_lbl)
+
+	var presets_row := HBoxContainer.new()
+	presets_row.add_theme_constant_override("separation", 6)
+	var preset_defs := [
+		{"id": "preciso", "label": "🎯 Preciso"},
+		{"id": "balanceado", "label": "⚖️ Balanceado"},
+		{"id": "rapido", "label": "⚡ Rápido"},
+		{"id": "minimalista", "label": "🪶 Minimalista"},
+		{"id": "reset", "label": "↺ Reset"},
+	]
+	for p_item in preset_defs:
+		var p_btn := Button.new()
+		p_btn.text = str(p_item["label"])
+		p_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		p_btn.custom_minimum_size = Vector2(0, 34)
+		p_btn.focus_mode = Control.FOCUS_NONE
+		var p_id: String = str(p_item["id"])
+		p_btn.pressed.connect(func() -> void:
+			SpatialAudioScript.play_click(get_tree())
+			var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+			if p_id == "reset":
+				mgr.reset_defaults()
+			else:
+				mgr.apply_preset(p_id)
+		)
+		presets_row.add_child(p_btn)
+	_xr_settings_list.add_child(presets_row)
+
+	var ordered_keys: Array[String] = [
+		"pinch_sensitivity",
+		"grip_sensitivity",
+		"pointer_smoothing",
+		"pinch_lock_strength",
+		"pinch_drag_threshold_cm",
+		"direct_grab_radius_cm",
+		"hand_skeleton_opacity",
+		"ray_visible",
+		"reticle_visible",
+		"near_field_enabled",
+		"near_field_poke_cm",
+		"palm_menu_enabled",
+		"palm_menu_hold_sec",
+		"panel_wall_snap",
+		"panel_auto_face_user",
+		"grab_bar_visible",
+		"passthrough_enabled",
+		"room_mesh_mode",
+		"bimanual_auto_recenter",
+		"haptic_strength",
+		"reduced_motion",
+		"audio_volume",
+		"audio_muted",
+		"mic_vad_threshold",
+		"mic_silence_timeout_sec",
+	]
+	for s_key in ordered_keys:
+		if not SpatialSettingsManagerScript.SETTING_SPECS.has(s_key):
+			continue
+		var spec: Dictionary = SpatialSettingsManagerScript.SETTING_SPECS[s_key]
+		var s_type: String = str(spec.get("type", "float"))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+
+		var lbl := Label.new()
+		lbl.text = "%s · %s" % [str(spec.get("category", "XR")), str(spec.get("label_es", s_key))]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 14)
+		row.add_child(lbl)
+
+		if s_type == "bool":
+			var t_btn := Button.new()
+			t_btn.custom_minimum_size = Vector2(138, 32)
+			t_btn.focus_mode = Control.FOCUS_NONE
+			var key_c: String = s_key
+			t_btn.pressed.connect(func() -> void:
+				SpatialAudioScript.play_click(get_tree())
+				var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+				mgr.set_setting(key_c, not mgr.get_bool(key_c))
+			)
+			row.add_child(t_btn)
+			_xr_value_controls[s_key] = t_btn
+		elif s_type == "enum":
+			var e_btn := Button.new()
+			e_btn.custom_minimum_size = Vector2(138, 32)
+			e_btn.focus_mode = Control.FOCUS_NONE
+			var key_e: String = s_key
+			e_btn.pressed.connect(func() -> void:
+				SpatialAudioScript.play_click(get_tree())
+				var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+				mgr.step_setting(key_e, 1, 1)
+			)
+			row.add_child(e_btn)
+			_xr_value_controls[s_key] = e_btn
+		else:
+			var dec_btn := Button.new()
+			dec_btn.text = "－"
+			dec_btn.custom_minimum_size = Vector2(40, 32)
+			dec_btn.focus_mode = Control.FOCUS_NONE
+			var key_d: String = s_key
+			dec_btn.pressed.connect(func() -> void:
+				SpatialAudioScript.play_click(get_tree())
+				var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+				mgr.step_setting(key_d, -1, 1)
+			)
+			row.add_child(dec_btn)
+
+			var val_lbl := Label.new()
+			val_lbl.custom_minimum_size = Vector2(74, 32)
+			val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			val_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			val_lbl.add_theme_font_size_override("font_size", 14)
+			row.add_child(val_lbl)
+			_xr_value_controls[s_key] = val_lbl
+
+			var inc_btn := Button.new()
+			inc_btn.text = "＋"
+			inc_btn.custom_minimum_size = Vector2(40, 32)
+			inc_btn.focus_mode = Control.FOCUS_NONE
+			var key_i: String = s_key
+			inc_btn.pressed.connect(func() -> void:
+				SpatialAudioScript.play_click(get_tree())
+				var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+				mgr.step_setting(key_i, 1, 1)
+			)
+			row.add_child(inc_btn)
+
+		_xr_settings_list.add_child(row)
+
+	_switch_settings_tab(_active_settings_tab)
+
+
+func _ensure_settings_mgr() -> SpatialSettingsManagerScript:
+	if _settings_mgr == null:
+		_settings_mgr = SpatialSettingsManagerScript.new(true)
+	return _settings_mgr as SpatialSettingsManagerScript
+
+
+func bind_settings_manager(mgr: RefCounted) -> void:
+	if mgr == null:
+		return
+	_settings_mgr = mgr
+	if mgr.has_signal("settings_changed") and not mgr.is_connected("settings_changed", _on_bound_settings_changed):
+		mgr.connect("settings_changed", _on_bound_settings_changed)
+	_refresh_xr_settings_ui()
+
+
+func _on_bound_settings_changed(_changed_keys: PackedStringArray, _snapshot: Dictionary) -> void:
+	_refresh_xr_settings_ui()
+
+
+func _switch_settings_tab(tab_name: String) -> void:
+	_active_settings_tab = "ai" if tab_name == "ai" else "xr"
+	var show_xr: bool = (_active_settings_tab == "xr")
+	if _xr_settings_scroll != null:
+		_xr_settings_scroll.visible = show_xr
+	for ctrl in _ai_settings_nodes:
+		if ctrl != null and is_instance_valid(ctrl):
+			ctrl.visible = not show_xr
+	if _xr_tab_btn != null:
+		_xr_tab_btn.modulate = Color(0.35, 1.0, 0.82) if show_xr else Color(0.72, 0.78, 0.88)
+	if _ai_tab_btn != null:
+		_ai_tab_btn.modulate = Color(0.35, 1.0, 0.82) if not show_xr else Color(0.72, 0.78, 0.88)
+	if show_xr:
+		_refresh_xr_settings_ui()
+
+
+func _refresh_xr_settings_ui() -> void:
+	if _xr_value_controls.is_empty():
+		return
+	var mgr: SpatialSettingsManagerScript = _ensure_settings_mgr()
+	for k_var in _xr_value_controls.keys():
+		var k: String = str(k_var)
+		var ctrl_var: Variant = _xr_value_controls[k]
+		if not (ctrl_var is Control) or not is_instance_valid(ctrl_var as Control):
+			continue
+		var spec: Dictionary = SpatialSettingsManagerScript.SETTING_SPECS.get(k, {})
+		var s_type: String = str(spec.get("type", "float"))
+		if s_type == "bool" and ctrl_var is Button:
+			var b: bool = mgr.get_bool(k)
+			var btn := ctrl_var as Button
+			btn.text = "✅ ON" if b else "⭕ OFF"
+			btn.modulate = Color(0.42, 1.0, 0.72) if b else Color(0.85, 0.72, 0.72)
+		elif s_type == "enum" and ctrl_var is Button:
+			(ctrl_var as Button).text = mgr.format_value(k)
+		elif ctrl_var is Label:
+			(ctrl_var as Label).text = mgr.format_value(k)
+
+
+func get_audio_capture() -> AudioCaptureServiceScript:
+	return _audio_capture
 
 
 func set_transcript(lines: Array) -> void:

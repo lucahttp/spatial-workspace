@@ -68,6 +68,7 @@ const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 ## When set, the content shows only that view (used by detached panels).
 @export var content_solo_view := ""
 @export var snap_to_room_surfaces := true
+@export var auto_face_user := true
 
 var _surface: MeshInstance3D
 var _collider: Area3D
@@ -85,6 +86,7 @@ var _focused_buttons: Array[Button] = []
 var _bound_buttons: Array[Button] = []
 var _elevation_amount := 0.0
 var _bottom_bar_visible := true
+var _grab_bar_enabled := true
 var _panel_visible := true
 var _resize_base_scale := Vector3.ZERO
 var _visionos_ui_ready := false
@@ -484,7 +486,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 
 	global_position = target_pos
 
-	if not snapped_to_wall:
+	if not snapped_to_wall and auto_face_user:
 		# Natural arc: panel smoothly turns towards user as you move it around your space
 		var cam := get_viewport().get_camera_3d()
 		if cam != null:
@@ -902,7 +904,7 @@ func _set_surface_shown(value: bool) -> void:
 	if _shadow_mesh != null:
 		_shadow_mesh.visible = value
 	if _grab_bar_root != null:
-		_grab_bar_root.visible = value
+		_grab_bar_root.visible = value and _grab_bar_enabled
 	if _collider != null:
 		_collider.visible = value
 	if not value:
@@ -922,11 +924,27 @@ func _sync_colliders_enabled() -> void:
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
 	var active: bool = vis and _panel_visible
 	_set_area_enabled(_collider, active)
-	_set_area_enabled(_grab_bar_area, active)
-	_set_area_enabled(_close_orb_area, active)
+	_set_area_enabled(_grab_bar_area, active and _grab_bar_enabled)
+	_set_area_enabled(_close_orb_area, active and _grab_bar_enabled)
 	var corners_active := active and (_panel_hovered or _resizing_corner) and not _dragging
 	for area: Area3D in _corner_areas:
 		_set_area_enabled(area, corners_active)
+
+
+func set_grab_bar_visible(show: bool) -> void:
+	_grab_bar_enabled = show
+	if _grab_bar_root != null:
+		_grab_bar_root.visible = show and _panel_visible
+	_sync_colliders_enabled()
+
+
+func apply_spatial_settings(settings: Dictionary) -> void:
+	if settings.has("panel_wall_snap"):
+		snap_to_room_surfaces = bool(settings.get("panel_wall_snap", true))
+	if settings.has("panel_auto_face_user"):
+		auto_face_user = bool(settings.get("panel_auto_face_user", true))
+	if settings.has("grab_bar_visible"):
+		set_grab_bar_visible(bool(settings.get("grab_bar_visible", true)))
 
 
 # --- VisionOS Glass Surface, SDF Shadow, Near-Field Grab & Corner Resize ---
@@ -1267,11 +1285,14 @@ func _near_hand_grab_hit(hand: int) -> Dictionary:
 	var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
 	if not bool(grab_info.get("active", false)):
 		return {}
+	var margin: float = DIRECT_GRAB_MARGIN
+	if _xr_manager.has_method("get_direct_grab_radius_m"):
+		margin = float(_xr_manager.call("get_direct_grab_radius_m"))
 	var world_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
 	var local := to_local(world_pos)
-	var half_x := (panel_size.x * 0.5) + DIRECT_GRAB_MARGIN
-	var half_y := (panel_size.y * 0.5) + DIRECT_GRAB_MARGIN
-	if absf(local.x) <= half_x and absf(local.y) <= half_y and absf(local.z) <= DIRECT_GRAB_MARGIN:
+	var half_x := (panel_size.x * 0.5) + margin
+	var half_y := (panel_size.y * 0.5) + margin
+	if absf(local.x) <= half_x and absf(local.y) <= half_y and absf(local.z) <= margin:
 		return {"position": world_pos, "direct": true}
 	return {}
 

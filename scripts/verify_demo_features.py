@@ -76,6 +76,22 @@ def check_suite2_godot_contracts() -> None:
             "get_hand_pinch_strength",
             "is_near_field_interaction",
             "set_near_field_interaction",
+            "get_settings_manager",
+            "apply_spatial_settings",
+            "is_ray_visible",
+            "is_near_field_enabled",
+            "get_hand_skeleton_opacity",
+        ],
+        "scripts/xr/spatial_settings_manager.gd": [
+            "load_settings",
+            "save_settings",
+            "set_setting",
+            "step_setting",
+            "apply_preset",
+            "reset_defaults",
+            "looks_like_settings_command",
+            "parse_and_apply_voice_command",
+            "apply_structured_tool_call",
         ],
         "scripts/xr/one_euro_filter.gd": [
             "filter",
@@ -86,6 +102,7 @@ def check_suite2_godot_contracts() -> None:
             "compute_finger_curl",
             "compute_palm_normal",
             "evaluate_pose_snapshot",
+            "apply_settings",
             "update_hand",
             "update_bimanual",
         ],
@@ -193,6 +210,15 @@ def check_suite2_godot_contracts() -> None:
         "scripts/audio/audio_capture_service.gd": [
             "set_pcm_streaming",
             "resample_stereo_to_pcm16_24k",
+            "apply_settings",
+        ],
+        "scripts/audio/spatial_audio.gd": [
+            "apply_settings",
+            "play_click",
+        ],
+        "scripts/ui/system_bars.gd": [
+            "show_status_toast",
+            "sync_passthrough_state",
         ],
         "scripts/workspace/thinking_orb.gd": [
             "push_pcm16_audio",
@@ -229,6 +255,9 @@ def check_suite2_godot_contracts() -> None:
             "get_mcp_registry",
             "spawn_spatial_note",
             "clear_spatial_notes",
+            "get_settings_manager",
+            "apply_voice_settings_command",
+            "apply_structured_settings_tool",
         ],
     }
 

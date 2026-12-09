@@ -32,10 +32,18 @@ const LIVE_SESSIONS_BASE_URL := "wss://api.openai.com/v1/live/sessions"
 const WS_BUFFER_BYTES := 1048576
 const LIVE_HEARTBEAT_INTERVAL_SEC := 0.08
 const LIVE_TRANSCRIPT_FLUSH_SEC := 0.85
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 const DEFAULT_INSTRUCTIONS := (
 	"Eres el copiloto espacial GPT Live en el visor PICO 4 Ultra. "
 	+ "Responde en español claro, conciso y natural por voz. "
+	+ "El usuario puede ajustar por voz la sensibilidad de pinza, agarre, suavizado del puntero, pinch-lock, "
+	+ "umbral de arrastre, radio de agarre directo, rayo láser, retícula, toque directo, menú de palma, "
+	+ "recentrado bimanual, háptica, opacidad/visibilidad del esqueleto de manos, barra inferior, snap a paredes, "
+	+ "auto-orientar ventanas, movimiento reducido, passthrough MR/VR, malla 3D, volumen/silencio SFX, umbral de micrófono VAD "
+	+ "y presets (preciso, balanceado, rápido, minimalista, accesible) o restaurar ajustes por defecto. "
+	+ "Cuando pida cambiar o consultar cualquier sensibilidad o ajuste XR/manos/audio, usa `adjust_settings` o `get_settings` "
+	+ "(o delega esa instrucción exacta al cliente) y confirma brevemente en voz alta el valor aplicado. "
 	+ "Cuando el usuario pida delegar código, revisar repositorios, ver archivos o mostrar previews, "
 	+ "delega la tarea al cliente o usa las herramientas disponibles."
 )
@@ -414,6 +422,43 @@ func build_session_update_payload() -> Dictionary:
 						"required": ["action"],
 					},
 				},
+				{
+					"type": "function",
+					"name": "adjust_settings",
+					"description": "Ajusta sensibilidad de manos/pinza/agarre, suavizado del puntero, pinch-lock, visuales XR, snap, passthrough, audio SFX o micrófono VAD.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"command": {"type": "string", "description": "Instrucción libre de voz si aplica múltiples ajustes o frase natural"},
+							"setting": {
+								"type": "string",
+								"enum": [
+									"all_sensitivity", "pinch_sensitivity", "grip_sensitivity",
+									"pinch_drag_threshold_cm", "direct_grab_radius_cm", "near_field_poke_cm",
+									"pointer_smoothing", "pinch_lock_strength", "ray_visible", "reticle_visible",
+									"near_field_enabled", "palm_menu_enabled", "palm_menu_hold_sec",
+									"bimanual_auto_recenter", "haptic_strength", "hand_skeleton_opacity",
+									"grab_bar_visible", "panel_wall_snap", "panel_auto_face_user",
+									"reduced_motion", "passthrough_enabled", "room_mesh_mode",
+									"audio_volume", "audio_muted", "mic_vad_threshold", "mic_silence_timeout_sec"
+								],
+							},
+							"direction": {"type": "string", "enum": ["up", "down", "toggle"]},
+							"value": {"description": "Valor explícito (número, booleano o modo)"},
+							"preset": {"type": "string", "enum": ["preciso", "balanceado", "rapido", "minimalista", "accesible"]},
+							"reset": {"type": "boolean"},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "get_settings",
+					"description": "Consulta los valores actuales de sensibilidad, manos y ajustes XR del visor.",
+					"parameters": {
+						"type": "object",
+						"properties": {},
+					},
+				},
 			],
 			"tool_choice": "auto",
 		},
@@ -556,11 +601,16 @@ func handle_server_event(event: Dictionary) -> void:
 					dlg_prompt = str(dlg_dict.get("prompt", dlg_dict.get("task", "")))
 			if dlg_prompt.is_empty():
 				dlg_prompt = "Tarea delegada por voz GPT Live"
-			tool_call_received.emit(dlg_id, "delegate_agent_task", {
-				"backend": "auto",
-				"role": "spatial_coder",
-				"prompt": dlg_prompt,
-			})
+			if SpatialSettingsManagerScript.looks_like_settings_command(dlg_prompt):
+				tool_call_received.emit(dlg_id, "adjust_settings", {
+					"command": dlg_prompt,
+				})
+			else:
+				tool_call_received.emit(dlg_id, "delegate_agent_task", {
+					"backend": "auto",
+					"role": "spatial_coder",
+					"prompt": dlg_prompt,
+				})
 		"response.done":
 			var left_text: String = _assistant_text_acc.strip_edges()
 			if not left_text.is_empty():

@@ -353,7 +353,10 @@ func _handle_interaction() -> void:
 				_select_pearl_at_hand(h)
 				return
 			var cur := _current_graph_point(h, _pending_pinch_direct, _pending_pinch_depth)
-			if cur.distance_to(_pending_pinch_start) >= PINCH_DRAG_THRESHOLD and _xr.can_claim_pinch(h, self):
+			var drag_thresh: float = PINCH_DRAG_THRESHOLD
+			if _xr != null and _xr.has_method("get_pinch_drag_threshold_m"):
+				drag_thresh = float(_xr.call("get_pinch_drag_threshold_m"))
+			if cur.distance_to(_pending_pinch_start) >= drag_thresh and _xr.can_claim_pinch(h, self):
 				if _xr.claim_pinch(h, self):
 					_begin_graph_drag(h, _pending_pinch_hit, _pending_pinch_direct, true)
 					_pending_pinch_hand = -1

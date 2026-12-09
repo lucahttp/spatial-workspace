@@ -31,6 +31,7 @@ signal voice_trigger_pressed()
 signal hand_pose_changed(hand: int, pose_name: String, active: bool)
 signal palm_menu_toggled(hand: int, active: bool, palm_transform: Transform3D)
 signal bimanual_gesture_triggered(gesture_name: String)
+signal spatial_settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary)
 
 enum Runtime { NONE, OPENXR, REALITYKIT }
 enum Hand { LEFT = 0, RIGHT = 1 }
@@ -51,6 +52,7 @@ const HandVisualsScript := preload("res://scripts/xr/hand_visuals.gd")
 const SpatialEnvironmentScript := preload("res://scripts/xr/spatial_environment.gd")
 const OneEuroFilterScript := preload("res://scripts/xr/one_euro_filter.gd")
 const HandPoseEngineScript := preload("res://scripts/xr/hand_pose_engine.gd")
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 const PCVR_CHROMA_PRESETS := {
 	"green": Color(0.0, 1.0, 0.0, 1.0),
@@ -105,6 +107,20 @@ var _prev_raw_origin: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var _origin_filters: Array = []
 var _dir_filters: Array = []
 var _pose_engine: HandPoseEngineScript = HandPoseEngineScript.new()
+var _settings_manager: SpatialSettingsManagerScript = null
+var _grip_threshold: float = GRIP_THRESHOLD
+var _trigger_threshold: float = TRIGGER_THRESHOLD
+var _pinch_lock_primary_cutoff: float = 0.14
+var _pinch_lock_secondary_cutoff: float = 0.45
+var _palm_menu_enabled: bool = true
+var _ray_visible: bool = true
+var _reticle_visible: bool = true
+var _near_field_enabled: bool = true
+var _near_field_poke_depth_m: float = 0.012
+var _hand_skeleton_opacity: float = 1.0
+var _pinch_drag_threshold_m: float = 0.022
+var _direct_grab_radius_m: float = 0.14
+var _haptic_strength: float = 1.0
 var _hand_pose_names: Array[String] = ["idle", "idle"]
 var _hand_pinch_strength: Array[float] = [0.0, 0.0]
 var _hand_grab_points: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -134,6 +150,11 @@ func _ready() -> void:
 		d_filter.min_cutoff = 1.4
 		d_filter.beta = 0.09
 		_dir_filters.append(d_filter)
+	if _settings_manager == null:
+		_settings_manager = SpatialSettingsManagerScript.new(true)
+	if not _settings_manager.settings_changed.is_connected(_on_settings_manager_changed):
+		_settings_manager.settings_changed.connect(_on_settings_manager_changed)
+	apply_spatial_settings(_settings_manager.get_all_settings())
 	_apply_launch_env_overrides()
 	# The runtime has to be detected before the session starts, otherwise the
 	# controllers are never bound to the right interface.
@@ -249,8 +270,8 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 	if has_hand_ext:
 		native_pinch = controller.get_float(ACTION_TRIGGER)
 		native_grasp = controller.get_float(ACTION_GRIP)
-		native_trigger_down = native_pinch > TRIGGER_THRESHOLD or controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger")
-		native_grip_down = native_grasp > GRIP_THRESHOLD or controller.is_button_pressed("grip_click") or controller.is_button_pressed("grip")
+		native_trigger_down = native_pinch > _trigger_threshold or controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger")
+		native_grip_down = native_grasp > _grip_threshold or controller.is_button_pressed("grip_click") or controller.is_button_pressed("grip")
 
 	if tracker != null and tracker.has_tracking_data:
 		var origin_xf := _world_origin_transform()
@@ -294,7 +315,7 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 			hand_pose_changed.emit(hand, next_pose, next_pose != "idle")
 
 		if hand == Hand.LEFT:
-			var next_palm_menu := bool(res.get("palm_up_held", false))
+			var next_palm_menu := _palm_menu_enabled and bool(res.get("palm_up_held", false))
 			if next_palm_menu != _hand_palm_menu_active[hand] or next_palm_menu:
 				_hand_palm_menu_active[hand] = next_palm_menu
 				palm_menu_toggled.emit(hand, next_palm_menu, palm_xf)
@@ -955,12 +976,13 @@ func get_thumbstick(hand: int) -> Vector2:
 
 ## Triggers a short haptic pulse on an active XR controller (no-op for bare hands).
 func pulse_haptic(hand: int, frequency: float = 120.0, amplitude: float = 0.2, duration_sec: float = 0.035) -> void:
-	if runtime == Runtime.NONE or is_using_bare_hand(hand):
+	if runtime == Runtime.NONE or is_using_bare_hand(hand) or _haptic_strength <= 0.001:
 		return
 	var controller := get_controller(hand)
 	if controller == null or not controller.get_is_active():
 		return
-	controller.trigger_haptic_pulse(ACTION_HAPTIC, frequency, clampf(amplitude, 0.0, 1.0), duration_sec, 0.0)
+	var scaled_amp: float = clampf(amplitude * _haptic_strength, 0.0, 1.0)
+	controller.trigger_haptic_pulse(ACTION_HAPTIC, frequency, scaled_amp, duration_sec, 0.0)
 
 
 ## World-space index tip position from OpenXR hand tracking (when active).
@@ -1186,9 +1208,9 @@ func _update_aim_smoothing(delta: float) -> void:
 		var cutoff_scale := 1.0
 		if is_using_bare_hand(hand):
 			if _hand_pinch_strength[hand] > 0.40 and hand_speed < 0.35 and _pinch_owners[hand] == null:
-				cutoff_scale = 0.14
+				cutoff_scale = _pinch_lock_primary_cutoff
 			elif _hand_pinch_strength[hand] > 0.35:
-				cutoff_scale = 0.45
+				cutoff_scale = _pinch_lock_secondary_cutoff
 
 		if hand < _origin_filters.size() and hand < _dir_filters.size():
 			var o_filter := _origin_filters[hand] as OneEuroFilterScript
@@ -1206,7 +1228,7 @@ func _update_aim_smoothing(delta: float) -> void:
 func _read_grip(controller: XRController3D) -> bool:
 	if not controller.get_is_active():
 		return false
-	if controller.get_float(ACTION_GRIP) > GRIP_THRESHOLD:
+	if controller.get_float(ACTION_GRIP) > _grip_threshold:
 		return true
 	if controller.is_button_pressed("grip_click") or controller.is_button_pressed("grip"):
 		return true
@@ -1216,11 +1238,117 @@ func _read_grip(controller: XRController3D) -> bool:
 func _read_trigger(controller: XRController3D) -> bool:
 	if not controller.get_is_active():
 		return false
-	if controller.get_float(ACTION_TRIGGER) > TRIGGER_THRESHOLD:
+	if controller.get_float(ACTION_TRIGGER) > _trigger_threshold:
 		return true
 	if controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger"):
 		return true
 	return false
+
+
+# --- Dynamic Spatial Settings ---------------------------------------------
+
+func get_settings_manager() -> SpatialSettingsManagerScript:
+	if _settings_manager == null:
+		_settings_manager = SpatialSettingsManagerScript.new(true)
+	return _settings_manager
+
+
+func _on_settings_manager_changed(changed_keys: PackedStringArray, snapshot: Dictionary) -> void:
+	apply_spatial_settings(snapshot)
+	spatial_settings_changed.emit(changed_keys, snapshot)
+
+
+func apply_spatial_settings(settings: Dictionary) -> void:
+	if _pose_engine != null:
+		_pose_engine.apply_settings(settings)
+
+	var pinch_sens: float = clampf(float(settings.get("pinch_sensitivity", 1.0)), 0.30, 2.00)
+	var grip_sens: float = clampf(float(settings.get("grip_sensitivity", 1.0)), 0.30, 2.00)
+	_trigger_threshold = clampf(TRIGGER_THRESHOLD / clampf(pinch_sens, 0.50, 1.80), 0.25, 0.85)
+	_grip_threshold = clampf(GRIP_THRESHOLD / clampf(grip_sens, 0.50, 1.80), 0.25, 0.85)
+
+	var s: float = clampf(float(settings.get("pointer_smoothing", 0.50)), 0.0, 1.0)
+	var orig_min_cut: float
+	var orig_beta: float
+	var dir_min_cut: float
+	var dir_beta: float
+	if s < 0.5:
+		var t_low: float = s / 0.5
+		orig_min_cut = lerpf(5.0, 2.2, t_low)
+		orig_beta = lerpf(0.35, 0.12, t_low)
+		dir_min_cut = lerpf(3.6, 1.4, t_low)
+		dir_beta = lerpf(0.25, 0.09, t_low)
+	else:
+		var t_high: float = (s - 0.5) / 0.5
+		orig_min_cut = lerpf(2.2, 0.7, t_high)
+		orig_beta = lerpf(0.12, 0.02, t_high)
+		dir_min_cut = lerpf(1.4, 0.5, t_high)
+		dir_beta = lerpf(0.09, 0.015, t_high)
+
+	for f_orig in _origin_filters:
+		if f_orig is OneEuroFilterScript:
+			(f_orig as OneEuroFilterScript).min_cutoff = orig_min_cut
+			(f_orig as OneEuroFilterScript).beta = orig_beta
+	for f_dir in _dir_filters:
+		if f_dir is OneEuroFilterScript:
+			(f_dir as OneEuroFilterScript).min_cutoff = dir_min_cut
+			(f_dir as OneEuroFilterScript).beta = dir_beta
+
+	var lock_s: float = clampf(float(settings.get("pinch_lock_strength", 0.70)), 0.0, 1.0)
+	if lock_s < 0.70:
+		var t_l: float = lock_s / 0.70
+		_pinch_lock_primary_cutoff = lerpf(1.0, 0.14, t_l)
+		_pinch_lock_secondary_cutoff = lerpf(1.0, 0.45, t_l)
+	else:
+		var t_h: float = (lock_s - 0.70) / 0.30
+		_pinch_lock_primary_cutoff = lerpf(0.14, 0.05, t_h)
+		_pinch_lock_secondary_cutoff = lerpf(0.45, 0.25, t_h)
+
+	_palm_menu_enabled = bool(settings.get("palm_menu_enabled", true))
+	_ray_visible = bool(settings.get("ray_visible", true))
+	_reticle_visible = bool(settings.get("reticle_visible", true))
+	_near_field_enabled = bool(settings.get("near_field_enabled", true))
+	_near_field_poke_depth_m = clampf(float(settings.get("near_field_poke_cm", 1.2)) * 0.01, 0.005, 0.035)
+	_hand_skeleton_opacity = clampf(float(settings.get("hand_skeleton_opacity", 1.0)), 0.0, 1.5)
+	_pinch_drag_threshold_m = clampf(float(settings.get("pinch_drag_threshold_cm", 2.2)) * 0.01, 0.008, 0.060)
+	_direct_grab_radius_m = clampf(float(settings.get("direct_grab_radius_cm", 14.0)) * 0.01, 0.06, 0.28)
+	_haptic_strength = clampf(float(settings.get("haptic_strength", 1.0)), 0.0, 1.5)
+
+	if not _palm_menu_enabled and _hand_palm_menu_active[Hand.LEFT]:
+		_hand_palm_menu_active[Hand.LEFT] = false
+		palm_menu_toggled.emit(Hand.LEFT, false, _hand_palm_transforms[Hand.LEFT])
+
+
+func get_pinch_drag_threshold_m() -> float:
+	return _pinch_drag_threshold_m
+
+
+func get_direct_grab_radius_m() -> float:
+	return _direct_grab_radius_m
+
+
+func is_near_field_enabled() -> bool:
+	return _near_field_enabled
+
+
+func get_near_field_poke_depth_m() -> float:
+	return _near_field_poke_depth_m
+
+
+func is_ray_visible() -> bool:
+	return _ray_visible
+
+
+func is_reticle_visible() -> bool:
+	return _reticle_visible
+
+
+func get_hand_skeleton_opacity() -> float:
+	return _hand_skeleton_opacity
+
+
+func is_palm_menu_enabled() -> bool:
+	return _palm_menu_enabled
 
 
 # --- Shared raycast helper ------------------------------------------------

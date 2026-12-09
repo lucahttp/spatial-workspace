@@ -10,6 +10,23 @@ static var _chime_stream: AudioStreamWAV
 static var _trash_stream: AudioStreamWAV
 static var _spotlight_stream: AudioStreamWAV
 static var _undock_stream: AudioStreamWAV
+static var sfx_volume: float = 1.0
+static var sfx_muted: bool = false
+
+
+static func apply_settings(settings: Dictionary) -> void:
+	if settings.has("audio_volume"):
+		sfx_volume = clampf(float(settings.get("audio_volume", 1.0)), 0.0, 1.5)
+	if settings.has("audio_muted"):
+		sfx_muted = bool(settings.get("audio_muted", false))
+
+
+static func is_sfx_muted() -> bool:
+	return sfx_muted
+
+
+static func get_sfx_volume() -> float:
+	return sfx_volume
 
 
 static func _ensure_streams() -> void:
@@ -75,11 +92,14 @@ static func play_undock(tree: SceneTree, at_pos: Vector3 = Vector3.ZERO) -> void
 
 
 static func _play_stream(tree: SceneTree, stream: AudioStreamWAV, pos: Vector3) -> void:
+	if sfx_muted or sfx_volume <= 0.001:
+		return
 	if tree == null or stream == null:
 		return
 	var root := tree.current_scene
 	if root == null:
 		return
+	var vol_db: float = linear_to_db(clampf(sfx_volume, 0.01, 1.5))
 
 	if pos != Vector3.ZERO:
 		var player3d := AudioStreamPlayer3D.new()
@@ -87,6 +107,7 @@ static func _play_stream(tree: SceneTree, stream: AudioStreamWAV, pos: Vector3) 
 		player3d.position = pos
 		player3d.unit_size = 1.5
 		player3d.max_distance = 6.0
+		player3d.volume_db = vol_db
 		player3d.bus = &"Master"
 		root.call_deferred("add_child", player3d)
 		player3d.call_deferred("play")
@@ -94,6 +115,7 @@ static func _play_stream(tree: SceneTree, stream: AudioStreamWAV, pos: Vector3) 
 	else:
 		var player := AudioStreamPlayer.new()
 		player.stream = stream
+		player.volume_db = vol_db
 		player.bus = &"Master"
 		root.call_deferred("add_child", player)
 		player.call_deferred("play")

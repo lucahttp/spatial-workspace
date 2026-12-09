@@ -401,7 +401,10 @@ func _check_card_selection_and_pinch_drag() -> void:
 			_pending_pinch_card = null
 			return
 		var cur_pt := _current_hand_or_ray_point(h, _pending_pinch_direct, _pending_pinch_depth)
-		if cur_pt.distance_to(_pending_pinch_start_pos) >= PINCH_DRAG_THRESHOLD and _xr.can_claim_pinch(h, self):
+		var drag_thresh: float = PINCH_DRAG_THRESHOLD
+		if _xr != null and _xr.has_method("get_pinch_drag_threshold_m"):
+			drag_thresh = float(_xr.call("get_pinch_drag_threshold_m"))
+		if cur_pt.distance_to(_pending_pinch_start_pos) >= drag_thresh and _xr.can_claim_pinch(h, self):
 			if _xr.claim_pinch(h, self):
 				_drag_hand = h
 				_drag_via_pinch = true

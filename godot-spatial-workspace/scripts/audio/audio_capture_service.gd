@@ -26,6 +26,15 @@ var _silence_timer := 0.0
 var _smoothed_volume := 0.0
 var _active := true
 var _stream_pcm_enabled: bool = false
+var speech_threshold: float = SPEECH_THRESHOLD
+var silence_timeout: float = SILENCE_TIMEOUT
+
+
+func apply_settings(settings: Dictionary) -> void:
+	if settings.has("mic_vad_threshold"):
+		speech_threshold = clampf(float(settings.get("mic_vad_threshold", SPEECH_THRESHOLD)), 0.010, 0.150)
+	if settings.has("mic_silence_timeout_sec"):
+		silence_timeout = clampf(float(settings.get("mic_silence_timeout_sec", SILENCE_TIMEOUT)), 0.4, 3.0)
 
 
 func _ready() -> void:
@@ -106,7 +115,7 @@ func _process(delta: float) -> void:
 	volume_meter_updated.emit(_smoothed_volume)
 
 	# VAD State Machine
-	if _smoothed_volume >= SPEECH_THRESHOLD:
+	if _smoothed_volume >= speech_threshold:
 		_silence_timer = 0.0
 		_speech_timer += delta
 		if not _is_speaking and _speech_timer >= MIN_SPEECH_DURATION:
@@ -116,7 +125,7 @@ func _process(delta: float) -> void:
 		_speech_timer = 0.0
 		if _is_speaking:
 			_silence_timer += delta
-			if _silence_timer >= SILENCE_TIMEOUT:
+			if _silence_timer >= silence_timeout:
 				_is_speaking = false
 				speech_finished.emit()
 

@@ -53,6 +53,8 @@ var _top_bar_node: Node3D
 var _dock_bar_node: Node3D
 var _input_status_label: Label = null
 var _status_refresh_timer: float = 0.0
+var _toast_timer: float = 0.0
+var _toast_text: String = ""
 
 
 func _ready() -> void:
@@ -132,9 +134,25 @@ func _build_top_bar() -> void:
 	row.add_child(status_pill)
 
 
+func show_status_toast(message: String, duration_sec: float = 4.0) -> void:
+	_toast_text = message
+	_toast_timer = maxf(duration_sec, 0.5)
+	if _input_status_label != null:
+		_input_status_label.text = message
+		_input_status_label.add_theme_color_override("font_color", Color(0.28, 0.98, 0.72, 1.0))
+
+
 func _process(delta: float) -> void:
 	if _input_status_label == null or _xr == null:
 		return
+	if _toast_timer > 0.0:
+		_toast_timer = maxf(0.0, _toast_timer - delta)
+		_input_status_label.text = _toast_text
+		if _toast_timer <= 0.0:
+			_toast_text = ""
+			_input_status_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0, 0.96))
+		else:
+			return
 	_status_refresh_timer += delta
 	if _status_refresh_timer < 0.25:
 		return

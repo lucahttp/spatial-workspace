@@ -23,6 +23,19 @@ const PALM_UP_RELEASE_SEC := 0.20
 const BIMANUAL_HOLD_SEC := 1.25
 const BIMANUAL_COOLDOWN_SEC := 5.0
 
+var pinch_press_norm: float = PINCH_PRESS_NORM
+var pinch_release_norm: float = PINCH_RELEASE_NORM
+var pinch_abs_press_m: float = PINCH_ABS_PRESS_M
+var pinch_abs_release_m: float = PINCH_ABS_RELEASE_M
+var middle_pinch_press_norm: float = MIDDLE_PINCH_PRESS_NORM
+var middle_pinch_release_norm: float = MIDDLE_PINCH_RELEASE_NORM
+var grip_curl_press: float = GRIP_CURL_PRESS
+var grip_curl_release: float = GRIP_CURL_RELEASE
+var grip_tip_palm_norm_press: float = GRIP_TIP_PALM_NORM_PRESS
+var grip_tip_palm_norm_release: float = GRIP_TIP_PALM_NORM_RELEASE
+var palm_up_hold_sec: float = PALM_UP_HOLD_SEC
+var bimanual_hold_sec: float = BIMANUAL_HOLD_SEC
+
 var _trigger_down: Array[bool] = [false, false]
 var _grip_down: Array[bool] = [false, false]
 var _palm_up_held: Array[bool] = [false, false]
@@ -32,6 +45,24 @@ var _hand_palm_ready: Array[bool] = [false, false]
 var _bimanual_timer: float = 0.0
 var _bimanual_cooldown: float = 0.0
 var _bimanual_latched: bool = false
+
+
+func apply_settings(settings: Dictionary) -> void:
+	var p_sens: float = clampf(float(settings.get("pinch_sensitivity", 1.0)), 0.30, 2.00)
+	pinch_press_norm = clampf(PINCH_PRESS_NORM * p_sens, 0.18, 0.56)
+	pinch_release_norm = clampf(maxf(pinch_press_norm + 0.10, PINCH_RELEASE_NORM * p_sens), pinch_press_norm + 0.08, 0.78)
+	pinch_abs_press_m = clampf(PINCH_ABS_PRESS_M * p_sens, 0.014, 0.052)
+	pinch_abs_release_m = clampf(maxf(pinch_abs_press_m + 0.012, PINCH_ABS_RELEASE_M * p_sens), pinch_abs_press_m + 0.010, 0.078)
+	middle_pinch_press_norm = clampf(MIDDLE_PINCH_PRESS_NORM * p_sens, 0.20, 0.58)
+	middle_pinch_release_norm = clampf(maxf(middle_pinch_press_norm + 0.10, MIDDLE_PINCH_RELEASE_NORM * p_sens), middle_pinch_press_norm + 0.08, 0.80)
+
+	var g_sens: float = clampf(float(settings.get("grip_sensitivity", 1.0)), 0.30, 2.00)
+	grip_curl_press = clampf(GRIP_CURL_PRESS / g_sens, 0.25, 0.85)
+	grip_curl_release = clampf(minf(grip_curl_press - 0.12, GRIP_CURL_PRESS / g_sens - 0.16), 0.12, grip_curl_press - 0.10)
+	grip_tip_palm_norm_press = clampf(GRIP_TIP_PALM_NORM_PRESS * g_sens, 0.55, 1.45)
+	grip_tip_palm_norm_release = clampf(maxf(grip_tip_palm_norm_press + 0.16, GRIP_TIP_PALM_NORM_RELEASE * g_sens), grip_tip_palm_norm_press + 0.12, 1.75)
+
+	palm_up_hold_sec = clampf(float(settings.get("palm_menu_hold_sec", PALM_UP_HOLD_SEC)), 0.15, 1.50)
 
 
 static func compute_palm_span(joints: Array[Vector3]) -> float:
@@ -234,25 +265,42 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 
 	var pinch_index_dist: float = float(snap.get("pinch_index_dist", 1.0))
 	var pinch_index_norm: float = float(snap.get("pinch_index_norm", 1.0))
+	var is_pinch_dyn := (pinch_index_norm < pinch_press_norm) or (pinch_index_dist <= pinch_abs_press_m)
+	snap["is_pinch_index"] = is_pinch_dyn
+	snap["pinch_strength"] = maxf(
+		1.0 - smoothstep(maxf(0.10, pinch_press_norm - 0.10), pinch_release_norm + 0.14, pinch_index_norm),
+		1.0 - smoothstep(maxf(0.008, pinch_abs_press_m - 0.010), pinch_abs_release_m + 0.008, pinch_index_dist)
+	)
 	var next_trigger := _trigger_down[hand]
-	if not next_trigger and bool(snap.get("is_pinch_index", false)):
+	if not next_trigger and is_pinch_dyn:
 		next_trigger = true
-	elif next_trigger and pinch_index_norm > PINCH_RELEASE_NORM and pinch_index_dist >= PINCH_ABS_RELEASE_M:
+	elif next_trigger and pinch_index_norm > pinch_release_norm and pinch_index_dist >= pinch_abs_release_m:
 		next_trigger = false
 	_trigger_down[hand] = next_trigger
 
-	var is_fist: bool = bool(snap.get("is_fist_grip", false))
-	var is_mid_pinch: bool = bool(snap.get("is_pinch_middle", false))
+	var index_curl: float = float(snap.get("index_curl", 0.0))
+	var middle_curl: float = float(snap.get("middle_curl", 0.0))
+	var ring_curl: float = float(snap.get("ring_curl", 0.0))
+	var pinky_curl: float = float(snap.get("pinky_curl", 0.0))
 	var grip_curl_avg: float = float(snap.get("grip_curl_avg", 0.0))
 	var tips_near_palm_avg: float = float(snap.get("tips_near_palm_avg", 2.0))
 	var pinch_middle_norm: float = float(snap.get("pinch_middle_norm", 1.0))
+	var is_mid_pinch := pinch_middle_norm < middle_pinch_press_norm and not is_pinch_dyn
+	var is_fist := (
+		(grip_curl_avg > grip_curl_press and index_curl < 0.65)
+		or (middle_curl > grip_curl_press and ring_curl > grip_curl_press and pinky_curl > grip_curl_press)
+		or (tips_near_palm_avg < grip_tip_palm_norm_press and not is_pinch_dyn)
+	)
+	snap["is_pinch_middle"] = is_mid_pinch
+	snap["is_fist_grip"] = is_fist
+
 	var next_grip := _grip_down[hand]
 	if not next_grip and (is_fist or is_mid_pinch):
 		next_grip = true
 	elif next_grip and not (
-		grip_curl_avg > GRIP_CURL_RELEASE
-		or (tips_near_palm_avg < GRIP_TIP_PALM_NORM_RELEASE and not next_trigger)
-		or (pinch_middle_norm < MIDDLE_PINCH_RELEASE_NORM and not next_trigger)
+		grip_curl_avg > grip_curl_release
+		or (tips_near_palm_avg < grip_tip_palm_norm_release and not next_trigger)
+		or (pinch_middle_norm < middle_pinch_release_norm and not next_trigger)
 	):
 		next_grip = false
 	_grip_down[hand] = next_grip
@@ -261,7 +309,7 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 	if palm_up_now:
 		_palm_hold_timer[hand] += safe_dt
 		_palm_release_timer[hand] = 0.0
-		if _palm_hold_timer[hand] >= PALM_UP_HOLD_SEC:
+		if _palm_hold_timer[hand] >= palm_up_hold_sec:
 			_palm_up_held[hand] = true
 	else:
 		_palm_hold_timer[hand] = maxf(0.0, _palm_hold_timer[hand] - safe_dt * 1.5)
@@ -290,7 +338,7 @@ func update_bimanual(dt: float) -> String:
 		if _bimanual_latched:
 			return ""
 		_bimanual_timer += safe_dt
-		if _bimanual_timer >= BIMANUAL_HOLD_SEC:
+		if _bimanual_timer >= bimanual_hold_sec:
 			_bimanual_timer = 0.0
 			_bimanual_cooldown = BIMANUAL_COOLDOWN_SEC
 			_bimanual_latched = true

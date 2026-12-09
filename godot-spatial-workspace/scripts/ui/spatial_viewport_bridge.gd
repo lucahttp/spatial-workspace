@@ -146,6 +146,11 @@ func _unhandled_input(event: InputEvent) -> void:
 func _resolve_finger_poke() -> Dictionary:
 	if _xr_manager == null or not _xr_manager.has_method("get_hand_index_tip_position"):
 		return {}
+	if _xr_manager.has_method("is_near_field_enabled") and not bool(_xr_manager.call("is_near_field_enabled")):
+		return {}
+	var poke_depth: float = 0.012
+	if _xr_manager.has_method("get_near_field_poke_depth_m"):
+		poke_depth = float(_xr_manager.call("get_near_field_poke_depth_m"))
 	var size := _surface_size()
 	if size.x <= 0.0 or size.y <= 0.0:
 		return {}
@@ -167,9 +172,9 @@ func _resolve_finger_poke() -> Dictionary:
 		if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
 			continue
 		var pressed := _poke_down
-		if not pressed and local.z <= 0.012:
+		if not pressed and local.z <= poke_depth:
 			pressed = true
-		elif pressed and local.z > 0.025:
+		elif pressed and local.z > poke_depth + 0.013:
 			pressed = false
 		return {
 			"hand": hand,

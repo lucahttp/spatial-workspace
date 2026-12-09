@@ -234,12 +234,16 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 		_hide_hand_visuals(idx)
 		return
 	var mr_on := _xr_manager != null and _xr_manager.has_method("is_passthrough_enabled") and bool(_xr_manager.call("is_passthrough_enabled"))
+	var skel_opacity: float = 1.0
+	if _xr_manager != null and _xr_manager.has_method("get_hand_skeleton_opacity"):
+		skel_opacity = float(_xr_manager.call("get_hand_skeleton_opacity"))
+	var show_skel := skel_opacity > 0.01
 	if idx < _joint_mats.size() and _joint_mats[idx] != null:
-		_joint_mats[idx].albedo_color = Color(0.42, 0.86, 1.0, 0.42 if mr_on else 0.78)
+		_joint_mats[idx].albedo_color = Color(0.42, 0.86, 1.0, clampf((0.42 if mr_on else 0.78) * skel_opacity, 0.0, 1.0))
 	if idx < _bone_mats.size() and _bone_mats[idx] != null:
-		_bone_mats[idx].albedo_color = Color(0.32, 0.74, 0.98, 0.30 if mr_on else 0.58)
-	mmi.visible = true
-	bmi.visible = true
+		_bone_mats[idx].albedo_color = Color(0.32, 0.74, 0.98, clampf((0.30 if mr_on else 0.58) * skel_opacity, 0.0, 1.0))
+	mmi.visible = show_skel
+	bmi.visible = show_skel
 
 	var mm := mmi.multimesh
 	var joint_pos: Array[Vector3] = []

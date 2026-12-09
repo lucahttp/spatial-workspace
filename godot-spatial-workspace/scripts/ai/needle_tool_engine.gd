@@ -16,8 +16,24 @@ extends Node
 signal tool_called(tool_name: String, arguments: Dictionary)
 signal tool_executed(tool_name: String, success: bool, result_summary: String)
 
+const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
+
 ## OpenAPI / JSON Schemas registered with Needle
 const NEEDLE_TOOL_SCHEMAS: Array = [
+	{
+		"name": "adjust_settings",
+		"description": "Ajusta sensibilidad de manos, suavizado, pinch-lock, visuales XR, audio o passthrough.",
+		"parameters": {
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"description": "Frase o instrucción del ajuste solicitado"
+				}
+			},
+			"required": ["command"]
+		}
+	},
 	{
 		"name": "set_layout_profile",
 		"description": "Changes the spatial responsive workspace layout mode.",
@@ -137,6 +153,9 @@ func parse_and_execute(utterance: String, workspace_coordinator: Node = null) ->
 
 ## Matches utterance against schemas using Needle's retrieval-and-assembly logic.
 func extract_tool_call(utterance: String) -> Dictionary:
+	if SpatialSettingsManagerScript.looks_like_settings_command(utterance):
+		return {"name": "adjust_settings", "arguments": {"command": utterance}}
+
 	var text := utterance.to_lower()
 	
 	# 1. set_layout_profile
@@ -236,6 +255,25 @@ func _extract_search_query(utterance: String) -> String:
 ## Executes the concrete action on the Workspace coordinator.
 func execute_tool(tool_name: String, args: Dictionary, coordinator: Node) -> Dictionary:
 	match tool_name:
+		"adjust_settings":
+			var cmd_txt: String = str(args.get("command", ""))
+			if coordinator != null and coordinator.has_method("apply_voice_settings_command"):
+				var res: Dictionary = coordinator.call("apply_voice_settings_command", cmd_txt, "needle")
+				return {
+					"success": bool(res.get("handled", false)),
+					"tool": tool_name,
+					"summary": str(res.get("summary", "Ajuste aplicado")),
+					"result": res,
+				}
+			var mgr := SpatialSettingsManagerScript.new(false)
+			var local_res: Dictionary = mgr.parse_and_apply_voice_command(cmd_txt, false)
+			return {
+				"success": bool(local_res.get("handled", false)),
+				"tool": tool_name,
+				"summary": str(local_res.get("summary", "Ajuste evaluado")),
+				"result": local_res,
+			}
+
 		"search_web":
 			var query: String = args.get("query", "Godot Spatial Workspace")
 			if coordinator != null and coordinator.has_method("_on_search_web_requested"):

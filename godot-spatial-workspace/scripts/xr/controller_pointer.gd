@@ -132,11 +132,19 @@ func _process(delta: float) -> void:
 			_reticle.visible = false
 		return
 
+	var show_ray := true
+	var show_reticle := true
+	if _xr_manager != null:
+		if _xr_manager.has_method("is_ray_visible"):
+			show_ray = _xr_manager.is_ray_visible()
+		if _xr_manager.has_method("is_reticle_visible"):
+			show_reticle = _xr_manager.is_reticle_visible()
+
 	if _beam != null:
-		_beam.visible = true
+		_beam.visible = show_ray
 	if _reticle != null:
-		_reticle.visible = true
-	if _reticle_ring != null:
+		_reticle.visible = show_reticle
+	if _reticle_ring != null and show_reticle:
 		_reticle_ring.rotation.y += delta * 2.0
 
 	var origin := global_position

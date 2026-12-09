@@ -10,8 +10,8 @@ const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 
-const PANEL_SIZE := Vector2(0.26, 0.068)
-const PIXEL_SIZE := Vector2i(520, 136)
+const PANEL_SIZE := Vector2(0.32, 0.068)
+const PIXEL_SIZE := Vector2i(640, 136)
 const GRACE_HOLD_SEC := 0.25
 
 var _surface: MeshInstance3D = null
@@ -76,10 +76,11 @@ func _build_menu_nodes() -> void:
 
 	var theme := VisionOSThemeScript.make_button_theme(Color("#38bdf8"))
 	var items := [
+		{"id": "voice", "label": "Voz"},
+		{"id": "settings", "label": "Ajustes"},
 		{"id": "recenter", "label": "Recentrar"},
 		{"id": "toggle_mr", "label": "MR / VR"},
 		{"id": "spawn_note", "label": "+ Nota"},
-		{"id": "reset_layout", "label": "Ordenar"},
 	]
 	for item in items:
 		var btn := Button.new()

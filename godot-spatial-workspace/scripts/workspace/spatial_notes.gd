@@ -221,8 +221,11 @@ func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
 	if xr.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
 		if bool(grab_info.get("active", false)):
+			var radius: float = DIRECT_GRAB_RADIUS
+			if xr.has_method("get_direct_grab_radius_m"):
+				radius = float(xr.call("get_direct_grab_radius_m"))
 			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			if gp.distance_to(global_position) <= DIRECT_GRAB_RADIUS:
+			if gp.distance_to(global_position) <= radius:
 				return {"position": gp, "direct": true, "depth": 0.0}
 	if _collider == null or get_world_3d() == null:
 		return {}
