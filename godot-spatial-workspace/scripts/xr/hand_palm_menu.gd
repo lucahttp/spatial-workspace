@@ -27,6 +27,10 @@ func _ready() -> void:
 	_build_menu_nodes()
 	visible = false
 	scale = Vector3(0.85, 0.85, 0.85)
+	if _collider != null:
+		_collider.visible = false
+		_collider.collision_layer = 0
+		_collider.monitorable = false
 
 
 func _build_menu_nodes() -> void:
@@ -144,6 +148,8 @@ func set_menu_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY) ->
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if open else SubViewport.UPDATE_DISABLED
 	if _collider != null:
 		_collider.visible = open
+		_collider.collision_layer = 2 if open else 0
+		_collider.monitorable = open
 	if open:
 		if anchor_xf != Transform3D.IDENTITY and not visible:
 			global_position = anchor_xf.origin

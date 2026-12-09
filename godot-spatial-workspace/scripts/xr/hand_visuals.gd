@@ -34,9 +34,14 @@ const BONE_PAIRS := [
 
 var _xr_manager: Node = null
 var _meshes: Array[MultiMeshInstance3D] = []
+var _joint_mats: Array[StandardMaterial3D] = []
 var _bones: Array[MultiMeshInstance3D] = []
+var _bone_mats: Array[StandardMaterial3D] = []
 var _pinch_orbs: Array[MeshInstance3D] = []
 var _pinch_mats: Array[StandardMaterial3D] = []
+var _thumb_tips: Array[MeshInstance3D] = []
+var _index_tips: Array[MeshInstance3D] = []
+var _tip_mats: Array[StandardMaterial3D] = []
 var _palm_rings: Array[MeshInstance3D] = []
 var _palm_mats: Array[StandardMaterial3D] = []
 var _poke_rings: Array[MeshInstance3D] = []
@@ -50,11 +55,13 @@ func _ready() -> void:
 		mmi.name = "HandJoints%d" % i
 		add_child(mmi)
 		_meshes.append(mmi)
+		_joint_mats.append(mmi.material_override as StandardMaterial3D)
 
 		var bmi := _make_bone_mesh()
 		bmi.name = "HandBones%d" % i
 		add_child(bmi)
 		_bones.append(bmi)
+		_bone_mats.append(bmi.material_override as StandardMaterial3D)
 
 		var orb_data := _make_pinch_orb()
 		var orb := orb_data["mesh"] as MeshInstance3D
@@ -62,6 +69,37 @@ func _ready() -> void:
 		add_child(orb)
 		_pinch_orbs.append(orb)
 		_pinch_mats.append(orb_data["mat"] as StandardMaterial3D)
+
+		var tip_mat := StandardMaterial3D.new()
+		tip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		tip_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		tip_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		tip_mat.albedo_color = Color(0.55, 0.95, 1.0, 0.55)
+		_tip_mats.append(tip_mat)
+
+		var tip_sphere := SphereMesh.new()
+		tip_sphere.radius = 0.0085
+		tip_sphere.height = 0.017
+		tip_sphere.radial_segments = 10
+		tip_sphere.rings = 6
+
+		var t_cap := MeshInstance3D.new()
+		t_cap.name = "ThumbTipGlow%d" % i
+		t_cap.mesh = tip_sphere
+		t_cap.material_override = tip_mat
+		t_cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		t_cap.visible = false
+		add_child(t_cap)
+		_thumb_tips.append(t_cap)
+
+		var i_cap := MeshInstance3D.new()
+		i_cap.name = "IndexTipGlow%d" % i
+		i_cap.mesh = tip_sphere
+		i_cap.material_override = tip_mat
+		i_cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		i_cap.visible = false
+		add_child(i_cap)
+		_index_tips.append(i_cap)
 
 		var palm_data := _make_ring_mesh(0.032, 0.037, Color(0.65, 0.48, 1.0, 0.65))
 		var p_ring := palm_data["mesh"] as MeshInstance3D
@@ -169,6 +207,8 @@ func _hide_hand_visuals(idx: int) -> void:
 	_meshes[idx].visible = false
 	_bones[idx].visible = false
 	_pinch_orbs[idx].visible = false
+	_thumb_tips[idx].visible = false
+	_index_tips[idx].visible = false
 	_palm_rings[idx].visible = false
 	_poke_rings[idx].visible = false
 
@@ -181,7 +221,7 @@ func _process(_delta: float) -> void:
 
 
 func _update_hand(idx: int, tracker_path: String) -> void:
-	if _xr_manager != null and not bool(_xr_manager.call("is_using_bare_hand", idx)) and bool(_xr_manager.call("is_controller_active", idx)):
+	if _xr_manager != null and _xr_manager.has_method("is_physical_controller_active") and bool(_xr_manager.call("is_physical_controller_active", idx)):
 		_hide_hand_visuals(idx)
 		return
 
@@ -193,6 +233,11 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	if tracker == null or not tracker.has_tracking_data:
 		_hide_hand_visuals(idx)
 		return
+	var mr_on := _xr_manager != null and _xr_manager.has_method("is_passthrough_enabled") and bool(_xr_manager.call("is_passthrough_enabled"))
+	if idx < _joint_mats.size() and _joint_mats[idx] != null:
+		_joint_mats[idx].albedo_color = Color(0.42, 0.86, 1.0, 0.42 if mr_on else 0.78)
+	if idx < _bone_mats.size() and _bone_mats[idx] != null:
+		_bone_mats[idx].albedo_color = Color(0.32, 0.74, 0.98, 0.30 if mr_on else 0.58)
 	mmi.visible = true
 	bmi.visible = true
 
@@ -228,10 +273,20 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	var index_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
 	var pinch_dist := thumb_tip.distance_to(index_tip)
 	orb.position = (thumb_tip + index_tip) * 0.5
-	var pinch_t := clampf((0.038 - pinch_dist) / 0.025, 0.0, 1.0)
+	var pinch_t := clampf((0.045 - pinch_dist) / 0.025, 0.0, 1.0)
 	if _xr_manager != null:
 		pinch_t = maxf(pinch_t, float(_xr_manager.call("get_hand_pinch_strength", idx)))
-	if pinch_t > 0.05 or pinch_dist < 0.065:
+
+	var tip_color := Color(0.45, 0.92, 1.0, 0.45 + pinch_t * 0.45) if pinch_t < 0.72 else Color(0.32, 1.0, 0.65, 0.95)
+	_tip_mats[idx].albedo_color = tip_color
+	_thumb_tips[idx].position = thumb_tip
+	_thumb_tips[idx].scale = Vector3.ONE * lerpf(0.85, 1.25, pinch_t)
+	_thumb_tips[idx].visible = true
+	_index_tips[idx].position = index_tip
+	_index_tips[idx].scale = Vector3.ONE * lerpf(0.9, 1.3, pinch_t)
+	_index_tips[idx].visible = true
+
+	if pinch_t > 0.05 or pinch_dist < 0.070:
 		orb.visible = true
 		orb.scale = Vector3.ONE * lerpf(0.6, 1.35, pinch_t)
 		mat.albedo_color = Color(0.25, 0.95, 1.0, lerpf(0.25, 0.95, pinch_t)) if pinch_t < 0.72 else Color(0.3, 1.0, 0.6, 0.95)

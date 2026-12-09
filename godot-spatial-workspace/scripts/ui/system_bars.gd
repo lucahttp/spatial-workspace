@@ -51,6 +51,8 @@ var _shared_button_theme: Theme
 var _bar_hover_count: Dictionary = {"top": 0, "dock": 0}
 var _top_bar_node: Node3D
 var _dock_bar_node: Node3D
+var _input_status_label: Label = null
+var _status_refresh_timer: float = 0.0
 
 
 func _ready() -> void:
@@ -104,6 +106,43 @@ func _build_top_bar() -> void:
 	settings_button.pressed.connect(func() -> void: settings_pressed.emit())
 	_style_visionos_button(settings_button, "top")
 	row.add_child(settings_button)
+
+	var status_pill := PanelContainer.new()
+	status_pill.name = "InputStatusPill"
+	status_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pill_sb := StyleBoxFlat.new()
+	pill_sb.bg_color = Color(0.07, 0.12, 0.22, 0.85)
+	pill_sb.border_color = Color(0.32, 0.76, 0.98, 0.45)
+	pill_sb.set_border_width_all(1)
+	pill_sb.set_corner_radius_all(18)
+	pill_sb.content_margin_left = 14
+	pill_sb.content_margin_right = 14
+	pill_sb.content_margin_top = 6
+	pill_sb.content_margin_bottom = 6
+	status_pill.add_theme_stylebox_override("panel", pill_sb)
+
+	_input_status_label = Label.new()
+	_input_status_label.name = "InputStatusLabel"
+	_input_status_label.text = "XR · Listo"
+	_input_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_input_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_input_status_label.add_theme_font_size_override("font_size", 16)
+	_input_status_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0, 0.96))
+	status_pill.add_child(_input_status_label)
+	row.add_child(status_pill)
+
+
+func _process(delta: float) -> void:
+	if _input_status_label == null or _xr == null:
+		return
+	_status_refresh_timer += delta
+	if _status_refresh_timer < 0.25:
+		return
+	_status_refresh_timer = 0.0
+	if _xr.is_session_active() and _xr.has_method("get_hand_debug_summary"):
+		_input_status_label.text = String(_xr.call("get_hand_debug_summary"))
+	else:
+		_input_status_label.text = "Escritorio · Mouse"
 
 
 func _build_dock() -> void:

@@ -107,6 +107,7 @@ const BASE_CLONE_RADIUS := 0.064
 const MAX_CLONE_EXPANSION := 0.038
 const INTERACTION_DISTANCE := 0.75
 const MAX_TILT_RAD := 0.65
+const PINCH_DRAG_THRESHOLD := 0.025
 const VOICE_MIX_RATE := 24000.0
 const VOICE_MAX_QUEUED_FRAMES := 720000
 
@@ -164,7 +165,15 @@ var _dragging := false
 var _dragging_hand := -1
 var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
+var _drag_via_pinch := false
+var _direct_grab := false
 var _trigger_consumed := [false, false]
+var _poke_consumed: Array[bool] = [false, false]
+var _pending_pinch_hand := -1
+var _pending_pinch_start := Vector3.ZERO
+var _pending_pinch_hit := Vector3.ZERO
+var _pending_pinch_direct := false
+var _pending_pinch_depth := 0.0
 var _voice_energy := 0.0
 var _voice_player: AudioStreamPlayer3D
 var _voice_stream: AudioStreamGenerator
@@ -186,6 +195,37 @@ func _ready() -> void:
 	_setup_fibonacci_cloner()
 	_setup_materials()
 	_apply_state(State.BREATHING, true)
+	_sync_collider_enabled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_sync_collider_enabled()
+		if is_inside_tree() and not is_visible_in_tree():
+			_cancel_orb_drag()
+
+
+func _sync_collider_enabled() -> void:
+	if _collider == null or not is_instance_valid(_collider):
+		return
+	var active: bool = is_visible_in_tree() if is_inside_tree() else visible
+	_collider.collision_layer = 2 if active else 0
+	_collider.monitorable = active
+
+
+func _cancel_orb_drag() -> void:
+	if _dragging and _xr != null and _dragging_hand >= 0:
+		if _drag_via_pinch:
+			_xr.release_pinch(_dragging_hand, self)
+		else:
+			_xr.release_grip(_dragging_hand, self)
+	_dragging = false
+	_dragging_hand = -1
+	_drag_via_pinch = false
+	_direct_grab = false
+	_pending_pinch_hand = -1
+	if _affordance != null and _affordance.has_method("set_dragging"):
+		_affordance.set_dragging(false)
 
 
 func _setup_nodes() -> void:
@@ -446,6 +486,9 @@ func _process(delta: float) -> void:
 		return
 	_pump_voice_playback(delta)
 	_update_physics_spring(delta)
+	if not is_visible_in_tree():
+		_cancel_orb_drag()
+		return
 	_update_proximity_and_pointer()
 	_update_visuals(delta)
 	_update_cloner(delta)
@@ -466,6 +509,22 @@ func _update_proximity_and_pointer() -> void:
 		for hand: int in [0, 1]:
 			if not _xr.is_controller_active(hand):
 				continue
+			if _xr.is_using_bare_hand(hand):
+				var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
+				if bool(tip_info.get("active", false)):
+					var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+					var tip_dist := global_position.distance_to(tip_pos)
+					if tip_dist < min_dist:
+						min_dist = tip_dist
+						pointer_world = tip_pos
+				var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+				if bool(grab_info.get("active", false)):
+					var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+					var g_dist := global_position.distance_to(g_pos)
+					if g_dist < min_dist:
+						min_dist = g_dist
+						pointer_world = g_pos
+
 			var origin := _xr.get_aim_origin(hand)
 			var dir := _xr.get_aim_direction(hand)
 			var hand_dist := global_position.distance_to(origin)
@@ -601,6 +660,44 @@ func _basis_from_up(up_dir: Vector3) -> Basis:
 	return Basis(right, up, forward)
 
 
+func _current_orb_point(hand: int, direct: bool, depth: float) -> Vector3:
+	if direct and _xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				return gp
+	var origin := _xr.get_aim_origin(hand)
+	var dir := _xr.get_aim_direction(hand)
+	if dir.length_squared() > 0.0001:
+		return origin + dir.normalized() * depth
+	return origin
+
+
+func _near_orb_hit(hand: int) -> Dictionary:
+	if _xr == null or not _xr.has_method("get_hand_grab_point"):
+		return {}
+	var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+	if not bool(grab_info.get("active", false)):
+		return {}
+	var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+	if gp != Vector3.ZERO and gp.distance_to(global_position) <= 0.17:
+		return {"position": gp, "direct": true}
+	return {}
+
+
+func _begin_orb_drag(hand: int, hit_pos: Vector3, direct: bool, via_pinch: bool, tree: SceneTree) -> void:
+	_dragging = true
+	_dragging_hand = hand
+	_drag_via_pinch = via_pinch
+	_direct_grab = direct
+	_drag_depth = 0.0 if direct else maxf(_xr.get_aim_origin(hand).distance_to(hit_pos), 0.12)
+	_drag_offset = global_position - hit_pos
+	SpatialAudioScript.play_grab(tree, global_position)
+	if _affordance != null and _affordance.has_method("set_dragging"):
+		_affordance.set_dragging(true)
+
+
 func _handle_interaction() -> void:
 	if _xr == null or _collider == null:
 		return
@@ -608,47 +705,99 @@ func _handle_interaction() -> void:
 	if tree == null:
 		return
 
-	# 1. Trigger Click: Cycles cognitive state with spring recoil & triggers voice
-	for hand: int in [0, 1]:
-		if _xr.is_trigger_pressed(hand):
-			if not _trigger_consumed[hand]:
-				var hit := _raycast_hit(hand)
-				if not hit.is_empty():
-					_trigger_consumed[hand] = true
-					voice_trigger_requested.emit()
-					cycle_state()
-					SpatialAudioScript.play_chime(tree, global_position)
-		else:
-			_trigger_consumed[hand] = false
+	# 1. Near-field direct finger poke on the Orb
+	if not _dragging and _pending_pinch_hand < 0:
+		for hand: int in [0, 1]:
+			if not _xr.is_using_bare_hand(hand) or _xr.is_trigger_pressed(hand) or _xr.is_grip_pressed(hand):
+				_poke_consumed[hand] = false
+				continue
+			var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
+			if not bool(tip_info.get("active", false)):
+				_poke_consumed[hand] = false
+				continue
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			var d := tip_pos.distance_to(global_position)
+			if not _poke_consumed[hand] and d <= 0.11:
+				_poke_consumed[hand] = true
+				voice_trigger_requested.emit()
+				cycle_state()
+				SpatialAudioScript.play_chime(tree, global_position)
+			elif _poke_consumed[hand] and d >= 0.16:
+				_poke_consumed[hand] = false
 
-	# 2. Grip Drag: Translates the orb in 3D space
+	# 2. Bare-hand Pinch click-vs-drag disambiguation + controller trigger click
+	if not _dragging:
+		if _pending_pinch_hand >= 0:
+			var h := _pending_pinch_hand
+			if not _xr.is_trigger_pressed(h):
+				_trigger_consumed[h] = false
+				_pending_pinch_hand = -1
+				voice_trigger_requested.emit()
+				cycle_state()
+				SpatialAudioScript.play_chime(tree, global_position)
+			else:
+				var cur := _current_orb_point(h, _pending_pinch_direct, _pending_pinch_depth)
+				if cur.distance_to(_pending_pinch_start) >= PINCH_DRAG_THRESHOLD and _xr.can_claim_pinch(h, self):
+					if _xr.claim_pinch(h, self):
+						_begin_orb_drag(h, _pending_pinch_hit, _pending_pinch_direct, true, tree)
+						_pending_pinch_hand = -1
+						return
+		else:
+			for hand: int in [0, 1]:
+				if _xr.is_trigger_pressed(hand):
+					if _trigger_consumed[hand]:
+						continue
+					if _xr.is_using_bare_hand(hand):
+						if not _xr.can_claim_pinch(hand, self):
+							continue
+						var near_hit := _near_orb_hit(hand)
+						var hit := near_hit if not near_hit.is_empty() else _raycast_hit(hand)
+						if not hit.is_empty():
+							_pending_pinch_hand = hand
+							_pending_pinch_direct = bool(hit.get("direct", false))
+							_pending_pinch_hit = hit["position"] as Vector3
+							_pending_pinch_depth = 0.0 if _pending_pinch_direct else maxf(_xr.get_aim_origin(hand).distance_to(_pending_pinch_hit), 0.12)
+							_pending_pinch_start = _current_orb_point(hand, _pending_pinch_direct, _pending_pinch_depth)
+							break
+					else:
+						var hit := _raycast_hit(hand)
+						if not hit.is_empty():
+							_trigger_consumed[hand] = true
+							voice_trigger_requested.emit()
+							cycle_state()
+							SpatialAudioScript.play_chime(tree, global_position)
+				else:
+					_trigger_consumed[hand] = false
+
+	# 3. Grip or active Pinch drag: Translates the orb in 3D space
 	if not _dragging:
 		for hand: int in [0, 1]:
 			if _xr.can_claim_grip(hand, self):
-				var hit := _raycast_hit(hand)
+				var hit := _near_orb_hit(hand)
+				if hit.is_empty():
+					hit = _raycast_hit(hand)
 				if not hit.is_empty() and _xr.claim_grip(hand, self):
-					_dragging = true
-					_dragging_hand = hand
-					var pos: Vector3 = hit["position"]
-					_drag_depth = _xr.get_aim_origin(hand).distance_to(pos)
-					_drag_offset = global_position - pos
-					SpatialAudioScript.play_grab(tree, global_position)
-					if _affordance != null and _affordance.has_method("set_dragging"):
-						_affordance.set_dragging(true)
+					_pending_pinch_hand = -1
+					_begin_orb_drag(hand, hit["position"] as Vector3, bool(hit.get("direct", false)), false, tree)
 					break
 	else:
-		if not _xr.is_grip_pressed(_dragging_hand):
-			_xr.release_grip(_dragging_hand, self)
+		var holding := _xr.is_trigger_pressed(_dragging_hand) if _drag_via_pinch else _xr.is_grip_pressed(_dragging_hand)
+		if not holding:
+			if _drag_via_pinch:
+				_xr.release_pinch(_dragging_hand, self)
+			else:
+				_xr.release_grip(_dragging_hand, self)
 			_dragging = false
 			_dragging_hand = -1
+			_drag_via_pinch = false
+			_direct_grab = false
 			SpatialAudioScript.play_release(tree, global_position)
 			if _affordance != null and _affordance.has_method("set_dragging"):
 				_affordance.set_dragging(false)
 		else:
-			var origin := _xr.get_aim_origin(_dragging_hand)
-			var dir := _xr.get_aim_direction(_dragging_hand)
-			if dir != Vector3.ZERO:
-				global_position = origin + dir * _drag_depth + _drag_offset
+			var point := _current_orb_point(_dragging_hand, _direct_grab, _drag_depth)
+			if point != Vector3.ZERO:
+				global_position = point + _drag_offset
 
 
 func _raycast_hit(hand: int) -> Dictionary:

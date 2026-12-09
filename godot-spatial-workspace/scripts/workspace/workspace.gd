@@ -69,6 +69,7 @@ var _demo_tour_running: bool = false
 var _demo_tour_step: int = 0
 var _demo_tour_timer: Timer = null
 var _note_counter: int = 0
+var _hand_hud_timer: float = 0.0
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -696,6 +697,19 @@ func reset_xr_layout() -> void:
 		_orb.rotation = Vector3.ZERO
 		_orb.scale = Vector3.ONE
 	SpatialAudioScript.play_chime(get_tree())
+
+
+func _process(delta: float) -> void:
+	if _xr_manager == null or _debug_label == null:
+		return
+	if not _xr_manager.is_session_active():
+		return
+	_hand_hud_timer += delta
+	if _hand_hud_timer < 0.35:
+		return
+	_hand_hud_timer = 0.0
+	if _xr_manager.has_method("get_hand_debug_summary"):
+		_debug_label.text = String(_xr_manager.call("get_hand_debug_summary"))
 
 
 func _status(text: String) -> void:

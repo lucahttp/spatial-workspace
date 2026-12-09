@@ -108,8 +108,8 @@ func _process(delta: float) -> void:
 	if _xr_manager == null:
 		_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
 
-	var controller_active := _controller != null and _controller.get_is_active()
-	var bare_hand_active := (not controller_active) and _xr_manager != null and _xr_manager.is_using_bare_hand(hand)
+	var bare_hand_active := _xr_manager != null and _xr_manager.is_using_bare_hand(hand)
+	var controller_active := (not bare_hand_active) and _controller != null and _controller.get_is_active()
 	if not controller_active and not bare_hand_active:
 		visible = false
 		if _beam != null:
@@ -121,6 +121,9 @@ func _process(delta: float) -> void:
 	visible = true
 	if _body != null:
 		_body.visible = controller_active
+	if _beam_mesh != null:
+		_beam_mesh.top_radius = 0.0008 if bare_hand_active else 0.0012
+		_beam_mesh.bottom_radius = 0.0014 if bare_hand_active else 0.0018
 
 	if _xr_manager != null and _xr_manager.is_near_field_interaction(hand):
 		if _beam != null:
@@ -164,9 +167,10 @@ func _process(delta: float) -> void:
 	ui_query.collide_with_areas = true
 	ui_query.collide_with_bodies = true
 	var hit: Dictionary = space.intersect_ray(ui_query)
+	var hit_ui := not hit.is_empty()
 	var hit_room := false
 
-	if hit.is_empty():
+	if not hit_ui:
 		var room_query := PhysicsRayQueryParameters3D.create(origin, target, 0x0001)
 		room_query.collide_with_areas = false
 		room_query.collide_with_bodies = true
@@ -175,20 +179,23 @@ func _process(delta: float) -> void:
 
 	# Update materials based on state, pose & hit target
 	if grip_down:
-		_beam_material.albedo_color = Color(1.0, 0.7, 0.2, 0.78)
-		_reticle_material.albedo_color = Color(1.0, 0.8, 0.3, 0.95)
+		_beam_material.albedo_color = Color(1.0, 0.72, 0.22, 0.82)
+		_reticle_material.albedo_color = Color(1.0, 0.82, 0.30, 0.98)
 	elif trigger_down:
-		_beam_material.albedo_color = Color(0.3, 0.96, 0.82, 0.85)
-		_reticle_material.albedo_color = Color(0.4, 1.0, 0.88, 0.98)
+		_beam_material.albedo_color = Color(0.28, 0.98, 0.72, 0.88)
+		_reticle_material.albedo_color = Color(0.35, 1.0, 0.82, 1.0)
+	elif hit_ui:
+		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, 0.75)
+		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.98)
 	elif pose_name == "palm_up":
-		_beam_material.albedo_color = Color(0.72, 0.55, 1.0, 0.45)
+		_beam_material.albedo_color = Color(0.72, 0.55, 1.0, 0.40)
 		_reticle_material.albedo_color = Color(0.78, 0.65, 1.0, 0.75)
 	elif hit_room:
-		_beam_material.albedo_color = Color(0.55, 0.65, 0.8, 0.45)
+		_beam_material.albedo_color = Color(0.55, 0.65, 0.8, 0.40 if not bare_hand_active else 0.32)
 		_reticle_material.albedo_color = Color(0.65, 0.78, 0.92, 0.70)
 	else:
-		_beam_material.albedo_color = beam_color
-		_reticle_material.albedo_color = reticle_color
+		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, 0.28 if bare_hand_active else beam_color.a)
+		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.55 if bare_hand_active else reticle_color.a)
 
 	var hit_distance := max_length
 	var hit_normal := -forward

@@ -52,6 +52,26 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _viewport == null or _surface == null:
 		return
+	if not is_visible_in_tree():
+		_active_hand = -1
+		_sync_trigger(-1)
+		_set_hovering(false)
+		return
+	var parent_node := get_parent()
+	if parent_node != null:
+		var p_dragging: bool = parent_node.has_method("is_dragging") and bool(parent_node.call("is_dragging"))
+		var p_resizing: bool = parent_node.has_method("is_resizing") and bool(parent_node.call("is_resizing"))
+		if p_dragging or p_resizing:
+			_active_hand = -1
+			_sync_trigger(-1)
+			if _poke_down:
+				_poke_down = false
+				_push_button(_last_position, false)
+			if _poke_hand >= 0 and _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+				_xr_manager.call("set_near_field_interaction", _poke_hand, false)
+			_poke_hand = -1
+			_set_hovering(false)
+			return
 	if _scroll_cooldown > 0.0:
 		_scroll_cooldown = maxf(0.0, _scroll_cooldown - delta)
 
@@ -130,6 +150,12 @@ func _resolve_finger_poke() -> Dictionary:
 	if size.x <= 0.0 or size.y <= 0.0:
 		return {}
 	for hand: int in [1, 0]:
+		if _xr_manager.has_method("is_using_bare_hand") and not bool(_xr_manager.call("is_using_bare_hand", hand)):
+			continue
+		if _xr_manager.is_grip_pressed(hand):
+			continue
+		if _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null:
+			continue
 		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
 		if not bool(tip_info.get("active", false)):
 			continue
@@ -198,7 +224,9 @@ func _sync_trigger(hand: int) -> void:
 		return
 	var pressed := false
 	if hand >= 0:
-		pressed = _xr_manager.is_trigger_pressed(hand)
+		var owned := _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null
+		if not owned:
+			pressed = _xr_manager.is_trigger_pressed(hand)
 	if pressed == _trigger_down:
 		return
 	_trigger_down = pressed

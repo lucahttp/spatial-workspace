@@ -24,6 +24,7 @@ const CARD_WIDTH := 0.19
 const CARD_HEIGHT := 0.24
 const ADD_BUTTON_DISTANCE := 0.38
 const RAY_LENGTH := 10.0
+const PINCH_DRAG_THRESHOLD := 0.022
 
 const DEFAULT_CARDS := [
 	{
@@ -70,7 +71,17 @@ var _drag_hand := -1
 var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
 var _direct_grab := false
+var _drag_via_pinch := false
 var _trigger_consumed := [false, false]
+
+# Bare-hand pinch click-vs-drag disambiguation
+var _pending_pinch_hand := -1
+var _pending_pinch_card: Node3D = null
+var _pending_pinch_group := false
+var _pending_pinch_start_pos := Vector3.ZERO
+var _pending_pinch_hit_pos := Vector3.ZERO
+var _pending_pinch_direct := false
+var _pending_pinch_depth := 0.0
 
 
 func _ready() -> void:
@@ -80,6 +91,48 @@ func _ready() -> void:
 	for data in DEFAULT_CARDS:
 		_add_card(data["id"], data["title"], data["badge"], data["summary"])
 	_layout_cards()
+	_sync_colliders_enabled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_sync_colliders_enabled()
+		if is_inside_tree() and not is_visible_in_tree():
+			_cancel_all_drag_state()
+
+
+func _set_area_enabled(area: Area3D, active: bool) -> void:
+	if area == null or not is_instance_valid(area):
+		return
+	area.collision_layer = 2 if active else 0
+	area.monitorable = active
+
+
+func _sync_colliders_enabled() -> void:
+	var active: bool = is_visible_in_tree() if is_inside_tree() else visible
+	for btn in [_prev_btn, _next_btn]:
+		if btn != null and is_instance_valid(btn):
+			_set_area_enabled(btn.get_node_or_null("Collider") as Area3D, active)
+	for card in _cards:
+		if card != null and is_instance_valid(card):
+			_set_area_enabled(card.get_node_or_null("Collider") as Area3D, active)
+	if _add_button != null and is_instance_valid(_add_button):
+		_set_area_enabled(_add_button.get_node_or_null("AddCollider") as Area3D, active and _add_button.visible)
+
+
+func _cancel_all_drag_state() -> void:
+	if _xr != null and _drag_hand >= 0:
+		if _drag_via_pinch:
+			_xr.release_pinch(_drag_hand, self)
+		else:
+			_xr.release_grip(_drag_hand, self)
+	_dragging_card = null
+	_dragging_group = false
+	_direct_grab = false
+	_drag_via_pinch = false
+	_drag_hand = -1
+	_pending_pinch_hand = -1
+	_pending_pinch_card = null
 
 
 func _setup_nav_buttons() -> void:
@@ -140,6 +193,7 @@ func _add_card(card_id: String, title: String, badge: String, summary: String) -
 		"badge": badge,
 		"summary": summary,
 	})
+	_sync_colliders_enabled()
 	return card
 
 
@@ -216,10 +270,13 @@ func _layout_cards() -> void:
 func _process(delta: float) -> void:
 	if _xr == null:
 		return
+	if not is_visible_in_tree():
+		_cancel_all_drag_state()
+		return
 	_update_add_button()
 	_check_add_button()
 	_check_nav_buttons()
-	_check_card_selection()
+	_check_card_selection_and_pinch_drag()
 
 	# Smooth navigation scroll lerp
 	_offset_index = lerpf(_offset_index, _target_offset, delta * 8.0)
@@ -236,7 +293,7 @@ func _process(delta: float) -> void:
 		card.position = card.position.lerp(target_pos, delta * 7.0)
 		card.rotation.y = lerpf(card.rotation.y, angle, delta * 7.0)
 
-	# Grip drag handling with strict ownership checks (near-field hand grab prioritized)
+	# Grip & pinch drag handling with strict ownership checks (near-field hand grab prioritized)
 	if _dragging_card == null and not _dragging_group:
 		for hand: int in [0, 1]:
 			if _xr.can_claim_grip(hand, self):
@@ -246,16 +303,22 @@ func _process(delta: float) -> void:
 				if not hit.is_empty():
 					if _xr.claim_grip(hand, self):
 						_drag_hand = hand
+						_drag_via_pinch = false
 						_begin_drag(hand, hit)
 						break
 	else:
-		if not _xr.is_grip_pressed(_drag_hand):
-			_xr.release_grip(_drag_hand, self)
+		var holding := _xr.is_trigger_pressed(_drag_hand) if _drag_via_pinch else _xr.is_grip_pressed(_drag_hand)
+		if not holding:
+			if _drag_via_pinch:
+				_xr.release_pinch(_drag_hand, self)
+			else:
+				_xr.release_grip(_drag_hand, self)
 			if _dragging_card != null:
 				_end_card_drag()
 			_dragging_card = null
 			_dragging_group = false
 			_direct_grab = false
+			_drag_via_pinch = false
 			_drag_hand = -1
 		else:
 			_update_drag(_drag_hand)
@@ -265,6 +328,20 @@ func _check_nav_buttons() -> void:
 	for hand: int in [0, 1]:
 		if _xr.is_trigger_pressed(hand):
 			if not _trigger_consumed[hand]:
+				if _xr.has_method("get_hand_index_tip_position"):
+					var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
+					if bool(tip_info.get("active", false)):
+						var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+						if _prev_btn != null and tip_pos.distance_to(_prev_btn.global_position) < 0.065:
+							_trigger_consumed[hand] = true
+							_target_offset += 1.0
+							SpatialAudioScript.play_click(get_tree(), _prev_btn.global_position)
+							return
+						elif _next_btn != null and tip_pos.distance_to(_next_btn.global_position) < 0.065:
+							_trigger_consumed[hand] = true
+							_target_offset -= 1.0
+							SpatialAudioScript.play_click(get_tree(), _next_btn.global_position)
+							return
 				var origin := _xr.get_aim_origin(hand)
 				var dir := _xr.get_aim_direction(hand)
 				if dir != Vector3.ZERO:
@@ -285,20 +362,84 @@ func _check_nav_buttons() -> void:
 			_trigger_consumed[hand] = false
 
 
-func _check_card_selection() -> void:
+func _current_hand_or_ray_point(hand: int, direct: bool, depth: float) -> Vector3:
+	if direct and _xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				return gp
+	var origin := _xr.get_aim_origin(hand)
+	var dir := _xr.get_aim_direction(hand)
+	if dir.length_squared() > 0.0001:
+		return origin + dir.normalized() * depth
+	return origin
+
+
+func _emit_card_selection(card: Node3D) -> void:
+	if card == null or not is_instance_valid(card):
+		return
+	var raw_id: String = card.name.trim_prefix("Card_")
+	for data in _card_data:
+		if data["id"] == raw_id:
+			card_selected.emit(data["id"], data["title"], data["badge"], data["summary"])
+			SpatialAudioScript.play_chime(get_tree(), card.global_position)
+			return
+
+
+func _check_card_selection_and_pinch_drag() -> void:
+	if _dragging_card != null or _dragging_group:
+		return
+
+	if _pending_pinch_hand >= 0:
+		var h := _pending_pinch_hand
+		if not _xr.is_trigger_pressed(h):
+			_trigger_consumed[h] = false
+			if _pending_pinch_card != null:
+				_emit_card_selection(_pending_pinch_card)
+			_pending_pinch_hand = -1
+			_pending_pinch_card = null
+			return
+		var cur_pt := _current_hand_or_ray_point(h, _pending_pinch_direct, _pending_pinch_depth)
+		if cur_pt.distance_to(_pending_pinch_start_pos) >= PINCH_DRAG_THRESHOLD and _xr.can_claim_pinch(h, self):
+			if _xr.claim_pinch(h, self):
+				_drag_hand = h
+				_drag_via_pinch = true
+				var drag_hit := {
+					"card": _pending_pinch_card,
+					"position": _pending_pinch_hit_pos,
+					"group": _pending_pinch_group,
+					"direct": _pending_pinch_direct,
+				}
+				_pending_pinch_hand = -1
+				_pending_pinch_card = null
+				_begin_drag(h, drag_hit)
+		return
+
 	for hand: int in [0, 1]:
 		if _xr.is_trigger_pressed(hand):
-			if not _trigger_consumed[hand]:
+			if _trigger_consumed[hand]:
+				continue
+			if _xr.is_using_bare_hand(hand):
+				if not _xr.can_claim_pinch(hand, self):
+					continue
+				var near_hit := _near_card_under_hand(hand)
+				var hit := near_hit if not near_hit.is_empty() else _hit_under_ray(hand)
+				if not hit.is_empty():
+					_pending_pinch_hand = hand
+					_pending_pinch_card = hit.get("card") as Node3D
+					_pending_pinch_group = bool(hit.get("group", false))
+					_pending_pinch_direct = bool(hit.get("direct", false))
+					_pending_pinch_hit_pos = hit["position"] as Vector3
+					_pending_pinch_depth = 0.0 if _pending_pinch_direct else maxf(_xr.get_aim_origin(hand).distance_to(_pending_pinch_hit_pos), 0.12)
+					_pending_pinch_start_pos = _current_hand_or_ray_point(hand, _pending_pinch_direct, _pending_pinch_depth)
+					return
+			else:
 				var hit := _hit_under_ray(hand)
-				if not hit.is_empty() and hit["card"] != null:
+				if not hit.is_empty() and hit.get("card") != null:
 					_trigger_consumed[hand] = true
-					var card: Node3D = hit["card"]
-					var raw_id: String = card.name.trim_prefix("Card_")
-					for data in _card_data:
-						if data["id"] == raw_id:
-							card_selected.emit(data["id"], data["title"], data["badge"], data["summary"])
-							SpatialAudioScript.play_chime(get_tree(), card.global_position)
-							return
+					_emit_card_selection(hit["card"] as Node3D)
+					return
 		else:
 			_trigger_consumed[hand] = false
 
@@ -440,6 +581,7 @@ func _update_add_button() -> void:
 			near = true
 			break
 	_add_button.visible = near
+	_set_area_enabled(_add_button.get_node_or_null("AddCollider") as Area3D, near and is_visible_in_tree())
 
 
 func _check_add_button() -> void:

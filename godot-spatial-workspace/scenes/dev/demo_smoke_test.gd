@@ -337,6 +337,12 @@ func _run_checks() -> void:
 
 	if xr_mgr != null:
 		_assert(xr_mgr.has_method("is_using_bare_hand"), "XRManager missing is_using_bare_hand")
+		_assert(xr_mgr.has_method("is_physical_controller_active"), "XRManager missing is_physical_controller_active")
+		_assert(xr_mgr.has_method("claim_pinch"), "XRManager missing claim_pinch")
+		_assert(xr_mgr.has_method("release_pinch"), "XRManager missing release_pinch")
+		_assert(xr_mgr.has_method("can_claim_pinch"), "XRManager missing can_claim_pinch")
+		_assert(xr_mgr.has_method("get_pinch_owner"), "XRManager missing get_pinch_owner")
+		_assert(xr_mgr.has_method("get_hand_debug_summary"), "XRManager missing get_hand_debug_summary")
 		_assert(xr_mgr.has_method("get_hand_grab_point"), "XRManager missing get_hand_grab_point")
 		_assert(xr_mgr.has_method("get_hand_pose_name"), "XRManager missing get_hand_pose_name")
 		_assert(xr_mgr.has_method("is_near_field_interaction"), "XRManager missing is_near_field_interaction")
@@ -348,12 +354,34 @@ func _run_checks() -> void:
 	_assert(glass_mat is ShaderMaterial, "SpatialPanel3D should bind ShaderMaterial glass shader")
 	_assert(hub_panel.find_child("DropShadow", true, false) != null, "SpatialPanel3D missing DropShadow mesh")
 	_assert(hub_panel.find_child("CornerResizer0", true, false) != null, "SpatialPanel3D missing CornerResizer0")
+	var grab_bar_area := hub_panel.find_child("GrabBarCollider", true, false) as Area3D
+	_assert(grab_bar_area != null, "SpatialPanel3D missing GrabBarCollider Area3D")
+	if grab_bar_area != null:
+		_assert(grab_bar_area.collision_layer == 2, "Visible panel GrabBarCollider must have collision_layer=2")
+	var close_orb_area := hub_panel.find_child("CloseOrbCollider", true, false) as Area3D
+	_assert(close_orb_area != null, "SpatialPanel3D missing CloseOrbCollider Area3D")
 	_assert(hub_panel.has_signal("panel_focused"), "SpatialPanel3D missing panel_focused signal")
 	hub_panel.call("set_focus_dim", true)
 	await create_timer(0.22).timeout
 	if glass_mat is ShaderMaterial:
 		_assert(float((glass_mat as ShaderMaterial).get_shader_parameter("focus_dim")) < 1.0, "set_focus_dim(true) should dim focus_dim")
 	hub_panel.call("set_focus_dim", false)
+
+	# Verify hidden spatial nodes disable their colliders (no ghost colliders blocking rays!)
+	var graph_node := main_inst.find_child("IdeaGraph3D", true, false) as Node3D
+	if graph_node != null and not graph_node.visible:
+		var graph_col := graph_node.get_node_or_null("Collider") as Area3D
+		_assert(graph_col != null and graph_col.collision_layer == 0, "Hidden IdeaGraph3D Collider must have collision_layer=0")
+	var pads_node := main_inst.find_child("SpatialPads3D", true, false) as Node3D
+	if pads_node != null and not pads_node.visible:
+		var arch_col := pads_node.find_child("ArchiveCollider", true, false) as Area3D
+		var trash_col := pads_node.find_child("TrashCollider", true, false) as Area3D
+		_assert(arch_col != null and arch_col.collision_layer == 0, "Hidden ArchiveCollider must have collision_layer=0")
+		_assert(trash_col != null and trash_col.collision_layer == 0, "Hidden TrashCollider must have collision_layer=0")
+	var studio_node := main_inst.find_child("CodeStudioPanel", true, false) as Node3D
+	if studio_node != null and not studio_node.visible:
+		var studio_col := studio_node.get_node_or_null("Collider") as Area3D
+		_assert(studio_col != null and studio_col.collision_layer == 0, "Hidden CodeStudioPanel Collider must have collision_layer=0")
 
 	_assert(note.get_node_or_null("NoteCollider") is Area3D, "SpatialNote missing NoteCollider Area3D")
 	_assert(note.has_method("is_dragging"), "SpatialNote missing is_dragging")
@@ -362,8 +390,11 @@ func _run_checks() -> void:
 	var palm_menu: Node3D = PalmMenuScript.new()
 	main_inst.add_child(palm_menu)
 	await process_frame
+	var menu_col := palm_menu.get_node_or_null("MenuCollider") as Area3D
+	_assert(menu_col != null and menu_col.collision_layer == 0, "Closed HandPalmMenu3D MenuCollider must have collision_layer=0")
 	palm_menu.call("set_menu_open", true, Transform3D(Basis.IDENTITY, Vector3(0.0, 1.3, -0.5)))
 	_assert(bool(palm_menu.call("is_menu_open")), "HandPalmMenu3D failed to open")
+	_assert(menu_col != null and menu_col.collision_layer == 2, "Open HandPalmMenu3D MenuCollider must have collision_layer=2")
 	palm_menu.call("set_menu_open", false)
 
 	main_inst.queue_free()
@@ -384,14 +415,14 @@ func _make_synthetic_hand(is_right: bool, mode: String) -> Array[Vector3]:
 	var x_sign := 1.0 if is_right else -1.0
 	var wrist := Vector3(x_sign * 0.20, 1.32, -0.35)
 	j[XRHandTracker.HAND_JOINT_WRIST] = wrist
-	j[XRHandTracker.HAND_JOINT_PALM] = wrist + Vector3(0.0, 0.0, -0.045)
+	j[XRHandTracker.HAND_JOINT_PALM] = wrist + Vector3(0.0, 0.0, -0.055)
 
-	# Thumb (idx side is -X on right palm-up, +X on left palm-up)
-	var idx_x := -0.025 if is_right else 0.025
-	j[XRHandTracker.HAND_JOINT_THUMB_METACARPAL] = wrist + Vector3(idx_x * 0.8, 0.005, -0.025)
-	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL] = wrist + Vector3(idx_x * 1.4, 0.008, -0.05)
-	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL] = wrist + Vector3(idx_x * 1.8, 0.010, -0.075)
-	j[XRHandTracker.HAND_JOINT_THUMB_TIP] = wrist + Vector3(idx_x * 2.1, 0.010, -0.10)
+	# Anatomically accurate palm-up hand: thumb/index side is +X on right hand, -X on left hand
+	var idx_x := 0.025 if is_right else -0.025
+	j[XRHandTracker.HAND_JOINT_THUMB_METACARPAL] = wrist + Vector3(idx_x * 0.9, 0.005, -0.025)
+	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL] = wrist + Vector3(idx_x * 1.5, 0.008, -0.050)
+	j[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL] = wrist + Vector3(idx_x * 1.9, 0.010, -0.075)
+	j[XRHandTracker.HAND_JOINT_THUMB_TIP] = wrist + Vector3(idx_x * 2.2, 0.010, -0.100)
 
 	var finger_metas := [
 		XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL,
@@ -401,20 +432,20 @@ func _make_synthetic_hand(is_right: bool, mode: String) -> Array[Vector3]:
 	]
 	var finger_xs := [idx_x, 0.0, -idx_x * 0.72, -idx_x * 1.40]
 	for f_idx in range(4):
-		var meta_pos := wrist + Vector3(finger_xs[f_idx], 0.0, -0.085 if f_idx == 1 else -0.08)
+		var meta_pos := wrist + Vector3(finger_xs[f_idx], 0.0, -0.035 if f_idx == 1 else -0.032)
 		var base: int = int(finger_metas[f_idx])
 		j[base] = meta_pos
 		var curl_this := (mode == "fist_grip" and f_idx >= 1)
 		if curl_this:
-			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.01)
-			j[base + 2] = meta_pos + Vector3(0.0, 0.025, -0.02)
-			j[base + 3] = meta_pos + Vector3(0.0, 0.025, 0.005)
-			j[base + 4] = meta_pos + Vector3(0.0, 0.005, 0.020)
+			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.053)
+			j[base + 2] = meta_pos + Vector3(0.0, 0.035, -0.053)
+			j[base + 3] = meta_pos + Vector3(0.0, 0.042, -0.025)
+			j[base + 4] = meta_pos + Vector3(0.0, 0.025, -0.012)
 		else:
-			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.015)
-			j[base + 2] = meta_pos + Vector3(0.0, 0.0, -0.045)
-			j[base + 3] = meta_pos + Vector3(0.0, 0.0, -0.070)
-			j[base + 4] = meta_pos + Vector3(0.0, 0.0, -0.090)
+			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.053)
+			j[base + 2] = meta_pos + Vector3(0.0, 0.0, -0.088)
+			j[base + 3] = meta_pos + Vector3(0.0, 0.0, -0.112)
+			j[base + 4] = meta_pos + Vector3(0.0, 0.0, -0.130)
 
 	if mode == "pinch":
 		j[XRHandTracker.HAND_JOINT_THUMB_TIP] = j[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] + Vector3(0.004, 0.0, 0.0)

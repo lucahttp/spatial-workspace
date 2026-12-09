@@ -82,12 +82,36 @@ var _drag_hand := -1
 var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
 var _direct_grab := false
+var _drag_via_pinch := false
 
 
 func _ready() -> void:
 	_setup_card()
 	_setup_label()
 	_setup_collider()
+	_sync_collider_enabled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_sync_collider_enabled()
+		if is_inside_tree() and not is_visible_in_tree() and _dragging:
+			var xr := _get_xr_manager()
+			if xr != null and _drag_hand >= 0:
+				xr.call("release_pinch" if _drag_via_pinch else "release_grip", _drag_hand, self)
+			_dragging = false
+			_drag_hand = -1
+			_direct_grab = false
+			_drag_via_pinch = false
+			_highlight_border(false)
+
+
+func _sync_collider_enabled() -> void:
+	if _collider == null or not is_instance_valid(_collider):
+		return
+	var active: bool = is_visible_in_tree() if is_inside_tree() else visible
+	_collider.collision_layer = 2 if active else 0
+	_collider.monitorable = active
 
 
 func _setup_collider() -> void:
@@ -108,26 +132,35 @@ func _process(delta: float) -> void:
 	var xr := _get_xr_manager()
 	if xr == null:
 		return
+	if not is_visible_in_tree():
+		return
 	if not _dragging:
 		for hand: int in [0, 1]:
-			if xr.call("can_claim_grip", hand, self):
+			var via_grip := bool(xr.call("can_claim_grip", hand, self))
+			var via_pinch := (not via_grip) and xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("can_claim_pinch") and bool(xr.call("can_claim_pinch", hand, self))
+			if via_grip or via_pinch:
 				var hit := _detect_grab_hit(xr, hand)
-				if not hit.is_empty() and xr.call("claim_grip", hand, self):
-					_dragging = true
-					_drag_hand = hand
-					_direct_grab = bool(hit.get("direct", false))
-					_drag_depth = float(hit.get("depth", 0.0))
-					var grab_pos: Vector3 = hit["position"]
-					_drag_offset = global_position - grab_pos
-					_highlight_border(true)
-					break
+				if not hit.is_empty():
+					var claimed := bool(xr.call("claim_pinch", hand, self)) if via_pinch else bool(xr.call("claim_grip", hand, self))
+					if claimed:
+						_dragging = true
+						_drag_hand = hand
+						_drag_via_pinch = via_pinch
+						_direct_grab = bool(hit.get("direct", false))
+						_drag_depth = float(hit.get("depth", 0.0))
+						var grab_pos: Vector3 = hit["position"]
+						_drag_offset = global_position - grab_pos
+						_highlight_border(true)
+						break
 		return
 
-	if not bool(xr.call("is_grip_pressed", _drag_hand)):
-		xr.call("release_grip", _drag_hand, self)
+	var holding := bool(xr.call("is_trigger_pressed", _drag_hand)) if _drag_via_pinch else bool(xr.call("is_grip_pressed", _drag_hand))
+	if not holding:
+		xr.call("release_pinch" if _drag_via_pinch else "release_grip", _drag_hand, self)
 		_dragging = false
 		_drag_hand = -1
 		_direct_grab = false
+		_drag_via_pinch = false
 		_highlight_border(false)
 		note_moved.emit(self)
 		return

@@ -39,6 +39,8 @@ var _dragging_node: Node3D = null
 var _dragging_hand := -1
 var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
+var _drag_via_pinch := false
+var _direct_grab := false
 
 
 func _ready() -> void:
@@ -46,6 +48,39 @@ func _ready() -> void:
 	_idea_graph = get_node_or_null(idea_graph_path) as Node3D
 	_setup_archive_pedestal()
 	_setup_trash_pedestal()
+	_sync_colliders_enabled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_sync_colliders_enabled()
+		if is_inside_tree() and not is_visible_in_tree():
+			_cancel_pad_drag()
+
+
+func _set_area_enabled(area: Area3D, active: bool) -> void:
+	if area == null or not is_instance_valid(area):
+		return
+	area.collision_layer = 2 if active else 0
+	area.monitorable = active
+
+
+func _sync_colliders_enabled() -> void:
+	var active: bool = is_visible_in_tree() if is_inside_tree() else visible
+	_set_area_enabled(_archive_collider, active)
+	_set_area_enabled(_trash_collider, active)
+
+
+func _cancel_pad_drag() -> void:
+	if _dragging_node != null and _xr != null and _dragging_hand >= 0:
+		if _drag_via_pinch:
+			_xr.release_pinch(_dragging_hand, self)
+		else:
+			_xr.release_grip(_dragging_hand, self)
+	_dragging_node = null
+	_dragging_hand = -1
+	_drag_via_pinch = false
+	_direct_grab = false
 
 
 func _setup_archive_pedestal() -> void:
@@ -199,14 +234,33 @@ func _setup_trash_pedestal() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	_update_droplets(delta)
+	if not is_visible_in_tree():
+		_cancel_pad_drag()
+		return
 	# Levitating paper animation
 	if _archive_paper != null:
 		_archive_paper.position.y = 0.025 + sin(_time * 2.2) * 0.005
 	# Spinning trash ring
 	if _trash_ring != null:
 		_trash_ring.rotation.y += delta * 0.8
-	_update_droplets(delta)
 	_handle_drag()
+
+
+func _detect_near_pad(hand: int) -> Dictionary:
+	if _xr == null or not _xr.has_method("get_hand_grab_point"):
+		return {}
+	var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+	if not bool(grab_info.get("active", false)):
+		return {}
+	var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+	if gp == Vector3.ZERO:
+		return {}
+	if _archive_node != null and gp.distance_to(_archive_node.global_position) <= 0.18:
+		return {"node": _archive_node, "position": gp, "direct": true}
+	if _trash_node != null and gp.distance_to(_trash_node.global_position) <= 0.18:
+		return {"node": _trash_node, "position": gp, "direct": true}
+	return {}
 
 
 func _handle_drag() -> void:
@@ -214,36 +268,64 @@ func _handle_drag() -> void:
 		return
 	if _dragging_node == null:
 		for hand: int in [0, 1]:
-			if _xr.can_claim_grip(hand, self):
-				var origin := _xr.get_aim_origin(hand)
-				var dir := _xr.get_aim_direction(hand)
-				if dir != Vector3.ZERO:
-					var hit := _raycast(origin, origin + dir * 10.0)
-					if not hit.is_empty():
-						var col: Object = hit.get("collider")
-						if col == _archive_collider and _xr.claim_grip(hand, self):
-							_start_drag(_archive_node, hand, origin, hit.get("position"))
-							break
-						elif col == _trash_collider and _xr.claim_grip(hand, self):
-							_start_drag(_trash_node, hand, origin, hit.get("position"))
+			var via_grip := _xr.can_claim_grip(hand, self)
+			var via_pinch := (not via_grip) and _xr.is_using_bare_hand(hand) and _xr.can_claim_pinch(hand, self)
+			if not via_grip and not via_pinch:
+				continue
+			var near_hit := _detect_near_pad(hand)
+			if not near_hit.is_empty():
+				var claimed := _xr.claim_pinch(hand, self) if via_pinch else _xr.claim_grip(hand, self)
+				if claimed:
+					_start_drag(near_hit["node"] as Node3D, hand, near_hit["position"] as Vector3, near_hit["position"] as Vector3, true, via_pinch)
+					break
+			var origin := _xr.get_aim_origin(hand)
+			var dir := _xr.get_aim_direction(hand)
+			if dir != Vector3.ZERO:
+				var hit := _raycast(origin, origin + dir * 10.0)
+				if not hit.is_empty():
+					var col: Object = hit.get("collider")
+					var target_node: Node3D = null
+					if col == _archive_collider:
+						target_node = _archive_node
+					elif col == _trash_collider:
+						target_node = _trash_node
+					if target_node != null:
+						var claimed := _xr.claim_pinch(hand, self) if via_pinch else _xr.claim_grip(hand, self)
+						if claimed:
+							_start_drag(target_node, hand, origin, hit.get("position") as Vector3, false, via_pinch)
 							break
 	else:
-		if not _xr.is_grip_pressed(_dragging_hand):
-			_xr.release_grip(_dragging_hand, self)
+		var holding := _xr.is_trigger_pressed(_dragging_hand) if _drag_via_pinch else _xr.is_grip_pressed(_dragging_hand)
+		if not holding:
+			if _drag_via_pinch:
+				_xr.release_pinch(_dragging_hand, self)
+			else:
+				_xr.release_grip(_dragging_hand, self)
 			_dragging_node = null
 			_dragging_hand = -1
+			_drag_via_pinch = false
+			_direct_grab = false
 			SpatialAudioScript.play_release(get_tree(), global_position)
 		else:
+			if _direct_grab and _xr.has_method("get_hand_grab_point"):
+				var grab_info: Dictionary = _xr.call("get_hand_grab_point", _dragging_hand)
+				if bool(grab_info.get("active", false)):
+					var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+					if gp != Vector3.ZERO:
+						_dragging_node.global_position = gp + _drag_offset
+						return
 			var origin := _xr.get_aim_origin(_dragging_hand)
 			var dir := _xr.get_aim_direction(_dragging_hand)
 			if dir != Vector3.ZERO:
 				_dragging_node.global_position = origin + dir * _drag_depth + _drag_offset
 
 
-func _start_drag(node: Node3D, hand: int, origin: Vector3, hit_pos: Vector3) -> void:
+func _start_drag(node: Node3D, hand: int, origin: Vector3, hit_pos: Vector3, direct: bool = false, via_pinch: bool = false) -> void:
 	_dragging_node = node
 	_dragging_hand = hand
-	_drag_depth = origin.distance_to(hit_pos)
+	_direct_grab = direct
+	_drag_via_pinch = via_pinch
+	_drag_depth = 0.0 if direct else maxf(origin.distance_to(hit_pos), 0.12)
 	_drag_offset = node.global_position - hit_pos
 	SpatialAudioScript.play_grab(get_tree(), hit_pos)
 

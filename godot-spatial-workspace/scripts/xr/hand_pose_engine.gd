@@ -9,11 +9,15 @@ extends RefCounted
 
 const JOINT_COUNT := 26
 const PINCH_PRESS_NORM := 0.34
-const PINCH_RELEASE_NORM := 0.44
-const MIDDLE_PINCH_PRESS_NORM := 0.35
-const MIDDLE_PINCH_RELEASE_NORM := 0.44
-const GRIP_CURL_PRESS := 0.62
-const GRIP_CURL_RELEASE := 0.45
+const PINCH_RELEASE_NORM := 0.46
+const PINCH_ABS_PRESS_M := 0.028
+const PINCH_ABS_RELEASE_M := 0.044
+const MIDDLE_PINCH_PRESS_NORM := 0.36
+const MIDDLE_PINCH_RELEASE_NORM := 0.47
+const GRIP_CURL_PRESS := 0.54
+const GRIP_CURL_RELEASE := 0.38
+const GRIP_TIP_PALM_NORM_PRESS := 0.92
+const GRIP_TIP_PALM_NORM_RELEASE := 1.12
 const PALM_UP_HOLD_SEC := 0.32
 const PALM_UP_RELEASE_SEC := 0.20
 const BIMANUAL_HOLD_SEC := 0.65
@@ -31,16 +35,16 @@ var _bimanual_cooldown: float = 0.0
 
 static func compute_palm_span(joints: Array[Vector3]) -> float:
 	if joints.size() < JOINT_COUNT:
-		return 0.085
+		return 0.088
 	var wrist := joints[XRHandTracker.HAND_JOINT_WRIST]
-	var mid_meta := joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL]
-	var span := wrist.distance_to(mid_meta)
+	var mid_prox := joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL]
+	var span := wrist.distance_to(mid_prox)
 	if span < 0.01:
-		return 0.085
-	return clampf(span, 0.055, 0.13)
+		return 0.088
+	return clampf(span, 0.060, 0.13)
 
 
-static func compute_finger_curl(joints: Array[Vector3], proximal: int, intermediate: int, distal: int, tip: int) -> float:
+static func compute_finger_curl(joints: Array[Vector3], proximal: int, intermediate: int, distal: int, tip: int, metacarpal: int = -1) -> float:
 	if joints.size() < JOINT_COUNT:
 		return 0.0
 	var d0 := joints[intermediate] - joints[proximal]
@@ -54,6 +58,13 @@ static func compute_finger_curl(joints: Array[Vector3], proximal: int, intermedi
 	var bend1 := clampf((1.0 - v0.dot(v1)) * 0.5, 0.0, 1.0)
 	var bend2 := clampf((1.0 - v1.dot(v2)) * 0.5, 0.0, 1.0)
 	var bend_overall := clampf((1.0 - v0.dot(v2)) * 0.5, 0.0, 1.0)
+	if metacarpal >= 0:
+		var d_meta := joints[proximal] - joints[metacarpal]
+		if d_meta.length_squared() >= 1e-6:
+			var v_meta := d_meta.normalized()
+			var bend0 := clampf((1.0 - v_meta.dot(v0)) * 0.5, 0.0, 1.0)
+			var bend_meta_tip := clampf((1.0 - v_meta.dot(v2)) * 0.5, 0.0, 1.0)
+			return clampf(bend0 * 0.25 + bend1 * 0.45 + bend2 * 0.35 + bend_meta_tip * 0.30, 0.0, 1.0)
 	return clampf((bend1 + bend2) * 0.65 + bend_overall * 0.45, 0.0, 1.0)
 
 
@@ -61,9 +72,9 @@ static func compute_palm_normal(joints: Array[Vector3], is_right: bool) -> Vecto
 	if joints.size() < JOINT_COUNT:
 		return Vector3.UP
 	var wrist := joints[XRHandTracker.HAND_JOINT_WRIST]
-	var v_index := joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL] - wrist
-	var v_pinky := joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL] - wrist
-	var raw_cross := v_pinky.cross(v_index) if is_right else v_index.cross(v_pinky)
+	var v_index := joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] - wrist
+	var v_pinky := joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL] - wrist
+	var raw_cross := v_index.cross(v_pinky) if is_right else v_pinky.cross(v_index)
 	if raw_cross.length_squared() < 1e-8:
 		return Vector3.UP
 	return raw_cross.normalized()
@@ -72,7 +83,8 @@ static func compute_palm_normal(joints: Array[Vector3], is_right: bool) -> Vecto
 static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is_right: bool) -> Dictionary:
 	if joints.size() < JOINT_COUNT:
 		return {
-			"palm_span": 0.085,
+			"palm_span": 0.088,
+			"pinch_index_dist": 1.0,
 			"pinch_index_norm": 1.0,
 			"pinch_strength": 0.0,
 			"pinch_middle_norm": 1.0,
@@ -81,8 +93,10 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 			"ring_curl": 0.0,
 			"pinky_curl": 0.0,
 			"grip_curl_avg": 0.0,
+			"tips_near_palm_avg": 2.0,
 			"palm_pos": Vector3.ZERO,
 			"palm_normal": Vector3.UP,
+			"index_tip": Vector3.ZERO,
 			"pinch_point": Vector3.ZERO,
 			"grab_point": Vector3.ZERO,
 			"is_pinch_index": false,
@@ -98,50 +112,67 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 	var thumb_tip := joints[XRHandTracker.HAND_JOINT_THUMB_TIP]
 	var index_tip := joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
 	var middle_tip := joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP]
+	var ring_tip := joints[XRHandTracker.HAND_JOINT_RING_FINGER_TIP]
+	var pinky_tip := joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP]
 
-	var pinch_index_norm := thumb_tip.distance_to(index_tip) / palm_span
+	var pinch_index_dist := thumb_tip.distance_to(index_tip)
+	var pinch_index_norm := pinch_index_dist / palm_span
 	var pinch_middle_norm := thumb_tip.distance_to(middle_tip) / palm_span
-	var pinch_strength := 1.0 - smoothstep(0.24, 0.58, pinch_index_norm)
+	var pinch_strength := maxf(
+		1.0 - smoothstep(0.24, 0.60, pinch_index_norm),
+		1.0 - smoothstep(0.018, 0.052, pinch_index_dist)
+	)
 
 	var index_curl := compute_finger_curl(
 		joints,
 		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL,
 		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE,
 		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL,
-		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL
 	)
 	var middle_curl := compute_finger_curl(
 		joints,
 		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL,
 		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_INTERMEDIATE,
 		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_DISTAL,
-		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL
 	)
 	var ring_curl := compute_finger_curl(
 		joints,
 		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_PROXIMAL,
 		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_INTERMEDIATE,
 		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_DISTAL,
-		XRHandTracker.HAND_JOINT_RING_FINGER_TIP
+		XRHandTracker.HAND_JOINT_RING_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL
 	)
 	var pinky_curl := compute_finger_curl(
 		joints,
 		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL,
 		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_INTERMEDIATE,
 		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL,
-		XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL
 	)
 	var grip_curl_avg := (middle_curl + ring_curl + pinky_curl) / 3.0
 
 	var palm_pos := joints[XRHandTracker.HAND_JOINT_PALM]
+	var d_mid := middle_tip.distance_to(palm_pos) / palm_span
+	var d_ring := ring_tip.distance_to(palm_pos) / palm_span
+	var d_pinky := pinky_tip.distance_to(palm_pos) / palm_span
+	var tips_near_palm_avg := (d_mid + d_ring + d_pinky) / 3.0
+
 	var palm_normal := compute_palm_normal(joints, is_right)
 	var pinch_point := (thumb_tip + index_tip) * 0.5
-	var grab_point := palm_pos.lerp(pinch_point, 0.45)
+	var grab_point := palm_pos.lerp(pinch_point, 0.55)
 
-	var is_pinch_index := pinch_index_norm < PINCH_PRESS_NORM
+	var is_pinch_index := (pinch_index_norm < PINCH_PRESS_NORM) or (pinch_index_dist <= PINCH_ABS_PRESS_M)
 	var is_pinch_middle := pinch_middle_norm < MIDDLE_PINCH_PRESS_NORM and not is_pinch_index
-	var is_fist_grip := (grip_curl_avg > GRIP_CURL_PRESS and index_curl < 0.55) or (
-		middle_curl > GRIP_CURL_PRESS and ring_curl > GRIP_CURL_PRESS and pinky_curl > GRIP_CURL_PRESS
+	var is_fist_grip := (
+		(grip_curl_avg > GRIP_CURL_PRESS and index_curl < 0.65)
+		or (middle_curl > GRIP_CURL_PRESS and ring_curl > GRIP_CURL_PRESS and pinky_curl > GRIP_CURL_PRESS)
+		or (tips_near_palm_avg < GRIP_TIP_PALM_NORM_PRESS and not is_pinch_index)
 	)
 	var is_point_poke := index_curl < 0.30 and middle_curl > 0.50 and ring_curl > 0.50 and not is_pinch_index
 	var is_open_palm := (
@@ -168,6 +199,7 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 
 	return {
 		"palm_span": palm_span,
+		"pinch_index_dist": pinch_index_dist,
 		"pinch_index_norm": pinch_index_norm,
 		"pinch_strength": pinch_strength,
 		"pinch_middle_norm": pinch_middle_norm,
@@ -176,8 +208,10 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 		"ring_curl": ring_curl,
 		"pinky_curl": pinky_curl,
 		"grip_curl_avg": grip_curl_avg,
+		"tips_near_palm_avg": tips_near_palm_avg,
 		"palm_pos": palm_pos,
 		"palm_normal": palm_normal,
+		"index_tip": index_tip,
 		"pinch_point": pinch_point,
 		"grab_point": grab_point,
 		"is_pinch_index": is_pinch_index,
@@ -197,22 +231,28 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 	var is_right := hand == 1
 	var snap: Dictionary = evaluate_pose_snapshot(joints, head_pos, is_right)
 
+	var pinch_index_dist: float = float(snap.get("pinch_index_dist", 1.0))
 	var pinch_index_norm: float = float(snap.get("pinch_index_norm", 1.0))
 	var next_trigger := _trigger_down[hand]
-	if not next_trigger and pinch_index_norm < PINCH_PRESS_NORM:
+	if not next_trigger and bool(snap.get("is_pinch_index", false)):
 		next_trigger = true
-	elif next_trigger and pinch_index_norm > PINCH_RELEASE_NORM:
+	elif next_trigger and pinch_index_norm > PINCH_RELEASE_NORM and pinch_index_dist >= PINCH_ABS_RELEASE_M:
 		next_trigger = false
 	_trigger_down[hand] = next_trigger
 
 	var is_fist: bool = bool(snap.get("is_fist_grip", false))
 	var is_mid_pinch: bool = bool(snap.get("is_pinch_middle", false))
 	var grip_curl_avg: float = float(snap.get("grip_curl_avg", 0.0))
+	var tips_near_palm_avg: float = float(snap.get("tips_near_palm_avg", 2.0))
 	var pinch_middle_norm: float = float(snap.get("pinch_middle_norm", 1.0))
 	var next_grip := _grip_down[hand]
 	if not next_grip and (is_fist or is_mid_pinch):
 		next_grip = true
-	elif next_grip and not (grip_curl_avg > GRIP_CURL_RELEASE or (pinch_middle_norm < MIDDLE_PINCH_RELEASE_NORM and not next_trigger)):
+	elif next_grip and not (
+		grip_curl_avg > GRIP_CURL_RELEASE
+		or (tips_near_palm_avg < GRIP_TIP_PALM_NORM_RELEASE and not next_trigger)
+		or (pinch_middle_norm < MIDDLE_PINCH_RELEASE_NORM and not next_trigger)
+	):
 		next_grip = false
 	_grip_down[hand] = next_grip
 
