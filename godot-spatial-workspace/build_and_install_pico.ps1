@@ -57,7 +57,7 @@ if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
     New-Item -ItemType Directory -Force -Path $BuildsDir | Out-Null
 
     Write-Host "=== 1/4 Importando recursos Godot 4.7.2 ==="
-    & $GodotExe --headless --path $PSScriptRoot --import --quit
+    & $GodotExe --headless --xr-mode off --path $PSScriptRoot --import --quit
     if ($LASTEXITCODE -ne 0) {
         throw "Godot --import fallo con codigo $LASTEXITCODE"
     }
@@ -79,7 +79,7 @@ if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
             Set-Content -Path $ManifestPath -Value $ManifestText -Encoding UTF8 -NoNewline
         }
     }
-    & $GodotExe --headless --verbose --path $PSScriptRoot --export-debug "PICO 4 Ultra" $ApkPath
+    & $GodotExe --headless --xr-mode off --verbose --path $PSScriptRoot --export-debug "PICO 4 Ultra" $ApkPath
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ApkPath)) {
         throw "Godot --export-debug fallo con codigo $LASTEXITCODE"
     }
