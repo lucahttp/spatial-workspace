@@ -117,10 +117,10 @@ adb shell mkdir -p /sdcard/Android/data/com.spatialworkspace.pico/files/ 2>/dev/
 adb push "$TEMP_JSON" /sdcard/Android/data/com.spatialworkspace.pico/files/live_model_config.json 2>/dev/null || true
 
 echo "✅ ¡Listo! Secretos cargados exitosamente en PICO 4 Ultra."
-echo "   • MiniMax: sk-cp-YMCh..."
-echo "   • Azure OpenAI (porestonomecomprounabuenagpu): 9f0fYUQn..."
-echo "   • Azure OpenAI (lucasain-1392): GCjb0wYn..."
-echo "   • Azure OpenAI (lucasain-0682): 5xgo9xvk..."
+echo "   • MiniMax: $([ -n "$MINIMAX_KEY" ] && echo '[configurado]' || echo '[vacío]')"
+echo "   • Azure OpenAI (GPU): $([ -n "$AZURE_KEY_GPU" ] && echo '[configurado]' || echo '[vacío]')"
+echo "   • Azure OpenAI (1392): $([ -n "$AZURE_KEY_1392" ] && echo '[configurado]' || echo '[vacío]')"
+echo "   • Azure OpenAI (0682): $([ -n "$AZURE_KEY_0682" ] && echo '[configurado]' || echo '[vacío]')"
 echo "   • /sdcard/spatial_workspace_secrets.json"
 echo "   • user://live_model_config.json"
 echo ""

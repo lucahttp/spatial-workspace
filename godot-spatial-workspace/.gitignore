@@ -15,3 +15,11 @@ secrets.json
 spatial_secrets.json
 spatial_workspace_secrets.json
 live_model_config.json
+*_secrets.json
+orchestrator_api_config.json
+live_interaction_profile.json
+spatial_settings.json
+*.keystore
+*.jks
+*.pem
+*.key
