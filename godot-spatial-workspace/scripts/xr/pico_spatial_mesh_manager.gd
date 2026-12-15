@@ -7,6 +7,12 @@ extends Node3D
 ## Intentionally avoids static type annotations to `OpenXRBdSpatialSensingExtension`
 ## so Desktop, Meta Quest, and visionOS builds parse cleanly when the PICO
 ## extension is not loaded.
+##
+## The live path never rebuilds the scene on the main thread in bursts: block
+## updates are queued, sorted by camera distance and applied under a strict
+## per-frame budget (<= 2 ms, at most 2 blocks per frame). Collision starts as a
+## cheap `BoxShape3D` proxy while scanning and is upgraded to a
+## `ConcavePolygonShape3D` only after the scan is frozen, one block per frame.
 
 signal mesh_started()
 signal first_mesh_received()
@@ -19,19 +25,54 @@ enum VisualMode {
 	RESKIN = 2,
 }
 
+## Lifecycle of the live room scan.
+enum ScanState {
+	IDLE,
+	SCANNING,
+	FROZEN,
+	PARTIAL,
+	DEGRADED,
+}
+
 const SPATIAL_DATA_PERMISSION := "com.picovr.permission.SPATIAL_DATA"
+
+# --- Frame budgets & quick-scan policy -------------------------------------
+## Wall-clock budget for mesh block application per frame.
+const FRAME_MESH_BUDGET_MS := 2.0
+## Hard cap of mesh blocks rebuilt in a single frame.
+const MAX_BLOCKS_PER_FRAME := 2
+## Blocks above this triangle count never get a concave collision shape.
+const MAX_COLLISION_TRIS := 5000
+## Only blocks closer than this (metres, to the active camera) get real colliders.
+const MAX_COLLISION_DIST_M := 1.5
+## Mesh query cadence while actively scanning.
+const DEFAULT_SCAN_QUERY_INTERVAL_MS := 300
+## Mesh query cadence once the room is frozen.
+const DEFAULT_IDLE_QUERY_INTERVAL_MS := 500
+## Coverage at which a running scan freezes automatically.
+const AUTO_FREEZE_COVERAGE := 0.70
+## Minimum room blocks expected by `get_scan_coverage()`.
+const SCAN_TARGET_BLOCKS := 12
+## LOD forced while quick scanning (LOD_COARSE = 80 tris/m²).
+const SCAN_QUICK_LOD := 0
+## Wall-clock budget for the deferred concave collision build.
+const COLLISION_FRAME_BUDGET_MS := 1.5
+## Vertex inflation (metres) of the occlusion shader to kill Z-fighting.
+const OCCLUSION_INFLATE_M := 0.012
 
 ## Offline demo generator. It replaces the PICO extension with a procedural
 ## semantic room so the whole pipeline can be exercised on a Desktop build.
 const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.gd")
 
 @export var visual_mode: VisualMode = VisualMode.OCCLUSION
-@export_range(0, 2, 1) var mesh_lod: int = 1
+@export_range(0, 2, 1) var mesh_lod: int = 0
 @export var enable_semantics: bool = true
 @export var align_semantic_with_vertex: bool = true
 @export var enable_collision: bool = true
 @export var keep_out_of_range_blocks: bool = false
-@export var auto_start: bool = true
+## Live scanning starts on explicit intent (`start_quick_scan`, panel button or
+## the demo room), never on session boot.
+@export var auto_start: bool = false
 @export var reskin_material: Material = null
 
 var _ext: Object = null
@@ -45,6 +86,14 @@ var _first_mesh_emitted := false
 var _waiting_for_permission := false
 var _retry_timer: Timer = null
 var _demo_mode := false
+var _scan_state: ScanState = ScanState.IDLE
+var _scan_timer: Timer = null
+var _pending_mesh_queue: Dictionary = {}
+var _pending_collision_queue: Dictionary = {}
+var _mesh_signature_cache: Dictionary = {}
+var _last_mesh_ms := 0.0
+var _last_collision_ms := 0.0
+var _peak_frame_ms := 0.0
 
 
 func _ready() -> void:
@@ -71,6 +120,18 @@ func _exit_tree() -> void:
 		if _mesh_active:
 			_ext.call("stop_spatial_mesh")
 			_mesh_active = false
+	_stop_scan_timer()
+	_pending_mesh_queue.clear()
+	_pending_collision_queue.clear()
+
+
+func _process(_delta: float) -> void:
+	if _demo_mode:
+		return
+	_process_mesh_queue()
+	_process_collision_queue()
+	if _scan_state == ScanState.SCANNING and get_scan_coverage() >= AUTO_FREEZE_COVERAGE:
+		freeze_scanning()
 
 
 func is_supported() -> bool:
@@ -96,13 +157,14 @@ func set_demo_mode(enabled: bool) -> void:
 		_mesh_active = false
 		_start_requested = false
 		clear_meshes()
-		mesh_lod = 0
+		mesh_lod = SCAN_QUICK_LOD
 		visual_mode = VisualMode.SEMANTIC_DEBUG
 		start_demo_mesh()
 	else:
 		clear_meshes()
 		_mesh_active = false
 		_start_requested = false
+		_scan_state = ScanState.IDLE
 		visual_mode = VisualMode.OCCLUSION
 		if _ext != null and auto_start and is_supported():
 			_try_start_spatial_mesh()
@@ -110,17 +172,21 @@ func set_demo_mode(enabled: bool) -> void:
 
 ## Builds the procedural demo room and feeds it through the regular block
 ## pipeline, so the resulting scene graph is identical to a live capture.
+## The demo blocks are applied synchronously: tests and the demo tour rely on
+## the scene tree containing every block right after this call returns.
 func start_demo_mesh(lod: int = -1) -> void:
 	if not _demo_mode:
 		return
 	if lod >= 0:
 		mesh_lod = clampi(lod, 0, 2)
+	_stop_scan_timer()
 	clear_meshes()
 	var blocks: Array[Dictionary] = DemoSimulator.generate_demo_mesh_blocks(mesh_lod)
 	for i in range(blocks.size()):
 		var block: Dictionary = blocks[i]
 		_on_mesh_block_updated(String(block["uuid"]), block)
 	_mesh_active = true
+	_scan_state = ScanState.FROZEN if _has_sufficient_blocks() else ScanState.PARTIAL
 	mesh_started.emit()
 	snapshot_updated.emit(blocks.size(), blocks.size(), 0)
 
@@ -131,6 +197,7 @@ func stop_demo_mesh() -> void:
 		return
 	clear_meshes()
 	_mesh_active = false
+	_scan_state = ScanState.IDLE
 
 
 func is_active() -> bool:
@@ -151,6 +218,79 @@ func get_lod() -> int:
 
 func is_scanning_active() -> bool:
 	return _mesh_active
+
+
+## `"idle"`, `"scanning"`, `"frozen"`, `"partial"` or `"degraded"`.
+func get_scan_state() -> String:
+	match _scan_state:
+		ScanState.SCANNING:
+			return "scanning"
+		ScanState.FROZEN:
+			return "frozen"
+		ScanState.PARTIAL:
+			return "partial"
+		ScanState.DEGRADED:
+			return "degraded"
+		_:
+			return "idle"
+
+
+## Room coverage in the `0.0 .. 1.0` range: active blocks against the ~12 block
+## target plus presence of floor, walls and a table.
+func get_scan_coverage() -> float:
+	var room_blocks := 0
+	var has_floor := false
+	var has_walls := false
+	var has_table := false
+	for uuid in _blocks.keys():
+		var entry: Dictionary = _blocks[uuid]
+		if bool(entry.get("is_human", false)):
+			continue
+		room_blocks += 1
+		var label := String(entry.get("dominant_semantic_name", "")).to_lower()
+		if label.contains("floor"):
+			has_floor = true
+		if label.contains("wall"):
+			has_walls = true
+		if label.contains("table"):
+			has_table = true
+	var presence := 0.0
+	if has_floor:
+		presence += 1.0
+	if has_walls:
+		presence += 1.0
+	if has_table:
+		presence += 1.0
+	presence /= 3.0
+	var count_ratio := clampf(float(room_blocks) / float(SCAN_TARGET_BLOCKS), 0.0, 1.0)
+	return clampf(count_ratio * 0.8 + presence * 0.2, 0.0, 1.0)
+
+
+## Starts a guided quick scan: LOD_COARSE, 300 ms queries, cheap box colliders
+## and an automatic freeze after `duration_sec` (or sooner when coverage >= 70%).
+func start_quick_scan(duration_sec: float = 10.0) -> void:
+	if _demo_mode:
+		start_demo_mesh(SCAN_QUICK_LOD)
+		return
+	if _ext == null:
+		_scan_state = ScanState.DEGRADED
+		return
+	mesh_lod = SCAN_QUICK_LOD
+	_pending_collision_queue.clear()
+	set_query_interval_ms(DEFAULT_SCAN_QUERY_INTERVAL_MS)
+	_ext.call("set_keep_out_of_range_blocks", keep_out_of_range_blocks)
+	_start_requested = false
+	_scan_state = ScanState.SCANNING
+	_try_start_spatial_mesh()
+	_start_scan_timer(duration_sec)
+
+
+## Sets the minimum interval between PICO mesh queries, when the extension is
+## loaded. It is a no-op on Desktop.
+func set_query_interval_ms(ms: int) -> void:
+	if _ext == null:
+		return
+	_ext.call("set_min_query_interval_ms", clampi(ms, 16, 5000))
 
 
 func set_lod(lod: int) -> void:
@@ -175,6 +315,7 @@ func start_scanning() -> void:
 	if _ext == null or not is_supported():
 		return
 	_start_requested = false
+	_scan_state = ScanState.SCANNING
 	_try_start_spatial_mesh()
 
 
@@ -186,16 +327,25 @@ func set_visual_mode(mode: VisualMode) -> void:
 		var mesh_inst: MeshInstance3D = entry["mesh_instance"]
 		if is_instance_valid(mesh_inst):
 			mesh_inst.material_override = mat
+		_apply_block_visibility(entry, bool(entry.get("is_human", false)))
 
 
+## Freezes the live scan: stops the provider, keeps out-of-range blocks, drops
+## the query cadence to the idle interval and defers real colliders to the
+## frame budget queue.
 func freeze_scanning() -> void:
+	_stop_scan_timer()
 	if _demo_mode:
+		_scan_state = ScanState.FROZEN if _has_sufficient_blocks() else ScanState.PARTIAL
 		return
-	if _ext == null:
-		return
-	_ext.call("set_keep_out_of_range_blocks", true)
-	_ext.call("stop_spatial_mesh")
+	if _ext != null:
+		_ext.call("set_keep_out_of_range_blocks", true)
+		_ext.call("stop_spatial_mesh")
+		set_query_interval_ms(DEFAULT_IDLE_QUERY_INTERVAL_MS)
 	_mesh_active = false
+	_start_requested = false
+	_scan_state = ScanState.FROZEN if _has_sufficient_blocks() else ScanState.PARTIAL
+	_queue_frozen_collisions()
 
 
 func resume_scanning() -> void:
@@ -204,8 +354,11 @@ func resume_scanning() -> void:
 		return
 	if _ext == null:
 		return
+	_pending_collision_queue.clear()
+	set_query_interval_ms(DEFAULT_SCAN_QUERY_INTERVAL_MS)
 	_ext.call("set_keep_out_of_range_blocks", keep_out_of_range_blocks)
 	_start_requested = false
+	_scan_state = ScanState.SCANNING
 	_try_start_spatial_mesh()
 
 
@@ -216,6 +369,9 @@ func clear_meshes() -> void:
 		if is_instance_valid(root_node):
 			root_node.queue_free()
 	_blocks.clear()
+	_pending_mesh_queue.clear()
+	_pending_collision_queue.clear()
+	_mesh_signature_cache.clear()
 	_first_mesh_emitted = false
 	if _ext != null and not _demo_mode:
 		_ext.call("clear_mesh_cache")
@@ -267,6 +423,13 @@ func get_stats() -> Dictionary:
 		"mesh_active": _mesh_active,
 		"extension": diag,
 		"demo_mode": _demo_mode,
+		"last_mesh_ms": _last_mesh_ms,
+		"last_collision_ms": _last_collision_ms,
+		"peak_frame_ms": _peak_frame_ms,
+		"queued_blocks": _pending_mesh_queue.size(),
+		"pending_collisions": _pending_collision_queue.size(),
+		"scan_state": get_scan_state(),
+		"coverage_ratio": get_scan_coverage(),
 	}
 
 
@@ -299,7 +462,11 @@ func _disconnect_extension_signals() -> void:
 func _on_ext_mesh_block_updated(uuid: String, block_data: Dictionary) -> void:
 	if _demo_mode:
 		return
-	_on_mesh_block_updated(uuid, block_data)
+	if not _mesh_block_changed(uuid, block_data):
+		return
+	# Never rebuild the scene graph on the extension callback: the snapshot may
+	# contain dozens of blocks and would blow the frame budget.
+	_pending_mesh_queue[uuid] = block_data
 
 
 func _on_ext_mesh_block_removed(uuid: String) -> void:
@@ -318,13 +485,17 @@ func _on_xr_session_ready() -> void:
 	if _demo_mode:
 		return
 	if auto_start and is_supported():
+		set_query_interval_ms(DEFAULT_SCAN_QUERY_INTERVAL_MS)
 		_try_start_spatial_mesh()
+	else:
+		set_query_interval_ms(DEFAULT_IDLE_QUERY_INTERVAL_MS)
 
 
 func _try_start_spatial_mesh() -> void:
 	if _ext == null or _start_requested:
 		return
 	if not is_supported():
+		_scan_state = ScanState.DEGRADED
 		return
 
 	if OS.has_feature("android") and not _has_spatial_data_permission():
@@ -335,9 +506,12 @@ func _try_start_spatial_mesh() -> void:
 	var ok := bool(_ext.call("start_spatial_mesh", mesh_lod, enable_semantics, align_semantic_with_vertex))
 	if not ok:
 		_start_requested = false
+		_scan_state = ScanState.DEGRADED
 		var err_msg := String(_ext.call("get_last_error"))
 		push_warning("PicoSpatialMeshManager: " + err_msg)
 		error_reported.emit(err_msg)
+	elif _scan_state != ScanState.FROZEN and _scan_state != ScanState.PARTIAL:
+		_scan_state = ScanState.SCANNING
 
 
 func _has_spatial_data_permission() -> bool:
@@ -374,6 +548,7 @@ func _on_android_permission_result(permission: String, granted: bool) -> void:
 	else:
 		var msg := "User denied com.picovr.permission.SPATIAL_DATA; PICO live spatial mesh disabled."
 		push_warning("PicoSpatialMeshManager: " + msg)
+		_scan_state = ScanState.DEGRADED
 		error_reported.emit(msg)
 
 
@@ -390,10 +565,13 @@ func _on_provider_started(provider_kind: String, success: bool, xr_result: int) 
 		return
 	if success:
 		_mesh_active = true
+		if _scan_state != ScanState.FROZEN and _scan_state != ScanState.PARTIAL:
+			_scan_state = ScanState.SCANNING
 		mesh_started.emit()
 	else:
 		_start_requested = false
 		_mesh_active = false
+		_scan_state = ScanState.DEGRADED
 		var msg := "Failed to start PICO mesh provider (XrResult=%d): %s" % [xr_result, String(_ext.call("get_last_error"))]
 		push_warning("PicoSpatialMeshManager: " + msg)
 		error_reported.emit(msg)
@@ -437,18 +615,16 @@ func _on_mesh_block_updated(uuid: String, block_data: Dictionary) -> void:
 	if mesh != null:
 		mesh_instance.mesh = mesh
 
-	if enable_collision and block_data.has("collision_faces"):
-		var faces: PackedVector3Array = block_data["collision_faces"]
-		if not faces.is_empty():
-			var shape := collision.shape as ConcavePolygonShape3D
-			if shape == null:
-				shape = ConcavePolygonShape3D.new()
-				collision.shape = shape
-			shape.set_faces(faces)
-
+	var semantic_name := String(block_data.get("dominant_semantic_name", "unknown"))
+	var is_human := semantic_name.to_lower() == "human"
 	entry["vertex_count"] = int(block_data.get("vertex_count", 0))
 	entry["triangle_count"] = int(block_data.get("triangle_count", 0))
-	entry["dominant_semantic_name"] = String(block_data.get("dominant_semantic_name", "unknown"))
+	entry["dominant_semantic_name"] = semantic_name
+	entry["is_human"] = is_human
+	entry["last_block_data"] = block_data
+
+	_apply_block_collision(uuid, entry, block_data, is_human)
+	_apply_block_visibility(entry, is_human)
 
 	if not _first_mesh_emitted:
 		_first_mesh_emitted = true
@@ -456,6 +632,9 @@ func _on_mesh_block_updated(uuid: String, block_data: Dictionary) -> void:
 
 
 func _on_mesh_block_removed(uuid: String) -> void:
+	_pending_mesh_queue.erase(uuid)
+	_pending_collision_queue.erase(uuid)
+	_mesh_signature_cache.erase(uuid)
 	if not _blocks.has(uuid):
 		return
 	var entry: Dictionary = _blocks[uuid]
@@ -467,6 +646,235 @@ func _on_mesh_block_removed(uuid: String) -> void:
 
 func _on_mesh_snapshot_completed(total_blocks: int, updated_blocks: int, removed_blocks: int) -> void:
 	snapshot_updated.emit(total_blocks, updated_blocks, removed_blocks)
+
+
+# --- Budgeted frame queues -------------------------------------------------
+
+func _process_mesh_queue() -> void:
+	if _pending_mesh_queue.is_empty():
+		return
+	var cam_pos := _get_camera_position()
+	var candidates: Array[Dictionary] = []
+	for uuid in _pending_mesh_queue.keys():
+		var block_data: Dictionary = _pending_mesh_queue[uuid]
+		var block_pos := Vector3.ZERO
+		var xf: Variant = block_data.get("transform", null)
+		if xf is Transform3D:
+			block_pos = (xf as Transform3D).origin
+		candidates.append({
+			"uuid": String(uuid),
+			"dist": block_pos.distance_squared_to(cam_pos),
+		})
+	candidates.sort_custom(_sort_candidates_by_distance)
+
+	var start_usec := Time.get_ticks_usec()
+	var processed := 0
+	for candidate in candidates:
+		if processed >= MAX_BLOCKS_PER_FRAME:
+			break
+		var elapsed_ms := float(Time.get_ticks_usec() - start_usec) / 1000.0
+		if processed > 0 and elapsed_ms > FRAME_MESH_BUDGET_MS:
+			break
+		var uuid := String(candidate.get("uuid", ""))
+		if not _pending_mesh_queue.has(uuid):
+			continue
+		var data: Dictionary = _pending_mesh_queue[uuid]
+		_pending_mesh_queue.erase(uuid)
+		_on_mesh_block_updated(uuid, data)
+		processed += 1
+
+	_last_mesh_ms = float(Time.get_ticks_usec() - start_usec) / 1000.0
+	_peak_frame_ms = maxf(_peak_frame_ms, _last_mesh_ms)
+
+
+func _process_collision_queue() -> void:
+	if _pending_collision_queue.is_empty():
+		return
+	if _scan_state != ScanState.FROZEN and _scan_state != ScanState.PARTIAL:
+		return
+	var uuid := String(_pending_collision_queue.keys()[0])
+	var block_data: Dictionary = _pending_collision_queue[uuid]
+	_pending_collision_queue.erase(uuid)
+	var start_usec := Time.get_ticks_usec()
+	_apply_concave_collision(uuid, block_data)
+	_last_collision_ms = float(Time.get_ticks_usec() - start_usec) / 1000.0
+
+
+func _sort_candidates_by_distance(a: Dictionary, b: Dictionary) -> bool:
+	return float(a.get("dist", 0.0)) < float(b.get("dist", 0.0))
+
+
+func _get_camera_position() -> Vector3:
+	var viewport := get_viewport()
+	if viewport != null:
+		var camera := viewport.get_camera_3d()
+		if camera != null and is_instance_valid(camera):
+			return camera.global_position
+	return Vector3.ZERO
+
+
+# --- Block update signature & collision policy -----------------------------
+
+func _mesh_block_changed(uuid: String, block_data: Dictionary) -> bool:
+	var origin := Vector3.ZERO
+	var xf: Variant = block_data.get("transform", null)
+	if xf is Transform3D:
+		origin = (xf as Transform3D).origin
+	var last_update := int(block_data.get("last_update_time", 0))
+	var vertex_count := int(block_data.get("vertex_count", 0))
+	if _mesh_signature_cache.has(uuid):
+		var previous: Dictionary = _mesh_signature_cache[uuid]
+		var prev_origin: Vector3 = previous.get("origin", Vector3.ZERO)
+		if int(previous.get("last_update_time", -1)) == last_update \
+				and int(previous.get("vertex_count", -1)) == vertex_count \
+				and prev_origin.is_equal_approx(origin):
+			return false
+	_mesh_signature_cache[uuid] = {
+		"last_update_time": last_update,
+		"vertex_count": vertex_count,
+		"origin": origin,
+	}
+	return true
+
+
+func _apply_block_collision(uuid: String, entry: Dictionary, block_data: Dictionary, is_human: bool) -> void:
+	var collision: CollisionShape3D = entry.get("collision", null)
+	if not is_instance_valid(collision):
+		return
+	if is_human or not enable_collision:
+		# Never bake a static ghost of a human into the room colliders.
+		collision.shape = null
+		collision.disabled = true
+		return
+	collision.disabled = false
+	if _demo_mode:
+		_apply_concave_collision(uuid, block_data)
+		return
+	if _scan_state == ScanState.SCANNING or _scan_state == ScanState.IDLE or _scan_state == ScanState.DEGRADED:
+		# Cheap proxy while scanning: real triangle colliders are deferred.
+		_apply_proxy_collision(entry, block_data)
+		return
+
+	# FROZEN / PARTIAL: only near, low-poly blocks get a concave shape, one per frame.
+	var faces: Variant = block_data.get("collision_faces", null)
+	var has_faces := faces is PackedVector3Array and not (faces as PackedVector3Array).is_empty()
+	var triangle_count := int(block_data.get("triangle_count", 0))
+	if has_faces and triangle_count <= MAX_COLLISION_TRIS and _is_block_near_camera(block_data):
+		_pending_collision_queue[uuid] = block_data
+	_apply_proxy_collision(entry, block_data)
+
+
+func _apply_proxy_collision(entry: Dictionary, block_data: Dictionary) -> void:
+	var collision: CollisionShape3D = entry.get("collision", null)
+	var body: Node3D = entry.get("root", null)
+	if not is_instance_valid(collision) or not is_instance_valid(body):
+		return
+	var extents: Variant = block_data.get("bounding_box_extents", null)
+	if not (extents is Vector3):
+		collision.shape = null
+		collision.disabled = true
+		return
+	var size: Vector3 = extents
+	var shape := collision.shape as BoxShape3D
+	if shape == null:
+		shape = BoxShape3D.new()
+		collision.shape = shape
+	shape.size = Vector3(maxf(size.x, 0.02), maxf(size.y, 0.02), maxf(size.z, 0.02))
+	var box_xf: Variant = block_data.get("bounding_box_center", null)
+	if box_xf is Transform3D:
+		collision.transform = body.transform.affine_inverse() * (box_xf as Transform3D)
+	else:
+		collision.transform = Transform3D.IDENTITY
+	collision.disabled = false
+
+
+func _apply_concave_collision(uuid: String, block_data: Dictionary) -> void:
+	if not _blocks.has(uuid):
+		return
+	var entry: Dictionary = _blocks[uuid]
+	if bool(entry.get("is_human", false)):
+		return
+	var faces: PackedVector3Array = block_data.get("collision_faces", PackedVector3Array())
+	if faces.is_empty():
+		return
+	var collision: CollisionShape3D = entry.get("collision", null)
+	if not is_instance_valid(collision):
+		return
+	var shape := collision.shape as ConcavePolygonShape3D
+	if shape == null:
+		shape = ConcavePolygonShape3D.new()
+		collision.shape = shape
+	collision.transform = Transform3D.IDENTITY
+	shape.set_faces(faces)
+	collision.disabled = false
+
+
+func _is_block_near_camera(block_data: Dictionary) -> bool:
+	var pos := Vector3.ZERO
+	var box_xf: Variant = block_data.get("bounding_box_center", null)
+	if box_xf is Transform3D:
+		pos = (box_xf as Transform3D).origin
+	else:
+		var xf: Variant = block_data.get("transform", null)
+		if xf is Transform3D:
+			pos = (xf as Transform3D).origin
+	return pos.distance_to(_get_camera_position()) < MAX_COLLISION_DIST_M
+
+
+func _queue_frozen_collisions() -> void:
+	var cam_pos := _get_camera_position()
+	for uuid in _blocks.keys():
+		var entry: Dictionary = _blocks[uuid]
+		if bool(entry.get("is_human", false)):
+			continue
+		var cached: Variant = entry.get("last_block_data", null)
+		if not (cached is Dictionary):
+			continue
+		var data: Dictionary = cached
+		var faces: Variant = data.get("collision_faces", null)
+		if not (faces is PackedVector3Array) or (faces as PackedVector3Array).is_empty():
+			continue
+		if int(data.get("triangle_count", 0)) > MAX_COLLISION_TRIS:
+			continue
+		var pos := Vector3.ZERO
+		var xf: Variant = data.get("transform", null)
+		if xf is Transform3D:
+			pos = (xf as Transform3D).origin
+		if pos.distance_to(cam_pos) >= MAX_COLLISION_DIST_M:
+			continue
+		_pending_collision_queue[uuid] = data
+
+
+func _apply_block_visibility(entry: Dictionary, is_human: bool) -> void:
+	var mesh_instance: MeshInstance3D = entry.get("mesh_instance", null)
+	if not is_instance_valid(mesh_instance):
+		return
+	mesh_instance.visible = not (is_human and visual_mode == VisualMode.OCCLUSION)
+
+
+func _has_sufficient_blocks() -> bool:
+	return _blocks.size() >= 3
+
+
+func _start_scan_timer(duration_sec: float) -> void:
+	_stop_scan_timer()
+	if _scan_timer == null:
+		_scan_timer = Timer.new()
+		_scan_timer.one_shot = true
+		_scan_timer.timeout.connect(_on_scan_duration_elapsed)
+		add_child(_scan_timer)
+	_scan_timer.wait_time = maxf(1.0, duration_sec)
+	_scan_timer.start()
+
+
+func _stop_scan_timer() -> void:
+	if _scan_timer != null and is_instance_valid(_scan_timer):
+		_scan_timer.stop()
+
+
+func _on_scan_duration_elapsed() -> void:
+	if _scan_state == ScanState.SCANNING:
+		freeze_scanning()
 
 
 func _get_active_material() -> Material:
@@ -483,13 +891,15 @@ func _build_materials() -> void:
 	var occ_shader := Shader.new()
 	occ_shader.code = """shader_type spatial;
 render_mode unshaded, depth_draw_always, shadow_to_opacity;
+void vertex() {
+	VERTEX += NORMAL * 0.012;
+}
 void fragment() {
 	ALBEDO = vec3(0.0);
 }
 """
 	_material_occlusion = ShaderMaterial.new()
 	_material_occlusion.shader = occ_shader
-	_material_occlusion.render_priority = -10
 
 	var sem_shader := Shader.new()
 	sem_shader.code = """shader_type spatial;

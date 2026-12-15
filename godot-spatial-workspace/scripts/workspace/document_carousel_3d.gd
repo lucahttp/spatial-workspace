@@ -296,7 +296,7 @@ func _process(delta: float) -> void:
 	# Grip & pinch drag handling with strict ownership checks (near-field hand grab prioritized)
 	if _dragging_card == null and not _dragging_group:
 		for hand: int in [0, 1]:
-			if _xr.can_claim_grip(hand, self):
+			if _xr.can_claim_grip_press(hand, self):
 				var hit := _near_card_under_hand(hand)
 				if hit.is_empty():
 					hit = _hit_under_ray(hand)
@@ -326,7 +326,7 @@ func _process(delta: float) -> void:
 
 func _check_nav_buttons() -> void:
 	for hand: int in [0, 1]:
-		if _xr.is_trigger_pressed(hand):
+		if _xr.is_trigger_just_pressed(hand):
 			if not _trigger_consumed[hand]:
 				if _xr.has_method("get_hand_index_tip_position"):
 					var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
@@ -358,7 +358,7 @@ func _check_nav_buttons() -> void:
 							_target_offset -= 1.0
 							SpatialAudioScript.play_click(get_tree(), _next_btn.global_position)
 							return
-		else:
+		elif not _xr.is_trigger_pressed(hand):
 			_trigger_consumed[hand] = false
 
 
@@ -420,11 +420,11 @@ func _check_card_selection_and_pinch_drag() -> void:
 		return
 
 	for hand: int in [0, 1]:
-		if _xr.is_trigger_pressed(hand):
+		if _xr.is_trigger_just_pressed(hand):
 			if _trigger_consumed[hand]:
 				continue
 			if _xr.is_using_bare_hand(hand):
-				if not _xr.can_claim_pinch(hand, self):
+				if not _xr.can_claim_pinch_press(hand, self):
 					continue
 				var near_hit := _near_card_under_hand(hand)
 				var hit := near_hit if not near_hit.is_empty() else _hit_under_ray(hand)
@@ -443,7 +443,7 @@ func _check_card_selection_and_pinch_drag() -> void:
 					_trigger_consumed[hand] = true
 					_emit_card_selection(hit["card"] as Node3D)
 					return
-		else:
+		elif not _xr.is_trigger_pressed(hand):
 			_trigger_consumed[hand] = false
 
 
@@ -594,7 +594,11 @@ func _check_add_button() -> void:
 	if collider == null:
 		return
 	for hand: int in [0, 1]:
-		if not _xr.is_trigger_pressed(hand):
+		if not _xr.is_trigger_just_pressed(hand):
+			if not _xr.is_trigger_pressed(hand):
+				_trigger_consumed[hand] = false
+			continue
+		if _trigger_consumed[hand]:
 			continue
 		var origin := _xr.get_aim_origin(hand)
 		var direction := _xr.get_aim_direction(hand)
@@ -602,6 +606,7 @@ func _check_add_button() -> void:
 			continue
 		var hit := _raycast(origin, origin + direction * RAY_LENGTH)
 		if not hit.is_empty() and hit.get("collider") == collider:
+			_trigger_consumed[hand] = true
 			add_card_requested.emit()
 			return
 

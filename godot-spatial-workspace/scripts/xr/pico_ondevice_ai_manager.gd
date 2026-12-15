@@ -10,6 +10,7 @@ extends Node3D
 
 const OnDeviceTensorDecodersScript := preload("res://scripts/spatial_ai/ondevice_tensor_decoders.gd")
 const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.gd")
+const Tracker3DScript := preload("res://scripts/spatial_ai/semantic_object_tracker_3d.gd")
 
 signal camera_started(success: bool, xr_result: int)
 signal keyframe_captured(frame_data: Dictionary)
@@ -18,6 +19,7 @@ signal depth_map_ready(image: Image, stats: Dictionary)
 signal detections_ready(detections: Array)
 signal npu_state_changed(active_mode: String, running: bool)
 signal error_reported(message: String)
+signal semantic_tracks_updated(tracks: Array, scene_graph: Dictionary)
 
 const CAMERA_PERMISSION := "android.permission.CAMERA"
 const USER_MODELS_DIR := "user://models"
@@ -29,14 +31,26 @@ const ANDROID_EXT_EXPORTS_DIR := "/storage/emulated/0/Android/data/com.spatialwo
 const DEMO_CAMERA_INTERVAL_SEC := 0.5
 const DEMO_NPU_INTERVAL_SEC := 0.6
 const DEMO_CACHE_SLOTS := 12
+const ROOM_COLLISION_MASK := 0x0001
+const TRACK_MAX_DEPTH_M := 5.0
 
 @export var max_keyframes_cached := 16
+@export var enable_raw_camera_image: bool = true
 
 var _camera_ext: Object = null
 var _securemr_ext: Object = null
 var _keyframes: Array[Dictionary] = []
 var _waiting_permission := false
 var _pending_action: Callable = Callable()
+var _tracker_3d = Tracker3DScript.new()
+var _last_track_update_ms: int = 0
+var _last_camera_transform: Transform3D = Transform3D.IDENTITY
+var _last_intrinsics: Dictionary = {}
+var _last_depth_values: PackedFloat32Array = PackedFloat32Array()
+var _last_depth_width: int = 0
+var _last_depth_height: int = 0
+var _latest_keyframe_jpeg_b64: String = ""
+var _latest_keyframe_encoded: bool = false
 
 var _npu_mode: String = ""
 var _npu_output_tensor: String = ""
@@ -71,7 +85,7 @@ var _models_scanned: bool = false
 
 
 func _ready() -> void:
-	if Engine.has_singleton("OpenXRBdCameraImageExtension"):
+	if enable_raw_camera_image and Engine.has_singleton("OpenXRBdCameraImageExtension"):
 		_camera_ext = Engine.get_singleton("OpenXRBdCameraImageExtension")
 		_camera_ext.connect("camera_started", _on_camera_started)
 		_camera_ext.connect("frame_received", _on_frame_received)
@@ -79,6 +93,10 @@ func _ready() -> void:
 		_securemr_ext = Engine.get_singleton("OpenXRPicoSecureMrExtension")
 		_securemr_ext.connect("tensor_readback_ready", _on_tensor_readback_ready)
 		_securemr_ext.connect("readback_failed", _on_readback_failed)
+
+
+func _camera_extension_active() -> bool:
+	return enable_raw_camera_image and _camera_ext != null
 
 
 func _process(delta: float) -> void:
@@ -119,13 +137,13 @@ func _exit_tree() -> void:
 func is_camera_supported() -> bool:
 	if _demo_mode:
 		return true
-	return _camera_ext != null and bool(_camera_ext.call("is_camera_image_supported"))
+	return _camera_extension_active() and bool(_camera_ext.call("is_camera_image_supported"))
 
 
 func is_camera_capturing() -> bool:
 	if _demo_mode:
 		return _demo_camera_on
-	if _camera_ext == null:
+	if not _camera_extension_active():
 		return false
 	var diag: Dictionary = _camera_ext.call("get_diagnostics")
 	return bool(diag.get("capturing", false))
@@ -163,11 +181,12 @@ func get_diagnostics() -> Dictionary:
 			"source": "demo_simulator",
 		}
 	else:
-		cam_diag = _camera_ext.call("get_diagnostics") if _camera_ext != null else {}
+		cam_diag = _camera_ext.call("get_diagnostics") if _camera_extension_active() else {}
 		smr_diag = _securemr_ext.call("get_diagnostics") if _securemr_ext != null else {}
 	return {
 		"camera_supported": is_camera_supported(),
 		"camera": cam_diag,
+		"raw_camera_enabled": enable_raw_camera_image,
 		"securemr_supported": is_secure_mr_supported(),
 		"securemr": smr_diag,
 		"npu_mode": _npu_mode,
@@ -176,6 +195,7 @@ func get_diagnostics() -> Dictionary:
 		"available_models": list_available_models(),
 		"keyframes_cached": _keyframes.size(),
 		"detections_count": _last_detections.size(),
+		"semantic_tracks_count": get_tracked_3d_objects().size(),
 		"demo_mode": _demo_mode,
 		"demo_frames_acquired": _demo_frames_acquired,
 		"demo_npu_executions": _demo_npu_executions,
@@ -198,6 +218,12 @@ func set_demo_mode(enabled: bool) -> void:
 	_demo_npu_executions = 0
 	_demo_cam_cache.clear()
 	_demo_depth_cache.clear()
+	_last_depth_values = PackedFloat32Array()
+	_last_depth_width = 0
+	_last_depth_height = 0
+	_last_track_update_ms = 0
+	if _tracker_3d != null:
+		_tracker_3d.clear()
 	if not enabled:
 		_demo_camera_on = false
 		stop_npu()
@@ -311,6 +337,9 @@ func _read_model_sidecar(resolved_bin_path: String) -> Dictionary:
 func start_camera_stream(position: int = 2, width: int = 640, height: int = 480, fps: int = 15, auto_emit: bool = false) -> bool:
 	if _demo_mode:
 		return _start_demo_camera_stream(width, height, fps)
+	if not enable_raw_camera_image:
+		error_reported.emit("Raw camera image extension disabled; SecureMR NPU and demo mode remain available.")
+		return false
 	if not is_camera_supported():
 		error_reported.emit("XR_BD_camera_image not supported on this device/OS (requires PICO OS >= 5.15.0).")
 		return false
@@ -339,7 +368,7 @@ func stop_camera_stream() -> void:
 	if _demo_mode:
 		_demo_camera_on = false
 		return
-	if _camera_ext != null:
+	if _camera_extension_active():
 		_camera_ext.call("stop_camera")
 
 
@@ -352,7 +381,7 @@ func capture_keyframe() -> Dictionary:
 		_cache_keyframe(demo_frame)
 		keyframe_captured.emit(demo_frame)
 		return demo_frame
-	if _camera_ext == null:
+	if not _camera_extension_active():
 		return {"valid": false}
 	var frame: Dictionary = _camera_ext.call("acquire_latest_frame")
 	if bool(frame.get("valid", false)):
@@ -367,6 +396,8 @@ func get_cached_keyframes() -> Array[Dictionary]:
 
 func clear_cached_keyframes() -> void:
 	_keyframes.clear()
+	_latest_keyframe_jpeg_b64 = ""
+	_latest_keyframe_encoded = false
 
 
 func start_depth_anything_npu(model_path: String = "user://models/depth_anything_v2_small.serialized.bin", width: int = 518, height: int = 518) -> bool:
@@ -532,7 +563,7 @@ func unproject_pixel_to_world_hit(pixel: Vector2, frame_data: Dictionary, max_di
 		return {}
 
 	var ray_local: Vector3 = Vector3.ZERO
-	if _camera_ext != null:
+	if _camera_extension_active():
 		ray_local = _camera_ext.call("pixel_to_ray_local", pixel, focal, principal)
 	else:
 		ray_local = Vector3(
@@ -630,6 +661,11 @@ func _cache_keyframe(frame: Dictionary) -> void:
 	_keyframes.append(frame)
 	while _keyframes.size() > maxi(1, max_keyframes_cached):
 		_keyframes.remove_at(0)
+	_latest_keyframe_jpeg_b64 = ""
+	_latest_keyframe_encoded = false
+	if bool(frame.get("valid", false)):
+		_last_camera_transform = _camera_transform_for_frame(frame)
+		_last_intrinsics = _intrinsics_for_frame(frame)
 
 
 func _on_camera_started(success: bool, xr_result: int) -> void:
@@ -653,6 +689,7 @@ func _handle_tensor(tensor_name: String, data: PackedByteArray, meta: Dictionary
 	if tensor_name == "depth_map" or _npu_mode == "depth":
 		var depth_res: Dictionary = OnDeviceTensorDecodersScript.decode_depth_to_heatmap(data, meta, 160)
 		if bool(depth_res.get("valid", false)):
+			_store_depth_tensor(data, meta)
 			depth_map_ready.emit(depth_res["image"], depth_res)
 	elif tensor_name == "yolo_out" or _npu_mode == "yolo":
 		var dets: Array[Dictionary] = OnDeviceTensorDecodersScript.decode_yolo_detections(
@@ -666,6 +703,7 @@ func _handle_tensor(tensor_name: String, data: PackedByteArray, meta: Dictionary
 				det["hit_mesh"] = proj["hit_mesh"]
 		_last_detections = dets
 		_update_yolo_3d_markers(dets)
+		_update_semantic_tracking(dets)
 		detections_ready.emit(dets)
 
 
@@ -751,7 +789,7 @@ func _project_norm_to_world(center_norm: Vector2) -> Dictionary:
 		var demo_proj := _demo_ray_projection(center_norm)
 		if not demo_proj.is_empty():
 			return demo_proj
-	if not _keyframes.is_empty() and _camera_ext != null:
+	if not _keyframes.is_empty() and _camera_extension_active():
 		var frame: Dictionary = _keyframes[_keyframes.size() - 1]
 		var fw := int(frame.get("width", 0))
 		var fh := int(frame.get("height", 0))
@@ -842,3 +880,336 @@ func _update_yolo_3d_markers(detections: Array[Dictionary]) -> void:
 			var dist := float(det.get("distance", 0.0))
 			var src := "mesh" if bool(det.get("hit_mesh", false)) else "est"
 			lbl.text = "%s %d%% · %.1fm (%s)" % [String(det.get("label", "obj")), pct, dist, src]
+
+
+# --- Local 3D semantic tracking --------------------------------------------
+
+## Returns the currently confirmed local 3D tracks (copy).
+func get_tracked_3d_objects() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if _tracker_3d == null:
+		return out
+	var tracks_v: Variant = _tracker_3d.get_confirmed_tracks()
+	if tracks_v is Array:
+		var arr: Array = tracks_v
+		for item in arr:
+			if item is Dictionary:
+				var d: Dictionary = item
+				out.append(d)
+	return out
+
+
+## Builds and returns the current object-centric semantic scene graph.
+func get_semantic_scene_graph() -> Dictionary:
+	if _tracker_3d == null:
+		return {"version": 0, "nodes": [], "relations": [], "timestamp_ms": Time.get_ticks_msec()}
+	var graph_v: Variant = _tracker_3d.build_scene_graph()
+	if graph_v is Dictionary:
+		var graph: Dictionary = graph_v
+		return graph
+	return {"version": 0, "nodes": [], "relations": [], "timestamp_ms": Time.get_ticks_msec()}
+
+
+## Reconciles semantic labels/relations from cloud or OS scene capture with the
+## local metric 3D tracks (local geometry remains authoritative).
+func reconcile_cloud_objects(objects: Array, source_priority: String = "lan_vlm") -> Dictionary:
+	var result: Dictionary = {
+		"reconciled_count": 0,
+		"added_count": 0,
+		"updated_count": 0,
+		"source_priority": source_priority,
+	}
+	if _tracker_3d != null:
+		var res_v: Variant = _tracker_3d.reconcile_external_objects(objects, source_priority)
+		if res_v is Dictionary:
+			var res_dict: Dictionary = res_v
+			result = res_dict
+	_emit_semantic_update()
+	return result
+
+
+## Builds a `xr.observation.v1` envelope for cloud VLM/scene reasoning with
+## the latest keyframe JPEG, camera pose/intrinsics and local 3D tracks.
+func build_observation_envelope(prompt: String = "") -> Dictionary:
+	var camera_transform: Transform3D = _get_latest_camera_transform()
+	_last_camera_transform = camera_transform
+	var intrinsics: Dictionary = _get_latest_intrinsics()
+	_last_intrinsics = intrinsics
+	var jpeg_b64: String = _get_latest_keyframe_jpeg_base64()
+	var tracks_list: Array = []
+	var confirmed: Array[Dictionary] = get_tracked_3d_objects()
+	for track in confirmed:
+		tracks_list.append(track)
+	var frame: Dictionary = _get_latest_keyframe()
+	var frame_meta: Dictionary = {}
+	if not frame.is_empty():
+		frame_meta = {
+			"width": int(frame.get("width", 0)),
+			"height": int(frame.get("height", 0)),
+			"timestamp": float(frame.get("timestamp", 0.0)),
+			"capture_time": int(frame.get("capture_time", 0)),
+			"source": String(frame.get("source", "")),
+		}
+	var orientation: Quaternion = camera_transform.basis.get_rotation_quaternion()
+	return {
+		"schema": "xr.observation.v1",
+		"prompt": prompt,
+		"timestamp_ms": Time.get_ticks_msec(),
+		"keyframe_jpeg_base64": jpeg_b64,
+		"has_keyframe_image": not jpeg_b64.is_empty(),
+		"camera": {
+			"transform": camera_transform,
+			"position": camera_transform.origin,
+			"orientation": orientation,
+			"basis": camera_transform.basis,
+			"intrinsics": intrinsics,
+		},
+		"camera_pose": {
+			"position": camera_transform.origin,
+			"orientation": orientation,
+			"transform": camera_transform,
+		},
+		"intrinsics": intrinsics,
+		"frame_meta": frame_meta,
+		"tracks": tracks_list,
+		"scene_graph": get_semantic_scene_graph(),
+		"detections_2d": _last_detections.duplicate(),
+		"demo_mode": _demo_mode,
+	}
+
+
+func _emit_semantic_update() -> void:
+	var graph: Dictionary = get_semantic_scene_graph()
+	var tracks_list: Array = []
+	var confirmed: Array[Dictionary] = get_tracked_3d_objects()
+	for track in confirmed:
+		tracks_list.append(track)
+	semantic_tracks_updated.emit(tracks_list, graph)
+
+
+func _update_semantic_tracking(detections: Array[Dictionary]) -> void:
+	if _tracker_3d == null:
+		return
+	var camera_transform: Transform3D = _get_latest_camera_transform()
+	var intrinsics: Dictionary = _get_latest_intrinsics()
+	_last_camera_transform = camera_transform
+	_last_intrinsics = intrinsics
+	var depth_sampler: Callable = func(ray_origin: Vector3, ray_dir: Vector3, uv: Vector2) -> float:
+		return _sample_world_depth(ray_origin, ray_dir, uv)
+	var obs_v: Variant = _tracker_3d.lift_2d_detections_to_3d(
+		detections, camera_transform, intrinsics, depth_sampler, TRACK_MAX_DEPTH_M
+	)
+	var observations: Array = []
+	if obs_v is Array:
+		observations = obs_v
+	var now_ms: int = Time.get_ticks_msec()
+	var dt: float = 0.2
+	if _last_track_update_ms > 0:
+		dt = clampf(float(now_ms - _last_track_update_ms) / 1000.0, 0.01, 2.0)
+	_last_track_update_ms = now_ms
+	_tracker_3d.update_tracks(observations, dt)
+	_emit_semantic_update()
+
+
+func _store_depth_tensor(data: PackedByteArray, meta: Dictionary) -> void:
+	var floats: PackedFloat32Array = data.to_float32_array()
+	if floats.is_empty():
+		return
+	var dims: PackedInt32Array = meta.get("dimensions", PackedInt32Array())
+	var w: int = 0
+	var h: int = 0
+	if dims.size() >= 3 and dims[0] == 1 and dims[1] > 1 and dims[2] > 1:
+		h = dims[1]
+		w = dims[2]
+	elif dims.size() >= 2 and dims[0] > 1 and dims[1] > 1:
+		h = dims[0]
+		w = dims[1]
+	else:
+		var side: int = int(round(sqrt(float(floats.size()))))
+		h = side
+		w = side
+	if w <= 0 or h <= 0 or floats.size() < w * h:
+		return
+	_last_depth_values = floats
+	_last_depth_width = w
+	_last_depth_height = h
+
+
+func _sample_world_depth(origin: Vector3, ray_dir: Vector3, uv: Vector2) -> float:
+	if not is_inside_tree():
+		return _sample_latest_npu_depth(uv)
+	var world: World3D = get_world_3d()
+	if world != null and world.direct_space_state != null:
+		var end_pos: Vector3 = origin + ray_dir * TRACK_MAX_DEPTH_M
+		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, end_pos)
+		query.collision_mask = ROOM_COLLISION_MASK
+		query.collide_with_areas = false
+		query.collide_with_bodies = true
+		var hit: Dictionary = world.direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			var hit_pos: Vector3 = hit["position"]
+			var dist: float = origin.distance_to(hit_pos)
+			if is_finite(dist) and dist > 0.05:
+				return dist
+	return _sample_latest_npu_depth(uv)
+
+
+func _sample_latest_npu_depth(uv: Vector2) -> float:
+	if _last_depth_values.is_empty() or _last_depth_width <= 0 or _last_depth_height <= 0:
+		return -1.0
+	var px: int = clampi(
+		int(floor(clampf(uv.x, 0.0, 0.9999) * float(_last_depth_width))),
+		0, _last_depth_width - 1
+	)
+	var py: int = clampi(
+		int(floor(clampf(uv.y, 0.0, 0.9999) * float(_last_depth_height))),
+		0, _last_depth_height - 1
+	)
+	var idx: int = py * _last_depth_width + px
+	if idx < 0 or idx >= _last_depth_values.size():
+		return -1.0
+	var d: float = _last_depth_values[idx]
+	if not is_finite(d) or d <= 0.05 or d > 30.0:
+		return -1.0
+	return clampf(d, 0.15, TRACK_MAX_DEPTH_M)
+
+
+func _to_vec2_any(v: Variant) -> Vector2:
+	if v is Vector2:
+		var vec: Vector2 = v
+		return vec
+	if v is Array:
+		var arr: Array = v
+		if arr.size() >= 2:
+			return Vector2(float(arr[0]), float(arr[1]))
+	if v is PackedFloat32Array:
+		var pf: PackedFloat32Array = v
+		if pf.size() >= 2:
+			return Vector2(float(pf[0]), float(pf[1]))
+	return Vector2.ZERO
+
+
+func _camera_transform_for_frame(frame: Dictionary) -> Transform3D:
+	if frame.has("extrinsics"):
+		var extr_v: Variant = frame.get("extrinsics", Transform3D.IDENTITY)
+		if extr_v is Transform3D:
+			var extr: Transform3D = extr_v
+			if _demo_mode:
+				if not is_inside_tree():
+					return extr
+				return get_global_transform() * extr
+			return extr
+	if _demo_mode:
+		return get_global_transform() if is_inside_tree() else Transform3D.IDENTITY
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var cam: Camera3D = vp.get_camera_3d()
+		if cam != null:
+			return cam.global_transform
+	return get_global_transform() if is_inside_tree() else Transform3D.IDENTITY
+
+
+func _intrinsics_for_frame(frame: Dictionary) -> Dictionary:
+	var width: int = int(frame.get("width", 0))
+	var height: int = int(frame.get("height", 0))
+	if frame.has("intrinsics"):
+		var intr_v: Variant = frame.get("intrinsics", null)
+		if intr_v is Dictionary:
+			var intr: Dictionary = intr_v
+			if intr.has("fx") and intr.has("fy"):
+				var out: Dictionary = intr.duplicate(true)
+				if int(out.get("width", 0)) <= 0:
+					out["width"] = width if width > 0 else 640
+				if int(out.get("height", 0)) <= 0:
+					out["height"] = height if height > 0 else 480
+				return out
+	if width <= 0 or height <= 0:
+		return {"fx": 320.0, "fy": 320.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+
+	var focal: Vector2 = _to_vec2_any(frame.get("focal_length", null))
+	var principal: Vector2 = _to_vec2_any(frame.get("principal_point", null))
+	var fov: Vector2 = _to_vec2_any(frame.get("fov", null))
+	var fx: float = focal.x
+	var fy: float = focal.y
+	if fx <= 0.0 and fov.x > 0.01:
+		fx = 0.5 * float(width) / tan(fov.x * 0.5)
+	if fy <= 0.0 and fov.y > 0.01:
+		fy = 0.5 * float(height) / tan(fov.y * 0.5)
+	if fx <= 0.0 and fy > 0.0:
+		fx = fy
+	if fy <= 0.0 and fx > 0.0:
+		fy = fx
+	if fx <= 0.0:
+		fx = 0.5 * float(width)
+	if fy <= 0.0:
+		fy = fx
+	var cx: float = principal.x if principal.x > 0.0 else float(width) * 0.5
+	var cy: float = principal.y if principal.y > 0.0 else float(height) * 0.5
+	return {
+		"fx": fx,
+		"fy": fy,
+		"cx": cx,
+		"cy": cy,
+		"width": width,
+		"height": height,
+	}
+
+
+func _get_latest_keyframe() -> Dictionary:
+	if _keyframes.is_empty():
+		return {}
+	return _keyframes[_keyframes.size() - 1]
+
+
+func _get_latest_camera_transform() -> Transform3D:
+	var frame: Dictionary = _get_latest_keyframe()
+	if not frame.is_empty() and bool(frame.get("valid", false)):
+		return _camera_transform_for_frame(frame)
+	if _last_camera_transform != Transform3D.IDENTITY:
+		return _last_camera_transform
+	if _demo_mode:
+		return get_global_transform() if is_inside_tree() else Transform3D.IDENTITY
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var cam: Camera3D = vp.get_camera_3d()
+		if cam != null:
+			return cam.global_transform
+	return get_global_transform() if is_inside_tree() else Transform3D.IDENTITY
+
+
+func _get_latest_intrinsics() -> Dictionary:
+	var frame: Dictionary = _get_latest_keyframe()
+	if not frame.is_empty() and bool(frame.get("valid", false)):
+		return _intrinsics_for_frame(frame)
+	if not _last_intrinsics.is_empty():
+		return _last_intrinsics
+	return _intrinsics_for_frame({})
+
+
+func _get_latest_keyframe_jpeg_base64() -> String:
+	if not _latest_keyframe_jpeg_b64.is_empty():
+		return _latest_keyframe_jpeg_b64
+	if _latest_keyframe_encoded:
+		return ""
+	var frame: Dictionary = _get_latest_keyframe()
+	if frame.is_empty():
+		return ""
+	_latest_keyframe_encoded = true
+	var image: Image = frame.get("image", null) as Image
+	if image == null or image.is_empty():
+		var data_v: Variant = frame.get("data", null)
+		if data_v is PackedByteArray:
+			var bytes: PackedByteArray = data_v
+			var fw: int = int(frame.get("width", 0))
+			var fh: int = int(frame.get("height", 0))
+			var fmt_name: String = String(frame.get("format", "RGBA8"))
+			if fw > 0 and fh > 0 and not bytes.is_empty():
+				var img_fmt: int = Image.FORMAT_RGB8 if fmt_name == "RGB8" else Image.FORMAT_RGBA8
+				var min_bytes: int = fw * fh * (3 if img_fmt == Image.FORMAT_RGB8 else 4)
+				if bytes.size() >= min_bytes:
+					image = Image.create_from_data(fw, fh, false, img_fmt, bytes)
+	if image != null and not image.is_empty():
+		var jpeg: PackedByteArray = image.save_jpg_to_buffer(0.8)
+		if not jpeg.is_empty():
+			_latest_keyframe_jpeg_b64 = Marshalls.raw_to_base64(jpeg)
+	return _latest_keyframe_jpeg_b64

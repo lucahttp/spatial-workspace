@@ -33,6 +33,8 @@ const WS_BUFFER_BYTES := 1048576
 const LIVE_HEARTBEAT_INTERVAL_SEC := 0.08
 const LIVE_TRANSCRIPT_FLUSH_SEC := 0.85
 const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
+const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
+const SpatialObjectControllerScript := preload("res://scripts/workspace/spatial_object_controller.gd")
 
 const DEFAULT_INSTRUCTIONS := (
 	"Eres el copiloto espacial GPT Live en el visor PICO 4 Ultra. "
@@ -45,8 +47,21 @@ const DEFAULT_INSTRUCTIONS := (
 	+ "consulta `get_live_interaction_json` si hace falta y modifica el perfil con `patch_live_interaction_json` "
 	+ "(pasando `settings`, `interaction_rules`, `right_hand_gauges` o `reason`) o usa `adjust_settings` / `get_settings`. "
 	+ "Confirma brevemente en voz alta qué parámetros del JSON modificaste. "
-	+ "Cuando el usuario pida delegar código, revisar repositorios, ver archivos o mostrar previews, "
-	+ "delega la tarea al cliente o usa las herramientas disponibles."
+	+ "Cuando el usuario pida abrir, cerrar, mover, acercar, alejar, escalar, rotar, apoyar en mesa/pared, fijar u ordenar "
+	+ "ventanas, volúmenes 3D, notas o el objeto al que está apuntando/mirando (\"esto\", \"esa ventana\", \"el código\"), "
+	+ "consulta `get_spatial_scene` o usa `manipulate_spatial_object` y `arrange_workspace`. "
+	+ "Cuando pida paneles dinámicos o volúmenes 3D generativos (`spatial-ui/v1`), usa `render_spatial_part`; "
+	+ "para previsualizar archivos o imágenes usa `preview_file`; para mapas 3D usa `show_map`; "
+	+ "para abrir páginas web, video o HTML usa `open_web_url`; para piezas CAD paramétricas usa `compile_openscad`. "
+	+ "Para escanear la habitación usa `control_workspace` con action `scan_room_quick` (duración opcional `duration_sec`) "
+	+ "y `freeze_room_scan` para congelar la malla cuando haya cobertura suficiente. "
+	+ "Para consultar los objetos semánticos de la sala usa `control_workspace` con action `query_room_objects` "
+	+ "(parámetro opcional `query`) e `inspect_environment` (parámetros opcionales `query` y `tier`: local_os, local_npu, hybrid_lan, cloud_gemini) "
+	+ "para inspección semántica híbrida. "
+	+ "`get_spatial_scene` devuelve `compact_context` con objetos, superficies semánticas y el objetivo deíctico resumido: "
+	+ "úsalo para resolver referencias como \"esto\", \"esa pared\" o \"la ventana de la derecha\" antes de manipular. "
+	+ "Cuando el usuario pida delegar código, revisar repositorios o ver archivos de agentes, "
+	+ "delega la tarea con `delegate_agent_task` o usa `list_provider_files` / `open_file_viewer`."
 )
 
 var _ws: WebSocketPeer = null
@@ -412,13 +427,16 @@ func build_session_update_payload() -> Dictionary:
 				{
 					"type": "function",
 					"name": "control_workspace",
-					"description": "Controla el espacio 3D XR: recentrar vista, abrir/cerrar paneles o cambiar passthrough.",
+					"description": "Controla el espacio 3D XR: recentrar vista, abrir/cerrar paneles, cambiar passthrough, escanear la habitación (scan_room_quick), congelar el escaneo (freeze_room_scan), consultar objetos semánticos de la sala (query_room_objects) o inspeccionar el entorno con IA híbrida (inspect_environment).",
 					"parameters": {
 						"type": "object",
 						"properties": {
-							"action": {"type": "string", "enum": ["recenter", "reset_layout", "toggle_panel", "open_preview"]},
+							"action": {"type": "string", "enum": ["recenter", "reset_layout", "toggle_panel", "open_preview", "scan_room_quick", "freeze_room_scan", "inspect_environment", "query_room_objects"]},
 							"panel_id": {"type": "string"},
 							"visible": {"type": "boolean"},
+							"duration_sec": {"type": "number", "description": "Duración opcional del escaneo rápido en segundos (scan_room_quick)."},
+							"query": {"type": "string", "description": "Consulta o prompt opcional para query_room_objects / inspect_environment."},
+							"tier": {"type": "string", "description": "Nivel de IA espacial opcional para inspect_environment: local_os, local_npu, hybrid_lan o cloud_gemini."},
 						},
 						"required": ["action"],
 					},
@@ -505,6 +523,139 @@ func build_session_update_payload() -> Dictionary:
 								"description": "Motivo breve del ajuste registrado en adaptive_model.history.",
 							},
 						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "get_spatial_scene",
+					"description": "Devuelve una instantánea egocéntrica del espacio 3D (ventanas, volúmenes, notas, foco actual, objeto apuntado/hovered y orientación relativa a la cabeza del usuario).",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"include_hidden": {
+								"type": "boolean",
+								"description": "Si es true, incluye ventanas/objetos ocultos además de los visibles.",
+							},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "manipulate_spatial_object",
+					"description": "Manipula objetos espaciales en 3D (abrir, cerrar, mover, acercar, alejar, escalar, rotar, apoyar en mesa/pared, fijar, enfocar, deshacer/rehacer). Soporta target por nombre, cuña o deícticos (hovered/gaze/focused/all/windows).",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"action": {
+								"type": "string",
+								"enum": ["open", "close", "show", "hide", "move", "place", "bring_closer", "push_away", "scale", "rotate", "flip", "snap_table", "snap_wall", "pin", "unpin", "focus", "undo", "redo"],
+								"description": "Acción espacial a ejecutar.",
+							},
+							"target": {
+								"type": "string",
+								"description": "ID, nombre o referencia deíctica (hovered, gaze, focused, this, all, windows, notes, código, preview, orquestador, etc.).",
+							},
+							"utterance": {
+								"type": "string",
+								"description": "Comando natural opcional en español/inglés si no se especifican campos discretos.",
+							},
+							"dx": {"type": "number", "description": "Desplazamiento lateral relativo en metros (+ derecha, - izquierda)."},
+							"dy": {"type": "number", "description": "Desplazamiento vertical en metros (+ arriba, - abajo)."},
+							"dz": {"type": "number", "description": "Desplazamiento frontal relativo en metros (+ hacia usuario, - más lejos)."},
+							"scale_factor": {"type": "number", "description": "Factor multiplicativo o escala objetivo."},
+							"yaw_deg": {"type": "number", "description": "Rotación yaw en grados."},
+							"pitch_deg": {"type": "number", "description": "Rotación pitch en grados."},
+							"distance_m": {"type": "number", "description": "Distancia en metros para place / bring_closer / push_away."},
+							"pinned": {"type": "boolean", "description": "Estado de fijación (pin/unpin)."},
+							"relative_to": {"type": "string", "description": "Referencia de posición: head, world, wall, table, hovered."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "arrange_workspace",
+					"description": "Reorganiza el workspace 3D en un preset ergonómico o limpia partes generativas.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"mode": {
+								"type": "string",
+								"enum": ["arc", "focus_mode", "side_by_side", "gallery", "reset", "clear_generative"],
+								"description": "Modo de organización espacial.",
+							},
+							"focus_target": {"type": "string", "description": "Objeto objetivo cuando mode=focus_mode."},
+							"radius_m": {"type": "number", "description": "Radio del arco ergonómico en metros."},
+						},
+						"required": ["mode"],
+					},
+				},
+				{
+					"type": "function",
+					"name": "render_spatial_part",
+					"description": "Genera y renderiza una UI interactiva 2D/3D o volumen espacial bajo el esquema spatial-ui/v1 (Kai-UI + visionOS Volumes).",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"spec": {"type": "object", "description": "Objeto JSON con la especificación spatial-ui/v1."},
+							"spec_json": {"type": "string", "description": "JSON o bloque ```spatial-ui crudo si viene serializado."},
+							"container": {"type": "string", "enum": ["panel", "volume", "web"], "description": "Contenedor de destino."},
+							"title": {"type": "string", "description": "Título del panel o volumen generativo."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "preview_file",
+					"description": "Abre SpatialQuickLook universal para cualquier archivo (GLB/STL/OBJ/SCAD, imágenes, audio, video, PDF, markdown, CSV, código o carpetas) o busca imágenes web.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"path_or_url": {"type": "string", "description": "Ruta local, URL https:// o archivo res:// a previsualizar."},
+							"query": {"type": "string", "description": "Consulta de búsqueda de imágenes web si no se pasa path_or_url."},
+							"title": {"type": "string", "description": "Título opcional."},
+							"open_as": {"type": "string", "description": "Pista opcional de formato o MIME."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "show_map",
+					"description": "Genera un diorama topográfico 3D visionOS en un SpatialVolume3D para un lugar o coordenadas geográficas.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"query": {"type": "string", "description": "Nombre del lugar, ciudad o montaña a mostrar."},
+							"lat": {"type": "number", "description": "Latitud opcional."},
+							"lon": {"type": "number", "description": "Longitud opcional."},
+							"zoom": {"type": "integer", "description": "Nivel de zoom del mapa (10..16)."},
+							"title": {"type": "string", "description": "Título del volumen del mapa."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "open_web_url",
+					"description": "Abre un panel web espacial real (WebView hardware en PICO / fallback interactivo en desktop) con una URL o HTML embebido.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"url": {"type": "string", "description": "URL https:// a abrir."},
+							"html": {"type": "string", "description": "Contenido HTML embebido si se renderiza sin URL externa."},
+							"title": {"type": "string", "description": "Título de la ventana web."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "compile_openscad",
+					"description": "Compila código OpenSCAD paramétrico vía sidecar local y muestra el volumen 3D resultante en SpatialVolume3D.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"scad_code": {"type": "string", "description": "Código OpenSCAD válido a compilar."},
+							"title": {"type": "string", "description": "Nombre de la pieza 3D."},
+						},
+						"required": ["scad_code"],
 					},
 				},
 			],
@@ -649,12 +800,21 @@ func handle_server_event(event: Dictionary) -> void:
 					dlg_prompt = str(dlg_dict.get("prompt", dlg_dict.get("task", "")))
 			if dlg_prompt.is_empty():
 				dlg_prompt = "Tarea delegada por voz GPT Live"
+			var ui_fences: Array[String] = SpatialUiParserScript.extract_fences(dlg_prompt)
 			var inline_patch: Dictionary = SpatialSettingsManagerScript.extract_json_patch_from_text(dlg_prompt)
-			if not inline_patch.is_empty():
+			if not ui_fences.is_empty():
+				tool_call_received.emit(dlg_id, "render_spatial_part", {
+					"spec_json": ui_fences[0],
+				})
+			elif not inline_patch.is_empty():
 				tool_call_received.emit(dlg_id, "patch_live_interaction_json", inline_patch)
 			elif SpatialSettingsManagerScript.looks_like_settings_command(dlg_prompt):
 				tool_call_received.emit(dlg_id, "adjust_settings", {
 					"command": dlg_prompt,
+				})
+			elif SpatialObjectControllerScript.looks_like_spatial_command(dlg_prompt):
+				tool_call_received.emit(dlg_id, "manipulate_spatial_object", {
+					"utterance": dlg_prompt,
 				})
 			else:
 				tool_call_received.emit(dlg_id, "delegate_agent_task", {

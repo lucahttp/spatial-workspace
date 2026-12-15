@@ -107,6 +107,7 @@ func populate_artifact(app_id: String, payload: Dictionary = {}) -> Dictionary:
 
 	_update_artifact_contents(artifact_node, accent, title, subtitle, body, payload)
 	_apply_workspace_side_effects(app_id, payload)
+	_apply_generative_side_effects(app_id, payload)
 
 	var result := {
 		"id": String(existing_rec["id"]),
@@ -327,3 +328,22 @@ func _slot_rotation(pos: Vector3) -> Vector3:
 	if delta.length_squared() < 0.001:
 		return Vector3.ZERO
 	return Vector3(0.0, atan2(delta.x, delta.z), 0.0)
+
+
+func _apply_generative_side_effects(app_id: String, payload: Dictionary) -> void:
+	if _coordinator == null or not is_instance_valid(_coordinator):
+		return
+	var spec_v: Variant = payload.get("spatial_ui", payload.get("volume_spec", payload.get("generative_part", null)))
+	if (spec_v is Dictionary and not (spec_v as Dictionary).is_empty()) or (spec_v is String and not String(spec_v).strip_edges().is_empty()):
+		if _coordinator.has_method("render_spatial_part"):
+			_coordinator.call("render_spatial_part", spec_v, payload)
+	var file_path: String = str(payload.get("file_path", payload.get("preview_file", ""))).strip_edges()
+	if not file_path.is_empty() and _coordinator.has_method("preview_any_file"):
+		_coordinator.call("preview_any_file", file_path, payload)
+	var app_lower: String = app_id.to_lower()
+	var web_url: String = str(payload.get("web_url", payload.get("url", "") if (app_lower.contains("web") or app_lower.contains("browser")) else "")).strip_edges()
+	if not web_url.is_empty() and _coordinator.has_method("open_web_url"):
+		_coordinator.call("open_web_url", web_url, str(payload.get("title", "")))
+	var map_query: String = str(payload.get("map_query", "")).strip_edges()
+	if not map_query.is_empty() and _coordinator.has_method("show_spatial_map"):
+		_coordinator.call("show_spatial_map", map_query, payload)

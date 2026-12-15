@@ -16,6 +16,7 @@ const PILL_SCENE := preload("res://scenes/ui/spatial_affordance_pill.tscn")
 
 const COLOR_ARCHIVE := Color(0.06, 0.72, 0.50) # Emerald Mint (#10b981)
 const COLOR_TRASH := Color(0.94, 0.27, 0.27) # Coral Red (#ef4444)
+const PINCH_DRAG_THRESHOLD_M := 0.022
 
 @export var idea_graph_path: NodePath
 
@@ -41,6 +42,13 @@ var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
 var _drag_via_pinch := false
 var _direct_grab := false
+var _pending_pinch_hand: int = -1
+var _pending_pinch_node: Node3D = null
+var _pending_pinch_start := Vector3.ZERO
+var _pending_pinch_origin := Vector3.ZERO
+var _pending_pinch_hit := Vector3.ZERO
+var _pending_pinch_direct := false
+var _pending_pinch_depth := 0.0
 
 
 func _ready() -> void:
@@ -81,6 +89,8 @@ func _cancel_pad_drag() -> void:
 	_dragging_hand = -1
 	_drag_via_pinch = false
 	_direct_grab = false
+	_pending_pinch_hand = -1
+	_pending_pinch_node = null
 
 
 func _setup_archive_pedestal() -> void:
@@ -263,37 +273,90 @@ func _detect_near_pad(hand: int) -> Dictionary:
 	return {}
 
 
+func _current_pad_pinch_point(hand: int, direct: bool, depth: float) -> Vector3:
+	if direct and _xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				return gp
+	var origin: Vector3 = _xr.get_aim_origin(hand)
+	var dir: Vector3 = _xr.get_aim_direction(hand)
+	if dir.length_squared() > 0.0001:
+		return origin + dir.normalized() * depth
+	return origin
+
+
+func _detect_pad_hit(hand: int) -> Dictionary:
+	var near_hit := _detect_near_pad(hand)
+	if not near_hit.is_empty():
+		var np: Vector3 = near_hit["position"] as Vector3
+		return {
+			"node": near_hit["node"],
+			"origin": np,
+			"position": np,
+			"direct": true,
+		}
+	if _xr.is_using_bare_hand(hand) and _xr.get_interaction_mode(hand) == "direct":
+		return {}
+	var origin := _xr.get_aim_origin(hand)
+	var dir := _xr.get_aim_direction(hand)
+	if dir != Vector3.ZERO and get_world_3d() != null:
+		var hit := _raycast(origin, origin + dir.normalized() * 10.0)
+		if not hit.is_empty():
+			var col: Object = hit.get("collider")
+			var target_node: Node3D = null
+			if col == _archive_collider:
+				target_node = _archive_node
+			elif col == _trash_collider:
+				target_node = _trash_node
+			if target_node != null:
+				return {
+					"node": target_node,
+					"origin": origin,
+					"position": hit.get("position") as Vector3,
+					"direct": false,
+				}
+	return {}
+
+
 func _handle_drag() -> void:
 	if _xr == null:
 		return
 	if _dragging_node == null:
+		if _pending_pinch_hand >= 0:
+			var ph: int = _pending_pinch_hand
+			if not _xr.is_trigger_pressed(ph) or _pending_pinch_node == null or not is_instance_valid(_pending_pinch_node):
+				_pending_pinch_hand = -1
+				_pending_pinch_node = null
+			else:
+				var cur_pt: Vector3 = _current_pad_pinch_point(ph, _pending_pinch_direct, _pending_pinch_depth)
+				var drag_thresh: float = PINCH_DRAG_THRESHOLD_M
+				if _xr.has_method("get_pinch_drag_threshold_m"):
+					drag_thresh = float(_xr.call("get_pinch_drag_threshold_m"))
+				if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and _xr.can_claim_pinch(ph, self):
+					if _xr.claim_pinch(ph, self):
+						_start_drag(_pending_pinch_node, ph, _pending_pinch_origin, _pending_pinch_hit, _pending_pinch_direct, true)
+					_pending_pinch_hand = -1
+					_pending_pinch_node = null
+			return
 		for hand: int in [0, 1]:
-			var via_grip := _xr.can_claim_grip(hand, self)
-			var via_pinch := (not via_grip) and _xr.is_using_bare_hand(hand) and _xr.can_claim_pinch(hand, self)
-			if not via_grip and not via_pinch:
-				continue
-			var near_hit := _detect_near_pad(hand)
-			if not near_hit.is_empty():
-				var claimed := _xr.claim_pinch(hand, self) if via_pinch else _xr.claim_grip(hand, self)
-				if claimed:
-					_start_drag(near_hit["node"] as Node3D, hand, near_hit["position"] as Vector3, near_hit["position"] as Vector3, true, via_pinch)
+			if _xr.can_claim_grip_press(hand, self):
+				var grip_hit := _detect_pad_hit(hand)
+				if not grip_hit.is_empty() and _xr.claim_grip(hand, self):
+					_start_drag(grip_hit["node"] as Node3D, hand, grip_hit["origin"] as Vector3, grip_hit["position"] as Vector3, bool(grip_hit.get("direct", false)), false)
 					break
-			var origin := _xr.get_aim_origin(hand)
-			var dir := _xr.get_aim_direction(hand)
-			if dir != Vector3.ZERO:
-				var hit := _raycast(origin, origin + dir * 10.0)
-				if not hit.is_empty():
-					var col: Object = hit.get("collider")
-					var target_node: Node3D = null
-					if col == _archive_collider:
-						target_node = _archive_node
-					elif col == _trash_collider:
-						target_node = _trash_node
-					if target_node != null:
-						var claimed := _xr.claim_pinch(hand, self) if via_pinch else _xr.claim_grip(hand, self)
-						if claimed:
-							_start_drag(target_node, hand, origin, hit.get("position") as Vector3, false, via_pinch)
-							break
+			if _xr.is_using_bare_hand(hand) and _xr.can_claim_pinch_press(hand, self):
+				var pinch_hit := _detect_pad_hit(hand)
+				if not pinch_hit.is_empty():
+					_pending_pinch_hand = hand
+					_pending_pinch_node = pinch_hit["node"] as Node3D
+					_pending_pinch_direct = bool(pinch_hit.get("direct", false))
+					_pending_pinch_origin = pinch_hit["origin"] as Vector3
+					_pending_pinch_hit = pinch_hit["position"] as Vector3
+					_pending_pinch_depth = 0.0 if _pending_pinch_direct else maxf(_pending_pinch_origin.distance_to(_pending_pinch_hit), 0.12)
+					_pending_pinch_start = _current_pad_pinch_point(hand, _pending_pinch_direct, _pending_pinch_depth)
+					break
 	else:
 		var holding := _xr.is_trigger_pressed(_dragging_hand) if _drag_via_pinch else _xr.is_grip_pressed(_dragging_hand)
 		if not holding:

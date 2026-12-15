@@ -310,9 +310,16 @@ func _run_checks() -> void:
 	pose_engine.call("reset_hand", 1)
 	var right_fist := _make_synthetic_hand(true, "fist_grip")
 	var fist_res: Dictionary = pose_engine.call("update_hand", 1, right_fist, head_pos, 0.02)
-	_assert(bool(fist_res.get("is_fist_grip", false)), "Expected Godot-XR-AH style fist_grip true")
+	_assert(bool(fist_res.get("is_fist_grip", false)), "Expected 4-finger fist_grip true")
 	_assert(bool(fist_res.get("grip", false)), "Expected fist grip true")
-	_assert(float(fist_res.get("index_curl", 1.0)) < 0.35, "Expected free index during fist_grip (<0.35)")
+	_assert(float(fist_res.get("index_curl", 0.0)) > 0.45, "Expected curled index during full fist_grip (>0.45)")
+
+	pose_engine.call("reset_hand", 1)
+	var right_point := _make_synthetic_hand(true, "point")
+	var point_res: Dictionary = pose_engine.call("update_hand", 1, right_point, head_pos, 0.02)
+	_assert(bool(point_res.get("is_point_poke", false)), "Expected synthetic point pose is_point_poke=true")
+	_assert(not bool(point_res.get("is_fist_grip", true)) and not bool(point_res.get("grip", true)), "Pointing pose must NEVER trigger grip")
+	_assert(String(point_res.get("pose_name", "")) == "point", "Expected point pose_name == 'point'")
 
 	pose_engine.call("reset_hand", 0)
 	pose_engine.call("reset_hand", 1)
@@ -498,6 +505,10 @@ func _run_checks() -> void:
 	var prev_settings_raw: String = FileAccess.get_file_as_string("user://spatial_settings.json") if prev_settings_existed else ""
 	var prev_live_json_existed: bool = FileAccess.file_exists(SettingsScript.LIVE_JSON_PATH)
 	var prev_live_json_raw: String = FileAccess.get_file_as_string(SettingsScript.LIVE_JSON_PATH) if prev_live_json_existed else ""
+	# Pilar 2 (room anchors) persists surface anchors to user://spatial_anchors.json
+	var anchors_path: String = "user://spatial_anchors.json"
+	var prev_anchors_existed: bool = FileAccess.file_exists(anchors_path)
+	var prev_anchors_raw: String = FileAccess.get_file_as_string(anchors_path) if prev_anchors_existed else ""
 	var live_mgr: RefCounted = coord.call("get_settings_manager")
 	_assert(live_mgr != null, "Workspace.get_settings_manager() must not be null")
 	coord.call("apply_voice_settings_command", "poné la sensibilidad de pinza al 160%")
@@ -694,6 +705,801 @@ func _run_checks() -> void:
 		}, t2d)
 		_assert(absf(float(live_mgr.call("get_float", "grip_sensitivity")) - 1.35) < 0.01, "GPT Live patch_live_interaction_json tool should set grip_sensitivity=1.35")
 
+	# 12. Pilar 1 & 2 — Generative Spatial AI: scene graph registry, hand-first object
+	#     controller, declarative spatial-ui, quick look, volumes, runtime meshes,
+	#     map dioramas and the web composition layers.
+	var SceneRegistryScript: Variant = load("res://scripts/workspace/spatial_scene_registry.gd")
+	var ObjectControllerScript: Variant = load("res://scripts/workspace/spatial_object_controller.gd")
+	var UiParserScript: Variant = load("res://scripts/ui/spatial_ui_parser.gd")
+	var UiRenderer2DScript: Variant = load("res://scripts/ui/spatial_ui_renderer_2d.gd")
+	var VolumeRendererScript: Variant = load("res://scripts/ui/spatial_volume_renderer_3d.gd")
+	var QuickLookScript: Variant = load("res://scripts/ui/spatial_quick_look.gd")
+	var VolumeScript: Variant = load("res://scripts/ui/spatial_volume_3d.gd")
+	var MeshLoaderScript: Variant = load("res://scripts/ui/runtime_mesh_loader.gd")
+	var DioramaScript: Variant = load("res://scripts/ui/spatial_map_diorama.gd")
+	var WebPanelScript: Variant = load("res://scripts/ui/spatial_web_panel_3d.gd")
+	var SpatialNoteScript: Variant = load("res://scripts/workspace/spatial_notes.gd")
+
+	var engine_snapshot: Dictionary = coord.call("get_spatial_scene_snapshot", true)
+	_assert(not engine_snapshot.is_empty(), "Workspace.get_spatial_scene_snapshot returned empty")
+	var registry: RefCounted = coord.call("get_scene_registry")
+	_assert(registry != null, "Workspace.get_scene_registry() must not be null")
+	if registry == null:
+		printerr("[SMOKE FAIL] Spatial Pilar 1/2 registry unavailable")
+		quit(1)
+		return
+	var controller: RefCounted = ObjectControllerScript.new()
+	controller.call("configure", registry, main_inst, xr_mgr)
+
+	var scene_consts: Dictionary = SceneRegistryScript.get_script_constant_map()
+	_assert(is_equal_approx(float(scene_consts.get("DIVERGENCE_THRESHOLD_DEG", 0.0)), 18.0), "SpatialSceneGraphRegistry DIVERGENCE_THRESHOLD_DEG must be 18 deg")
+
+	var smoke_cam := Camera3D.new()
+	smoke_cam.name = "SmokePilarCamera"
+	main_inst.add_child(smoke_cam)
+	smoke_cam.global_transform = Transform3D(Basis.IDENTITY, Vector3(0.0, 1.4, 0.0))
+
+	var smoke_note := Node3D.new()
+	smoke_note.name = "SmokePilarNote"
+	main_inst.add_child(smoke_note)
+	smoke_note.global_position = Vector3(0.0, 1.4, -1.0)
+
+	registry.call("register_object", "smoke_pilar_alpha", smoke_note, "note", "Nota Smoke Pilar", ["nota pilar"], {"dynamic": true})
+	_assert(bool(registry.call("has_object", "smoke_pilar_alpha")), "SpatialSceneGraphRegistry.register_object failed")
+	var ego_snapshot: Dictionary = registry.call("build_egocentric_snapshot", smoke_cam)
+	_assert(int(ego_snapshot.get("count", 0)) >= 1 and not (ego_snapshot.get("objects", []) as Array).is_empty(), "build_egocentric_snapshot should list the registered object")
+	_assert(ego_snapshot.has("focused_id") and ego_snapshot.has("hovered_id") and ego_snapshot.has("gaze_id"), "build_egocentric_snapshot missing focus/hover/gaze ids")
+
+	registry.call("record_pointer_sample", 1, smoke_note, smoke_note.global_position, Vector3(0.0, 0.0, 1.0), Time.get_ticks_msec())
+	_assert(int(registry.call("get_pointer_sample_count")) >= 1, "record_pointer_sample did not store the pointer sample")
+	registry.call("set_hovered", "smoke_pilar_alpha")
+	var deictic_res: Dictionary = registry.call("resolve_deictic_target", smoke_cam)
+	_assert(bool(deictic_res.get("ok", false)), "resolve_deictic_target failed to resolve the pointed object")
+	_assert(bool(deictic_res.get("ok", false)) and ["auto", "preview"].has(String(deictic_res.get("confidence_tier", ""))), "Pointed deictic target should reach auto/preview tier (got '%s')" % String(deictic_res.get("confidence_tier", "")))
+	_assert(float(deictic_res.get("score", 0.0)) >= 0.45, "Pointed deictic target score should be >= 0.45 (got %.2f)" % float(deictic_res.get("score", 0.0)))
+	var divergent_res: Dictionary = registry.call("resolve_deictic_target", smoke_cam, Vector3(0.0, 1.4, 0.0), Vector3(0.0, 0.0, 1.0))
+	_assert(bool(divergent_res.get("divergent", false)), "Hand ray opposed to gaze must set divergent=true (>18 deg)")
+	var compact_ctx: Dictionary = registry.call("build_compact_llm_context", smoke_cam, [{"kind": "wall", "position": Vector3(0.0, 1.0, -2.0)}])
+	_assert(compact_ctx.has("objects") and compact_ctx.has("surfaces") and compact_ctx.has("text"), "build_compact_llm_context missing objects/surfaces/text")
+	_assert(int(compact_ctx.get("surface_count", 0)) >= 1, "build_compact_llm_context should summarize semantic surfaces")
+
+	_assert(bool(controller.call("looks_like_spatial_command", "abre la ventana de codigo")), "looks_like_spatial_command should accept object manipulation")
+	_assert(not bool(controller.call("looks_like_spatial_command", "subi la sensibilidad de pinza")), "looks_like_spatial_command must reject settings commands")
+
+	var scale_res: Dictionary = controller.call("manipulate", {"target": "smoke_pilar_alpha", "action": "scale", "scale": 1.4, "animate": false}, smoke_cam)
+	_assert(bool(scale_res.get("ok", false)) and (scale_res.get("affected_ids", []) as Array).has("smoke_pilar_alpha"), "SpatialObjectController.manipulate(scale) failed")
+	_assert(absf(smoke_note.scale.length() - 1.4) < 0.05, "manipulate(scale) should apply scale 1.4 (got %.3f)" % smoke_note.scale.length())
+	_assert(smoke_note.has_meta("last_explicit_intent_ms"), "manipulate should stamp last_explicit_intent_ms meta")
+	var undo_res: Dictionary = controller.call("undo")
+	_assert(bool(undo_res.get("ok", false)) and smoke_note.scale.is_equal_approx(Vector3.ONE), "SpatialObjectController.undo failed to restore the previous transform")
+	var redo_res: Dictionary = controller.call("redo")
+	_assert(bool(redo_res.get("ok", false)) and absf(smoke_note.scale.length() - 1.4) < 0.05, "SpatialObjectController.redo failed to reapply the transform")
+
+	var wall_res: Dictionary = controller.call("manipulate", {"target": "smoke_pilar_alpha", "action": "move", "place": "wall", "animate": false}, smoke_cam)
+	_assert(bool(wall_res.get("ok", false)), "manipulate(move -> wall) failed")
+	_assert(bool(smoke_note.get_meta("surface_locked", false)), "placing on a wall must set surface_locked meta")
+
+	var drag_note: Node3D = SpatialNoteScript.new()
+	drag_note.name = "SmokePilarDragNote"
+	drag_note.process_mode = Node.PROCESS_MODE_DISABLED
+	main_inst.add_child(drag_note)
+	drag_note.set("_dragging", true)
+	registry.call("register_object", "smoke_pilar_beta", drag_note, "note", "Nota Deferred", [])
+	var deferred_res: Dictionary = controller.call("manipulate", {"target": "smoke_pilar_beta", "action": "close", "animate": false}, smoke_cam)
+	_assert(bool(deferred_res.get("deferred_to_hand", false)) and int(controller.call("get_deferred_count")) == 1, "Voice actions on a dragging object must be deferred to the hand")
+	drag_note.set("_dragging", false)
+	var first_pass: Array = controller.call("process_deferred_queue", smoke_cam)
+	_assert(first_pass.is_empty(), "process_deferred_queue must arm the release grace before applying")
+	var deferred_entries: Array = controller.get("_deferred_queue")
+	if not deferred_entries.is_empty():
+		(deferred_entries[0] as Dictionary)["release_ms"] = Time.get_ticks_msec() - 1000
+	var second_pass: Array = controller.call("process_deferred_queue", smoke_cam)
+	_assert(second_pass.size() == 1 and bool((second_pass[0] as Dictionary).get("deferred_applied", false)), "process_deferred_queue failed to apply the deferred action")
+	_assert(not bool(drag_note.visible) and int(controller.call("get_deferred_count")) == 0, "Deferred close should hide the note and drain the queue")
+
+	var ui_answer: String = '```spatial-ui\n{"schema_version":1,"title":"Smoke UI","container":"window","root":{"type":"column","children":[{"type":"text","style":"body","value":"Hola"},]}}\n```'
+	var kai_answer: String = '```kai-ui\n{"schema_version":1,"root":{"type":"text","value":"Kai"}}\n```'
+	var spatial_fences: Array = UiParserScript.call("extract_fences", ui_answer)
+	_assert(spatial_fences.size() == 1, "SpatialUiParser.extract_fences should extract a ```spatial-ui block")
+	var kai_fences: Array = UiParserScript.call("extract_fences", kai_answer)
+	_assert(kai_fences.size() == 1, "SpatialUiParser.extract_fences should extract a ```kai-ui block")
+	var sanitized_ui: String = String(UiParserScript.call("sanitize_json", '{ "a": 1, // trailing comment\n }'))
+	_assert(not sanitized_ui.contains("//") and sanitized_ui.contains("\"a\""), "SpatialUiParser.sanitize_json should strip comments")
+	var parsed_ui: Dictionary = UiParserScript.call("parse_spec", ui_answer)
+	_assert(bool(parsed_ui.get("ok", false)), "SpatialUiParser.parse_spec failed on a valid spatial-ui fence")
+	var ui_spec: Dictionary = parsed_ui.get("spec", {})
+	_assert(String(ui_spec.get("container", "")) == "window" and ui_spec.has("root"), "parse_spec should normalize container/root")
+	var ui_2d: Control = UiRenderer2DScript.new()
+	ui_2d.name = "SmokeUiRenderer2D"
+	main_inst.add_child(ui_2d)
+	_assert(bool(ui_2d.call("render_spec", ui_spec)), "SpatialUiRenderer2D.render_spec failed")
+	_assert(not String(ui_2d.call("get_part_id")).is_empty(), "SpatialUiRenderer2D.get_part_id returned empty")
+	var volume_answer: String = '{"schema_version":1,"title":"Smoke Volume","container":"volume","root":{"type":"group","id":"smoke_root","children":[{"type":"box","id":"smoke_box","size":[0.2,0.2,0.2]}]}}'
+	var parsed_volume: Dictionary = UiParserScript.call("parse_spec", volume_answer)
+	_assert(bool(parsed_volume.get("ok", false)) and String((parsed_volume.get("spec", {}) as Dictionary).get("container", "")) == "volume", "parse_spec should normalize a volume container")
+	var ui_3d: Node3D = VolumeRendererScript.new()
+	ui_3d.name = "SmokeVolumeRenderer3D"
+	main_inst.add_child(ui_3d)
+	_assert(bool(ui_3d.call("render_spec", parsed_volume.get("spec", {}))), "SpatialVolumeRenderer3D.render_spec failed")
+	_assert(int(ui_3d.call("get_rendered_node_count")) >= 1, "SpatialVolumeRenderer3D should build at least one 3D node")
+
+	_assert(String(QuickLookScript.call("classify_file", "foto.png")) == "image", "SpatialQuickLook.classify_file should detect images")
+	_assert(String(QuickLookScript.call("classify_file", "modelo.glb")) == "3d_model", "SpatialQuickLook.classify_file should detect 3D models")
+	var md_bbcode: String = String(QuickLookScript.call("markdown_to_bbcode", "# Titulo\n\n- item"))
+	_assert(md_bbcode.contains("[b]") or md_bbcode.contains("[font_size"), "SpatialQuickLook.markdown_to_bbcode should emit BBCode")
+	var csv_rows: Array = QuickLookScript.call("parse_csv_rows", "a,b\n1,2\n3,4")
+	_assert(csv_rows.size() >= 2 and (csv_rows[0] as Array).size() == 2, "SpatialQuickLook.parse_csv_rows should parse a table")
+
+	var volume_node: Node3D = VolumeScript.new()
+	_assert(volume_node != null, "SpatialVolume3D failed to instantiate")
+	_assert(volume_node.has_method("set_title") and volume_node.has_method("set_content_node") and volume_node.has_method("set_pinned") and volume_node.has_method("is_pinned") and volume_node.has_method("apply_interaction_rules") and volume_node.has_method("snap_to_tabletop_surface"), "SpatialVolume3D missing key public methods")
+	volume_node.free()
+
+	var mesh_loader: RefCounted = MeshLoaderScript.new()
+	_assert(mesh_loader != null and mesh_loader.has_method("load_glb_from_file") and mesh_loader.has_method("parse_obj_from_text") and mesh_loader.has_method("parse_stl_from_buffer"), "RuntimeMeshLoader missing key public methods")
+	var mesh_inst: Node3D = mesh_loader.call("make_visionos_mesh_node", BoxMesh.new())
+	_assert(mesh_inst is MeshInstance3D, "RuntimeMeshLoader.make_visionos_mesh_node should return a MeshInstance3D")
+	if mesh_inst != null:
+		mesh_inst.free()
+
+	var diorama: Node3D = DioramaScript.new()
+	diorama.name = "SmokeMapDiorama"
+	diorama.set("auto_load_on_ready", false)
+	main_inst.add_child(diorama)
+	diorama.call("build_offline_demo_diorama")
+	var map_size: Vector2 = diorama.call("get_map_size")
+	_assert(map_size.x > 0.05 and map_size.y > 0.05, "SpatialMapDiorama.get_map_size should report the relief size")
+	var pin_node: Node3D = diorama.call("add_pin", Vector3(0.0, 0.02, 0.0), "Smoke")
+	_assert(pin_node != null, "SpatialMapDiorama.add_pin failed")
+	var map_tile: Vector2i = DioramaScript.call("lat_lon_to_tile", 21.0182, -99.4022, 14)
+	_assert(map_tile.x != 0 and map_tile.y != 0, "SpatialMapDiorama.lat_lon_to_tile returned an invalid tile")
+
+	var web_consts: Dictionary = WebPanelScript.get_script_constant_map()
+	var comp_modes: Dictionary = web_consts.get("CompositionMode", {})
+	_assert(int(comp_modes.get("ALPHA_OVERLAY", -1)) == 0 and int(comp_modes.get("HOLE_PUNCH", -1)) == 1, "SpatialWebPanel3D.CompositionMode must define ALPHA_OVERLAY=0 and HOLE_PUNCH=1")
+	var web_panel: Node3D = WebPanelScript.new()
+	web_panel.call("set_composition_mode", 0)
+	_assert(int(web_panel.call("get_composition_mode")) == 0, "SpatialWebPanel3D.set_composition_mode(ALPHA_OVERLAY) failed")
+	web_panel.call("apply_interaction_rules", {"web_composition_mode": "hole_punch"})
+	_assert(int(web_panel.call("get_composition_mode")) == 1, "apply_interaction_rules(web_composition_mode=hole_punch) failed")
+	web_panel.call("apply_interaction_rules", {"web_composition_mode": "alpha_overlay"})
+	_assert(int(web_panel.call("get_composition_mode")) == 0, "apply_interaction_rules(web_composition_mode=alpha_overlay) failed")
+	web_panel.free()
+
+	# 13. Gesture robustness, hybrid direct/indirect arbitrage, touch limiting,
+	#     interaction audio and visionOS ergonomics.
+	var PoseEngine2Script: Variant = load("res://scripts/xr/hand_pose_engine.gd")
+	var pose2: RefCounted = PoseEngine2Script.new()
+	var pose_consts: Dictionary = PoseEngine2Script.get_script_constant_map()
+	_assert(is_equal_approx(float(pose_consts.get("PINCH_RADIUS_MULT_PRESS", 0.0)), 2.2), "XRHandPoseEngine PINCH_RADIUS_MULT_PRESS must be 2.2")
+	_assert(is_equal_approx(float(pose_consts.get("PINCH_RADIUS_MULT_RELEASE", 0.0)), 3.4), "XRHandPoseEngine PINCH_RADIUS_MULT_RELEASE must be 3.4")
+	_assert(is_equal_approx(float(pose_consts.get("PINCH_RELEASE_DEBOUNCE_SEC", 0.0)), 0.075), "XRHandPoseEngine PINCH_RELEASE_DEBOUNCE_SEC must be 0.075 s")
+	_assert(is_equal_approx(float(pose_consts.get("TRACKING_RECOVERY_GRACE_SEC", 0.0)), 0.015), "XRHandPoseEngine TRACKING_RECOVERY_GRACE_SEC must be 0.015 s")
+
+	var joint_radii := PackedFloat32Array()
+	joint_radii.resize(26)
+	for r_i in range(26):
+		joint_radii[r_i] = 0.008
+	pose2.call("reset_hand", 1)
+	var radius_res: Dictionary = pose2.call("update_hand", 1, right_pinch, head_pos, 0.02, joint_radii)
+	_assert(bool(radius_res.get("is_pinch_index", false)) and float(radius_res.get("pinch_press_threshold_m", 0.0)) > 0.030, "XRHandPoseEngine must derive relative pinch thresholds from joint radii (press > 30 mm)")
+
+	pose2.call("reset_hand", 1)
+	var global_fist := _make_synthetic_hand(true, "fist_grip")
+	var global_fist_res: Dictionary = pose2.call("update_hand", 1, global_fist, head_pos, 0.02)
+	_assert(bool(global_fist_res.get("grip", false)) and bool(global_fist_res.get("is_fist_grip", false)), "Fist grip must drive grip=true via is_fist_grip")
+	_assert(not bool(global_fist_res.get("is_pinch_middle", false)), "XRHandPoseEngine.is_pinch_middle must stay false")
+
+	pose2.call("reset_hand", 1)
+	var press_res: Dictionary = pose2.call("update_hand", 1, right_pinch, head_pos, 0.02)
+	_assert(bool(press_res.get("trigger", false)), "Synthetic pinch should press the trigger")
+	var hold_res: Dictionary = pose2.call("update_hand", 1, right_open, head_pos, 0.05)
+	_assert(bool(hold_res.get("trigger", true)), "Pinch release must be debounced (~75 ms): a 50 ms dropout keeps the trigger held")
+	var release_res: Dictionary = pose2.call("update_hand", 1, right_open, head_pos, 0.03)
+	_assert(not bool(release_res.get("trigger", true)), "Pinch should release after the 75 ms debounce window")
+
+	pose2.call("reset_hand", 0)
+	pose2.call("reset_hand", 1)
+	pose2.call("update_hand", 0, left_open, head_pos, 0.2)
+	pose2.call("update_hand", 1, right_open, head_pos, 0.2)
+	pose2.call("update_bimanual", 0.2)
+	var bimanual_progress: float = float(pose2.call("get_bimanual_progress"))
+	_assert(bimanual_progress > 0.0 and bimanual_progress <= 1.0, "get_bimanual_progress should report the bimanual hold progress (got %.2f)" % bimanual_progress)
+
+	pose2.call("apply_settings", {"dominant_hand": "left", "one_handed_mode": true})
+	_assert(int(pose2.call("get_dominant_hand_index")) == 0, "apply_settings(dominant_hand=left) should report hand index 0")
+	_assert(bool(pose2.call("is_one_handed_mode")), "apply_settings(one_handed_mode=true) should be reported")
+	_assert(String(pose2.call("update_bimanual", 0.5)).is_empty() and is_zero_approx(float(pose2.call("get_bimanual_progress"))), "Bimanual must be disabled in one-handed mode")
+
+	pose2.call("reset_hand", 1)
+	pose2.call("apply_settings", {"dominant_hand": "right", "one_handed_mode": false})
+	var lost_press: Dictionary = pose2.call("update_hand", 1, right_pinch, head_pos, 0.02)
+	_assert(bool(lost_press.get("trigger", false)), "Pinch should be held before the tracking dropout")
+	var lost_short: Dictionary = pose2.call("on_tracking_lost", 1, 0.02)
+	_assert(not bool(lost_short.get("tracking_valid", true)), "on_tracking_lost must report tracking_valid=false")
+	_assert(bool((pose2.get("_trigger_down") as Array)[1]), "on_tracking_lost must freeze trigger/grip for the first 75 ms")
+	pose2.call("on_tracking_lost", 1, 0.06)
+	_assert(not bool((pose2.get("_trigger_down") as Array)[1]), "on_tracking_lost must release cleanly past the 75 ms window")
+	_assert(is_equal_approx(float(pose2.get("_recovery_grace_timer")[1]), 0.015), "on_tracking_lost must arm the 15 ms recovery grace")
+
+	pose2.call("reset_hand", 1)
+	for preset_sens in [1.30, 1.40]:
+		pose2.call("apply_settings", {"grip_sensitivity": preset_sens})
+		var p_fist: Dictionary = pose2.call("update_hand", 1, global_fist, head_pos, 0.02)
+		_assert(bool(p_fist.get("grip", false)), "Fist should engage grip under grip_sensitivity=%.2f" % preset_sens)
+		var p_rel: Dictionary = pose2.call("update_hand", 1, right_open, head_pos, 0.09)
+		_assert(not bool(p_rel.get("grip", true)), "Open hand must cleanly release grip under grip_sensitivity=%.2f (no latch)" % preset_sens)
+	pose2.call("apply_settings", {"grip_sensitivity": 1.00})
+
+	pose2.call("reset_hand", 1)
+	pose2.call("update_hand", 1, global_fist, head_pos, 0.02)
+	var fist_to_point: Dictionary = pose2.call("update_hand", 1, right_point, head_pos, 0.09)
+	_assert(not bool(fist_to_point.get("grip", true)) and String(fist_to_point.get("pose_name", "")) == "point", "Transitioning fist -> point must release grip and enter 'point'")
+
+	if xr_mgr != null:
+		_assert(xr_mgr.has_method("is_grip_just_pressed") and xr_mgr.has_method("is_trigger_just_pressed") and xr_mgr.has_method("can_claim_grip_press") and xr_mgr.has_method("can_claim_pinch_press") and xr_mgr.has_method("is_index_extended"), "XRManager missing rising-edge/index API")
+		var stale_probe := Node.new()
+		_assert(bool(xr_mgr.call("claim_grip", 1, stale_probe)), "claim_grip should accept a valid Node owner")
+		stale_probe.free()
+		_assert(xr_mgr.call("get_grip_owner", 1) == null, "get_grip_owner must auto-clear freed stale owners")
+		xr_mgr.call("update_hand_target_distance", 1, 0.40)
+		_assert(String(xr_mgr.call("get_interaction_mode", 1)) == "direct", "<=0.55 m must arbitrate the hand as 'direct'")
+		xr_mgr.call("update_hand_target_distance", 1, 0.70)
+		_assert(String(xr_mgr.call("get_interaction_mode", 1)) == "direct", "0.70 m must stay 'direct' (0.55-0.80 m hysteresis band)")
+		xr_mgr.call("update_hand_target_distance", 1, 0.85)
+		_assert(String(xr_mgr.call("get_interaction_mode", 1)) == "indirect", ">=0.80 m must arbitrate the hand as 'indirect'")
+		xr_mgr.call("set_hand_touch_limit", 1, true, Vector3(0.1, 1.2, -0.3), Vector3(0.0, 0.0, 1.0))
+		var touch_limit: Dictionary = xr_mgr.call("get_hand_touch_limit", 1)
+		_assert(bool(touch_limit.get("active", false)) and (touch_limit.get("contact_point", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(0.1, 1.2, -0.3)), "set/get_hand_touch_limit round-trip failed")
+		xr_mgr.call("set_hand_touch_limit", 1, false)
+		_assert(xr_mgr.call("get_hovered_hit", 1) is Dictionary, "get_hovered_hit must return a Dictionary")
+		_assert(xr_mgr.call("get_primary_hovered_hit") is Dictionary, "get_primary_hovered_hit must return a Dictionary")
+		_assert((xr_mgr.call("get_aim_cone_thresholds") as Vector2).is_equal_approx(Vector2(7.0, 13.0)), "get_aim_cone_thresholds must be Vector2(7, 13)")
+		_assert(xr_mgr.call("get_available_openxr_extensions") is PackedStringArray, "get_available_openxr_extensions must return a PackedStringArray")
+
+	var audio_consts: Dictionary = SpatialAudioScr.get_script_constant_map()
+	var non_spatial: Vector3 = audio_consts.get("NON_SPATIAL", Vector3.ZERO)
+	_assert(not non_spatial.is_finite(), "SpatialAudio.NON_SPATIAL must be a non-finite sentinel")
+	_assert(not bool(SpatialAudioScr.get("hover_audio_enabled")), "SpatialAudio.hover_audio_enabled must default to false")
+	SpatialAudioScr.call("play_poke_contact", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_mode_switch", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_invalid", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_snap_lock", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_hover_tick", self, Vector3.ZERO)
+
+	var ThemeScript: Variant = load("res://scripts/ui/visionos_theme.gd")
+	var theme_consts: Dictionary = ThemeScript.get_script_constant_map()
+	_assert(int(theme_consts.get("GAZE_TARGET_MIN_PX", 0)) == 66, "VisionOSTheme.GAZE_TARGET_MIN_PX must be 66 px")
+	_assert(int(theme_consts.get("TARGET_SPACING_MIN_PX", 0)) == 22, "VisionOSTheme.TARGET_SPACING_MIN_PX must be 22 px")
+	_assert(int(ThemeScript.call("recommended_font_px_for_distance", 2.5)) == 26, "recommended_font_px_for_distance(2.5) must be 26 px")
+	var FaceUserScript: Variant = load("res://scripts/xr/spatial_face_user.gd")
+	var face_probe := Node3D.new()
+	face_probe.name = "SmokeFaceUserProbe"
+	main_inst.add_child(face_probe)
+	FaceUserScript.call("mark_explicit_intent", face_probe)
+	_assert(bool(FaceUserScript.call("is_suspended", face_probe)), "mark_explicit_intent must suspend auto-facing (is_suspended == true)")
+
+	# 14. Fast room mapping, semantic surfaces, snap hysteresis, live MR rules and
+	#     surface-anchor persistence.
+	var mesh_mgr: Node3D = spatial_env.call("get_pico_mesh_manager")
+	_assert(mesh_mgr != null, "SpatialEnvironment.get_pico_mesh_manager() must not be null")
+	if mesh_mgr != null:
+		_assert(mesh_mgr.has_method("start_quick_scan") and mesh_mgr.has_method("set_query_interval_ms") and mesh_mgr.has_method("get_scan_state") and mesh_mgr.has_method("get_stats") and mesh_mgr.has_method("freeze_scanning"), "PicoSpatialMeshManager missing quick-scan API")
+		_assert(not bool(mesh_mgr.get("auto_start")), "PicoSpatialMeshManager.auto_start must default to false")
+		_assert(int(mesh_mgr.get("mesh_lod")) == 0, "PicoSpatialMeshManager.mesh_lod must default to 0")
+		mesh_mgr.call("start_quick_scan", 1.0)
+		_assert(["scanning", "degraded", "partial", "frozen", "idle"].has(String(mesh_mgr.call("get_scan_state"))), "start_quick_scan should report a known scan state")
+		mesh_mgr.call("set_query_interval_ms", 400)
+		var mesh_stats: Dictionary = mesh_mgr.call("get_stats")
+		for stat_key in ["last_mesh_ms", "last_collision_ms", "peak_frame_ms", "queued_blocks", "scan_state", "coverage_ratio"]:
+			_assert(mesh_stats.has(stat_key), "PicoSpatialMeshManager.get_stats missing '%s'" % stat_key)
+		mesh_mgr.call("freeze_scanning")
+		_assert(["frozen", "partial", "degraded"].has(String(mesh_mgr.call("get_scan_state"))), "freeze_scanning should report frozen/partial/degraded")
+
+	var semantic_surfaces: Array = spatial_env.call("get_semantic_surfaces")
+	_assert(semantic_surfaces is Array, "SpatialEnvironment.get_semantic_surfaces must return an Array")
+	var nearest_surface: Dictionary = spatial_env.call("find_nearest_surface", Vector3(0.0, 1.0, -1.0))
+	_assert(nearest_surface.has("ok") and nearest_surface.has("distance"), "SpatialEnvironment.find_nearest_surface must return an ok/distance record")
+	var scan_diag: Dictionary = spatial_env.call("get_scan_diagnostics")
+	_assert(scan_diag.has("planes") and scan_diag.has("semantic_surfaces") and scan_diag.has("mesh_stats"), "SpatialEnvironment.get_scan_diagnostics missing keys")
+	var decal: MeshInstance3D = spatial_env.call("create_contact_shadow_decal", 0.2, 0.3)
+	_assert(decal != null and decal.mesh is QuadMesh, "SpatialEnvironment.create_contact_shadow_decal should build a QuadMesh decal")
+	if decal != null:
+		decal.free()
+	var ext_probe: Dictionary = spatial_env.call("probe_anchor_extensions")
+	_assert(ext_probe.has("xr_bd_spatial_anchor") and ext_probe.has("pico_runtime") and ext_probe.has("extensions"), "SpatialEnvironment.probe_anchor_extensions missing keys")
+
+	var anchors_payload: Dictionary = {"smoke_panel": {"type": "panel", "record": {"placement_state": "surface_locked", "surface_locked": true, "kind": "wall"}}}
+	_assert(bool(spatial_env.call("save_surface_anchors", anchors_payload)), "save_surface_anchors should write user://spatial_anchors.json atomically")
+	var loaded_anchors: Dictionary = spatial_env.call("load_surface_anchors")
+	_assert(loaded_anchors.has("smoke_panel"), "load_surface_anchors should round-trip the saved anchor")
+
+	_assert(hub_panel.has_method("get_placement_state") and hub_panel.has_method("unlock_surface") and hub_panel.has_method("get_surface_anchor_record") and hub_panel.has_method("apply_surface_anchor_record"), "SpatialPanel3D missing surface placement API")
+	var panel_state: String = String(hub_panel.call("get_placement_state"))
+	_assert(["floating_auto_face", "dragging", "surface_locked", "anchored_fallback"].has(panel_state), "SpatialPanel3D.get_placement_state returned '%s'" % panel_state)
+	var panel_record: Dictionary = hub_panel.call("get_surface_anchor_record")
+	_assert(panel_record.has("placement_state") and panel_record.has("surface_normal") and panel_record.has("capture_m") and panel_record.has("detach_m"), "SpatialPanel3D.get_surface_anchor_record missing keys")
+	var locked_record: Dictionary = panel_record.duplicate(true)
+	locked_record["placement_state"] = "surface_locked"
+	locked_record["surface_locked"] = true
+	locked_record["kind"] = "wall"
+	hub_panel.call("apply_surface_anchor_record", locked_record)
+	_assert(String(hub_panel.call("get_placement_state")) == "surface_locked", "apply_surface_anchor_record should restore the surface lock")
+	hub_panel.call("unlock_surface")
+	_assert(String(hub_panel.call("get_placement_state")) != "surface_locked", "SpatialPanel3D.unlock_surface should release the surface lock")
+
+	_assert(note.has_method("is_surface_locked") and note.has_method("unlock_surface") and note.has_method("get_anchor_data") and note.has_method("apply_anchor_data"), "SpatialNote missing surface/anchor API")
+	_assert(not bool(note.call("is_surface_locked")), "Fresh SpatialNote should not be surface locked")
+	note.call("unlock_surface")
+	var note_anchor: Dictionary = note.call("get_anchor_data")
+	_assert(note_anchor.has("position") and note_anchor.has("text"), "SpatialNote.get_anchor_data missing position/text")
+	note.call("apply_anchor_data", note_anchor)
+
+	var live_snapshot: Dictionary = coord.call("get_spatial_scene_snapshot", true)
+	for snapshot_key in ["compact_context", "semantic_surfaces_count", "interaction_modes", "room_scan"]:
+		_assert(live_snapshot.has(snapshot_key), "get_spatial_scene_snapshot missing '%s'" % snapshot_key)
+	_assert((live_snapshot.get("compact_context", {}) as Dictionary).has("text"), "get_spatial_scene_snapshot.compact_context missing text")
+	_assert((live_snapshot.get("interaction_modes", {}) as Dictionary).has("dominant_hand"), "get_spatial_scene_snapshot.interaction_modes missing dominant_hand")
+
+	sm.call("reset_defaults", false)
+	_assert(String(sm.call("get_rule", "dominant_hand", "")) == "right", "default dominant_hand must be 'right'")
+	_assert(not bool(sm.call("get_rule", "one_handed_mode", true)), "default one_handed_mode must be false")
+	_assert(String(sm.call("get_rule", "targeting_priority", "")) == "pointer", "default targeting_priority must be 'pointer'")
+	_assert(int(sm.call("get_rule", "mesh_scan_query_ms", 0)) == 300, "default mesh_scan_query_ms must be 300")
+	_assert(absf(float(sm.call("get_rule", "mesh_auto_freeze_sec", 0.0)) - 12.0) < 0.01, "default mesh_auto_freeze_sec must be 12.0")
+	_assert(int(sm.call("get_rule", "pinch_release_debounce_ms", 0)) == 75, "default pinch_release_debounce_ms must be 75")
+	_assert(absf(float(sm.call("get_rule", "snap_capture_cm", 0.0)) - 10.0) < 0.01, "default snap_capture_cm must be 10.0")
+	_assert(absf(float(sm.call("get_rule", "snap_detach_cm", 0.0)) - 22.0) < 0.01, "default snap_detach_cm must be 22.0")
+	_assert(String(sm.call("get_rule", "web_composition_mode", "")) == "hole_punch", "default web_composition_mode must be 'hole_punch'")
+
+	var r_dom: Dictionary = sm.call("parse_and_apply_voice_command", "mano dominante izquierda", false)
+	_assert(bool(r_dom.get("handled", false)) and String(sm.call("get_rule", "dominant_hand", "")) == "left", "'mano dominante izquierda' should set dominant_hand=left")
+	var r_one: Dictionary = sm.call("parse_and_apply_voice_command", "modo una mano", false)
+	_assert(bool(r_one.get("handled", false)) and bool(sm.call("get_rule", "one_handed_mode", false)), "'modo una mano' should enable one_handed_mode")
+	var r_gaze: Dictionary = sm.call("parse_and_apply_voice_command", "prioridad mirada", false)
+	_assert(bool(r_gaze.get("handled", false)) and String(sm.call("get_rule", "targeting_priority", "")) == "gaze", "'prioridad mirada' should set targeting_priority=gaze")
+	var r_alpha: Dictionary = sm.call("parse_and_apply_voice_command", "composicion overlay", false)
+	_assert(bool(r_alpha.get("handled", false)) and String(sm.call("get_rule", "web_composition_mode", "")) == "alpha_overlay", "'composicion overlay' should set web_composition_mode=alpha_overlay")
+	var r_query: Dictionary = sm.call("parse_and_apply_voice_command", "intervalo query mesh 400", false)
+	_assert(bool(r_query.get("handled", false)) and int(sm.call("get_rule", "mesh_scan_query_ms", 0)) == 400, "mesh query voice rule should set 400 ms")
+	var r_freeze: Dictionary = sm.call("parse_and_apply_voice_command", "auto freeze 15", false)
+	_assert(bool(r_freeze.get("handled", false)) and absf(float(sm.call("get_rule", "mesh_auto_freeze_sec", 0.0)) - 15.0) < 0.1, "auto-freeze voice rule should set 15 s")
+	var r_debounce: Dictionary = sm.call("parse_and_apply_voice_command", "debounce pinza 90", false)
+	_assert(bool(r_debounce.get("handled", false)) and int(sm.call("get_rule", "pinch_release_debounce_ms", 0)) == 90, "pinch debounce voice rule should set 90 ms")
+	var r_capture: Dictionary = sm.call("parse_and_apply_voice_command", "snap captura 12", false)
+	_assert(bool(r_capture.get("handled", false)) and absf(float(sm.call("get_rule", "snap_capture_cm", 0.0)) - 12.0) < 0.1, "snap capture voice rule should set 12 cm")
+	var r_detach: Dictionary = sm.call("parse_and_apply_voice_command", "snap despegue 26", false)
+	_assert(bool(r_detach.get("handled", false)) and absf(float(sm.call("get_rule", "snap_detach_cm", 0.0)) - 26.0) < 0.1, "snap detach voice rule should set 26 cm")
+	var before_grip_sens: float = float(sm.call("get_float", "grip_sensitivity"))
+	var r_sticky: Dictionary = sm.call("parse_and_apply_voice_command", "se me quedan pegadas cosas", false)
+	_assert(bool(r_sticky.get("handled", false)) and float(sm.call("get_float", "grip_sensitivity")) < before_grip_sens, "Sticky-grab voice phrase must lower grip_sensitivity")
+
+	_assert(coord.has_method("start_quick_room_scan") and coord.has_method("freeze_room_scan") and coord.has_method("save_locked_surface_anchors") and coord.has_method("restore_locked_surface_anchors"), "Workspace missing room-scan/anchor API")
+	var scan_res: Dictionary = coord.call("start_quick_room_scan", 1.0)
+	_assert(scan_res.has("scan_state"), "start_quick_room_scan must report scan_state")
+	var freeze_res: Dictionary = coord.call("freeze_room_scan")
+	_assert(freeze_res.has("scan_state") and freeze_res.has("coverage_ratio"), "freeze_room_scan must report scan_state/coverage_ratio")
+
+	hub_panel.call("apply_surface_anchor_record", locked_record)
+	_assert(bool(coord.call("save_locked_surface_anchors")), "save_locked_surface_anchors should persist the locked panel")
+	hub_panel.call("unlock_surface")
+	var restored_anchors: int = int(coord.call("restore_locked_surface_anchors"))
+	_assert(restored_anchors >= 1 and String(hub_panel.call("get_placement_state")) == "surface_locked", "restore_locked_surface_anchors should re-apply the locked panel (restored=%d)" % restored_anchors)
+	hub_panel.call("unlock_surface")
+
+	var live_payload: Dictionary = test_live.call("build_session_update_payload")
+	var live_tools: Array = (live_payload.get("session", {}) as Dictionary).get("tools", [])
+	var workspace_tool_found: bool = false
+	for tool_def in live_tools:
+		if not (tool_def is Dictionary):
+			continue
+		var tool_dict: Dictionary = tool_def as Dictionary
+		if String(tool_dict.get("name", "")) != "control_workspace":
+			continue
+		workspace_tool_found = true
+		var tool_props: Dictionary = (tool_dict.get("parameters", {}) as Dictionary).get("properties", {})
+		var action_spec: Dictionary = tool_props.get("action", {})
+		var action_enum: Array = action_spec.get("enum", [])
+		_assert(action_enum.has("scan_room_quick") and action_enum.has("freeze_room_scan"), "GptLiveClient control_workspace enum must include scan_room_quick & freeze_room_scan")
+	_assert(workspace_tool_found, "GptLiveClient must expose a control_workspace tool")
+
+	# 15. 2026 Cross-Platform Environment AI & Hand/Manipulation Upgrades
+	var section15_temp_nodes: Array[Node] = []
+	var AimStabilizerScript: Variant = load("res://scripts/xr/hand_aim_stabilizer.gd")
+	var MicrogestureScript: Variant = load("res://scripts/xr/hand_microgesture_engine.gd")
+	var ManipulationMathScript: Variant = load("res://scripts/ui/spatial_manipulation_math.gd")
+	var TrackerScript: Variant = load("res://scripts/spatial_ai/semantic_object_tracker_3d.gd")
+	var TensorDecodersScript: Variant = load("res://scripts/spatial_ai/ondevice_tensor_decoders.gd")
+	var CloudClientScript: Variant = load("res://scripts/spatial_ai/cloud_spatial_api_client.gd")
+	var LayoutBuilderScript: Variant = load("res://scripts/spatial_ai/room_layout_builder.gd")
+	var DemoSimulatorScript: Variant = load("res://scripts/spatial_ai/spatial_demo_simulator.gd")
+	_assert(AimStabilizerScript != null and MicrogestureScript != null and ManipulationMathScript != null, "Failed to load Wave 3 hand/manipulation scripts")
+	_assert(TrackerScript != null and TensorDecodersScript != null and CloudClientScript != null and LayoutBuilderScript != null and DemoSimulatorScript != null, "Failed to load Wave 3 environment AI scripts")
+
+	# 15.1 XRHandAimStabilizer: pinch-onset latch, cone hysteresis & T2I ray cap
+	var aim_stab: RefCounted = AimStabilizerScript.new()
+	_assert(aim_stab != null, "XRHandAimStabilizer failed to instantiate")
+	if aim_stab != null:
+		_assert(bool(aim_stab.call("is_pinch_latch_enabled")), "XRHandAimStabilizer pinch latch must default enabled")
+		aim_stab.call("set_enabled", true)
+		aim_stab.call("reset_hand", 1)
+		var aim_a: Vector3 = Vector3(0.0, 0.0, -1.0)
+		var aim_b: Vector3 = Vector3(sin(deg_to_rad(35.0)), 0.0, -cos(deg_to_rad(35.0)))
+		var pre_res: Dictionary = aim_stab.call("stabilize_aim", 1, Vector3(0.0, 1.4, 0.0), aim_a, false, 0.20, 0.05)
+		var pre_dir: Vector3 = pre_res.get("direction", Vector3.ZERO) as Vector3
+		_assert(not bool(pre_res.get("latched", true)), "stabilize_aim must not latch while not pinching")
+		var latch_res: Dictionary = aim_stab.call("stabilize_aim", 1, Vector3(0.0, 1.4, 0.0), aim_b, true, 0.015, 0.05)
+		var latch_dir: Vector3 = latch_res.get("direction", Vector3.ZERO) as Vector3
+		var latch_angle: float = rad_to_deg(pre_dir.angle_to(latch_dir))
+		_assert(bool(latch_res.get("latched", false)), "stabilize_aim must report latched=true during pinch onset")
+		_assert(latch_angle < 1.5, "Pinch-onset latch must hold aim direction despite raw direction jump (drift %.2f deg)" % latch_angle)
+		var hold_worst: float = 0.0
+		for hi in range(4):
+			var hold_raw: Vector3 = Vector3(sin(deg_to_rad(35.0 + float(hi) * 12.0)), 0.0, -cos(deg_to_rad(35.0 + float(hi) * 12.0)))
+			var hold_res_15: Dictionary = aim_stab.call("stabilize_aim", 1, Vector3(0.03, 1.44, -0.02), hold_raw, true, 0.012, 0.05)
+			var hold_dir: Vector3 = hold_res_15.get("direction", Vector3.ZERO) as Vector3
+			var hold_angle: float = rad_to_deg(pre_dir.angle_to(hold_dir))
+			if hold_angle > hold_worst:
+				hold_worst = hold_angle
+			_assert(bool(hold_res_15.get("latched", false)), "stabilize_aim must stay latched while pinching")
+		_assert(hold_worst < 1.5, "Latched aim must stay frozen across pinch (max drift %.2f deg)" % hold_worst)
+		var release_res_15: Dictionary = {}
+		for _ri in range(5):
+			release_res_15 = aim_stab.call("stabilize_aim", 1, Vector3(0.0, 1.4, 0.0), aim_b, false, 0.045, 0.05)
+			_assert(not bool(release_res_15.get("latched", true)), "stabilize_aim must clear latched after pinch release")
+		var released_dir: Vector3 = release_res_15.get("direction", Vector3.ZERO) as Vector3
+		var released_err: float = rad_to_deg(released_dir.angle_to(aim_b))
+		_assert(released_err < 15.0, "Released aim must blend back toward live direction (err %.2f deg)" % released_err)
+
+		aim_stab.call("reset_hand", 0)
+		var origin_t: Vector3 = Vector3(0.0, 1.4, 0.0)
+		var aim_fwd: Vector3 = Vector3(0.0, 0.0, -1.0)
+		var cand_pos: Vector3 = origin_t + Vector3(0.0, 0.0, -2.0)
+		var cands: Array = [{"id": "alpha", "position": cand_pos, "radius": 0.25, "priority": 1.0}]
+		var sel_enter: Dictionary = aim_stab.call("score_and_select_target", 0, origin_t, aim_fwd, cands, 0.02)
+		_assert(String(sel_enter.get("selected_id", "")) == "alpha", "score_and_select_target must enter target inside 10 deg cone")
+		var aim_15: Vector3 = Vector3(sin(deg_to_rad(15.0)), 0.0, -cos(deg_to_rad(15.0)))
+		var sel_hold: Dictionary = aim_stab.call("score_and_select_target", 0, origin_t, aim_15, cands, 0.02)
+		_assert(String(sel_hold.get("selected_id", "")) == "alpha", "score_and_select_target must hold previous target in 10-20 deg hysteresis band")
+		_assert(bool(sel_hold.get("locked_by_hysteresis", false)), "score_and_select_target must report locked_by_hysteresis in 10-20 deg band")
+		var aim_25: Vector3 = Vector3(sin(deg_to_rad(25.0)), 0.0, -cos(deg_to_rad(25.0)))
+		var sel_exit: Dictionary = aim_stab.call("score_and_select_target", 0, origin_t, aim_25, cands, 0.02)
+		_assert(sel_exit.get("selected_id", "placeholder") == null, "score_and_select_target must drop target beyond 20 deg exit cone")
+
+		aim_stab.call("reset_hand", 1)
+		var head_pos_r: Vector3 = Vector3(0.0, 1.6, 0.0)
+		var head_fwd_r: Vector3 = Vector3(0.0, 0.0, -1.0)
+		var hand_side: Vector3 = Vector3(1.0, 0.0, 0.0)
+		var ray_res: Dictionary = aim_stab.call("compute_head_hand_ray", 1, head_pos_r, head_fwd_r, head_pos_r + Vector3(0.3, -0.2, -0.4), hand_side, 0.016)
+		var ray_dir: Vector3 = ray_res.get("direction", Vector3.ZERO) as Vector3
+		var ray_origin: Vector3 = ray_res.get("origin", Vector3.ZERO) as Vector3
+		var ray_offset: float = float(ray_res.get("head_offset_deg", 999.0))
+		var ray_dir_dev: float = rad_to_deg(head_fwd_r.angle_to(ray_dir))
+		_assert(ray_origin.is_equal_approx(head_pos_r), "compute_head_hand_ray origin must stay at head position")
+		_assert(ray_offset <= 30.001 and ray_dir_dev <= 30.001, "compute_head_hand_ray must clamp angular deviation <= 30 deg (reported %.2f, actual %.2f)" % [ray_offset, ray_dir_dev])
+		_assert(ray_offset > 15.0, "compute_head_hand_ray should boost large hand deviations near the 30 deg cap (got %.2f)" % ray_offset)
+
+	# 15.2 XRHandMicrogestureEngine & XRHandPoseEngine
+	var micro_engine: RefCounted = MicrogestureScript.new()
+	var open_hand: Array[Vector3] = _make_synthetic_hand(true, "open")
+	var features: PackedFloat32Array = MicrogestureScript.call("extract_features", open_hand, 0.088)
+	_assert(features.size() == 8, "XRHandMicrogestureEngine.extract_features must return 8 features (got %d)" % features.size())
+	var features_finite: bool = true
+	for fi in range(features.size()):
+		if not is_finite(features[fi]):
+			features_finite = false
+	_assert(features_finite, "XRHandMicrogestureEngine.extract_features must return finite normalized floats")
+	_assert(not bool(micro_engine.call("has_ml_weights")), "XRHandMicrogestureEngine.has_ml_weights must default false")
+	var ml_weights: Dictionary = {
+		"mean": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+		"std": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+		"weights": [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+		"bias": [0.0],
+		"activation": "linear",
+		"labels": ["", "thumb_tap"],
+	}
+	_assert(bool(micro_engine.call("load_classifier_weights", ml_weights)), "XRHandMicrogestureEngine.load_classifier_weights should accept a valid linear classifier")
+	_assert(bool(micro_engine.call("has_ml_weights")), "XRHandMicrogestureEngine.has_ml_weights should be true after load_classifier_weights")
+	var pred: Dictionary = micro_engine.call("classify_features", features)
+	_assert(String(pred.get("label", "")) == "thumb_tap", "classify_features should return the configured label")
+	_assert(pred.has("confidence") and pred.has("scores"), "classify_features missing confidence/scores keys")
+	_assert(float(pred.get("confidence", -1.0)) >= 0.0 and float(pred.get("confidence", -1.0)) <= 1.0, "classify_features confidence out of range")
+	micro_engine.call("reset_hand", 1)
+	var mg_update: Dictionary = micro_engine.call("update_hand", 1, open_hand, 0.02, true, 0.088)
+	for mk in ["event", "scroll_rate", "contact_active", "features"]:
+		_assert(mg_update.has(mk), "XRHandMicrogestureEngine.update_hand missing key '%s'" % mk)
+	_assert(String(mg_update.get("event", "invalid")) == "", "Open hand microgesture update should not emit an event")
+	var mg_features_v: Variant = mg_update.get("features", null)
+	_assert(mg_features_v is PackedFloat32Array and (mg_features_v as PackedFloat32Array).size() == 8, "update_hand.features must be a PackedFloat32Array of 8 values")
+
+	var pose3: RefCounted = PoseEngineScript.new()
+	var snap_open: Dictionary = PoseEngineScript.call("evaluate_pose_snapshot", open_hand, head_pos, true)
+	_assert(snap_open.has("pinch_gap_m") and snap_open.has("pre_pinch_factor"), "XRHandPoseEngine snapshot must include pinch_gap_m and pre_pinch_factor")
+	_assert(float(snap_open.get("pinch_gap_m", -1.0)) >= 0.0, "XRHandPoseEngine pinch_gap_m must be non-negative")
+	var pre_pinch_snap: float = float(snap_open.get("pre_pinch_factor", -1.0))
+	_assert(pre_pinch_snap >= 0.0 and pre_pinch_snap <= 1.0, "XRHandPoseEngine pre_pinch_factor must be in 0..1")
+	pose3.call("reset_hand", 1)
+	var loss_short: Dictionary = pose3.call("on_tracking_lost", 1, 0.07)
+	_assert(not bool(loss_short.get("tracking_cancelled", true)), "tracking_cancelled must stay false before 0.12 s of tracking loss")
+	var loss_cancelled: Dictionary = pose3.call("on_tracking_lost", 1, 0.06)
+	_assert(bool(loss_cancelled.get("tracking_cancelled", false)), "on_tracking_lost >= 0.12 s must set tracking_cancelled=true")
+
+	# 15.3 SpatialManipulationMath, SpatialPanel3D & SpatialVolume3D
+	var orbit_res: Dictionary = ManipulationMathScript.call("compute_spherical_orbit_pose", Vector3(0.0, 1.6, 0.0), Vector3(0.0, 1.6, -0.2), 0.2)
+	_assert(is_equal_approx(float(orbit_res.get("radius", 0.0)), 0.85), "compute_spherical_orbit_pose must enforce radius >= 0.85 (got %.3f)" % float(orbit_res.get("radius", 0.0)))
+	var orbit_pos: Vector3 = orbit_res.get("position", Vector3.ZERO) as Vector3
+	_assert(orbit_pos.distance_to(Vector3(0.0, 1.6, 0.0)) >= 0.849, "compute_spherical_orbit_pose position must sit outside the 0.85 m gap")
+	_assert(orbit_res.has("yaw"), "compute_spherical_orbit_pose missing yaw")
+	var scale_far: float = float(ManipulationMathScript.call("compute_dynamic_angular_scale", 2.5))
+	var scale_ref: float = float(ManipulationMathScript.call("compute_dynamic_angular_scale", 1.25))
+	_assert(scale_far > scale_ref, "compute_dynamic_angular_scale(2.5) must exceed compute_dynamic_angular_scale(1.25)")
+	var reel_small: float = float(ManipulationMathScript.call("compute_nonlinear_reel_depth", 1.5, 0.02))
+	_assert(absf((reel_small - 1.5) - 0.02) < 0.0005, "compute_nonlinear_reel_depth must stay linear below 0.04 m")
+	var reel_large: float = float(ManipulationMathScript.call("compute_nonlinear_reel_depth", 1.5, 0.08))
+	_assert((reel_large - 1.5) > 0.0805, "compute_nonlinear_reel_depth must accelerate beyond 0.04 m")
+	var pull_res: Dictionary = ManipulationMathScript.call("compute_force_pull_target", Vector3(0.0, 1.6, 0.0), Vector3(0.1, 1.2, -0.4), Vector3(0.0, 0.0, -1.0), 0.18)
+	_assert(pull_res.has("position") and pull_res.has("yaw"), "compute_force_pull_target missing position/yaw")
+	var pull_pos: Vector3 = pull_res.get("position", Vector3.ZERO) as Vector3
+	var pull_reach: float = pull_pos.distance_to(Vector3(0.1, 1.2, -0.4))
+	_assert(pull_reach >= 0.36 and pull_reach <= 0.70, "compute_force_pull_target reach out of ergonomic range (%.3f)" % pull_reach)
+	var bim_res: Dictionary = ManipulationMathScript.call("compute_anchor_bimanual", Vector3(0.0, 0.0, 0.0), Vector3(0.5, 0.0, 0.0), Vector3(1.0, 0.0, 0.0), Vector3(2.0, 0.0, 0.0), Vector3(0.2, 1.2, -1.0), 0.3, Vector3.ONE)
+	_assert(bim_res.has("position") and bim_res.has("yaw") and bim_res.has("scale"), "compute_anchor_bimanual missing transform keys")
+	var bim_scale: Vector3 = bim_res.get("scale", Vector3.ZERO) as Vector3
+	_assert(absf(float(bim_res.get("span_ratio", 0.0)) - 2.0) < 0.001 and absf(bim_scale.x - 2.0) < 0.001, "compute_anchor_bimanual span scaling mismatch")
+	var bim_pos: Vector3 = bim_res.get("position", Vector3.ZERO) as Vector3
+	_assert(bim_pos.is_equal_approx(Vector3(1.45, 1.2, -1.0)), "compute_anchor_bimanual midpoint translation mismatch (got %s)" % str(bim_pos))
+	var arc_yaw: Vector2 = ManipulationMathScript.call("compute_arcball_yaw_pitch", Vector3.ZERO, 1.0, Vector3(0.0, 0.0, 1.0), Vector3(0.5, 0.0, 0.8660254), 15.0)
+	_assert(float(arc_yaw.x) > 0.3 and absf(float(arc_yaw.y)) < 0.05, "compute_arcball_yaw_pitch must report yaw arc motion")
+	var arc_pitch: Vector2 = ManipulationMathScript.call("compute_arcball_yaw_pitch", Vector3.ZERO, 1.0, Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.5, 0.8660254), 15.0)
+	_assert(float(arc_pitch.y) > 0.3 and absf(float(arc_pitch.x)) < 0.05, "compute_arcball_yaw_pitch must report pitch arc motion")
+	var spring_step: Dictionary = ManipulationMathScript.call("step_pd_spring_velocity", Vector3.ZERO, Vector3.ZERO, Vector3(0.2, 0.0, 0.0), 0.016)
+	var spring_vel: Vector3 = spring_step.get("velocity", Vector3.ZERO) as Vector3
+	_assert(spring_vel.x > 0.0 and not bool(spring_step.get("detached", true)), "step_pd_spring_velocity normal step should accelerate without detaching")
+	var tether_step: Dictionary = ManipulationMathScript.call("step_pd_spring_velocity", Vector3.ZERO, Vector3.ZERO, Vector3(1.0, 0.0, 0.0), 0.016, 22.0, 45.0, 0.65)
+	_assert(bool(tether_step.get("detached", false)), "step_pd_spring_velocity must report detached=true past tether_max_m")
+
+	var orig_orbit_shell: bool = bool(hub_panel.get("orbit_shell_drag"))
+	hub_panel.call("apply_interaction_rules", {"orbit_shell_windows": false})
+	_assert(not bool(hub_panel.get("orbit_shell_drag")), "SpatialPanel3D.apply_interaction_rules({'orbit_shell_windows': false}) must disable orbit_shell_drag")
+	hub_panel.call("apply_interaction_rules", {"orbit_shell_windows": true})
+	_assert(bool(hub_panel.get("orbit_shell_drag")), "SpatialPanel3D.apply_interaction_rules({'orbit_shell_windows': true}) must enable orbit_shell_drag")
+	hub_panel.set("orbit_shell_drag", orig_orbit_shell)
+	var vol_probe: Node3D = VolumeScript.new()
+	_assert(vol_probe.has_method("force_pull_to_hand"), "SpatialVolume3D missing force_pull_to_hand")
+	vol_probe.call("apply_interaction_rules", {"bimanual_scale_enabled": false})
+	vol_probe.free()
+
+	# 15.4 SemanticObjectTracker3D, OnDeviceTensorDecoders, CloudSpatialApiClient,
+	#      RoomLayoutBuilder & SpatialDemoSimulator
+	var deq_signed: PackedFloat32Array = TensorDecodersScript.call("dequantize_tensor_to_floats", PackedByteArray([0, 1, 255]), 0.5, 0, true)
+	_assert(deq_signed.size() == 3 and absf(deq_signed[0]) < 0.00001 and absf(deq_signed[1] - 0.5) < 0.00001 and absf(deq_signed[2] + 0.5) < 0.00001, "dequantize_tensor_to_floats signed int8 math mismatch")
+	var deq_unsigned: PackedFloat32Array = TensorDecodersScript.call("dequantize_tensor_to_floats", PackedByteArray([255]), 0.25, 10, false)
+	_assert(deq_unsigned.size() == 1 and absf(deq_unsigned[0] - 61.25) < 0.0001, "dequantize_tensor_to_floats unsigned uint8 math mismatch")
+	var mask: PackedFloat32Array = PackedFloat32Array()
+	mask.resize(16)
+	for mi in range(16):
+		mask[mi] = 0.0
+	mask[1 * 4 + 1] = 0.9
+	mask[1 * 4 + 2] = 0.9
+	mask[2 * 4 + 1] = 0.9
+	mask[2 * 4 + 2] = 0.9
+	var mask_res: Dictionary = TensorDecodersScript.call("decode_mask_centroid_and_bbox", mask, 4, 4, 0.5)
+	_assert(bool(mask_res.get("valid", false)), "decode_mask_centroid_and_bbox must detect foreground pixels")
+	var mask_bbox: Array = mask_res.get("bbox_norm", [])
+	_assert(mask_bbox.size() == 4 and absf(float(mask_bbox[0]) - 0.25) < 0.001 and absf(float(mask_bbox[1]) - 0.25) < 0.001 and absf(float(mask_bbox[2]) - 0.75) < 0.001 and absf(float(mask_bbox[3]) - 0.75) < 0.001, "decode_mask_centroid_and_bbox bbox mismatch (got %s)" % str(mask_bbox))
+	var mask_centroid: Vector2 = mask_res.get("centroid_norm", Vector2.ZERO) as Vector2
+	_assert(mask_centroid.is_equal_approx(Vector2(0.5, 0.5)), "decode_mask_centroid_and_bbox centroid mismatch")
+	_assert(absf(float(mask_res.get("area_ratio", 0.0)) - 0.25) < 0.001, "decode_mask_centroid_and_bbox area_ratio mismatch")
+
+	var tracker: RefCounted = TrackerScript.new()
+	var intr_15: Dictionary = {"width": 640, "height": 480, "fx": 640.0, "fy": 640.0, "cx": 320.0, "cy": 240.0}
+	var cam_xform_15: Transform3D = Transform3D.IDENTITY
+	var depth_sampler_15: Callable = func(_origin: Vector3, _ray_dir: Vector3) -> float:
+		return 1.5
+	var dets2d_15: Array = [{"label": "bottle", "bbox_norm": [0.45, 0.4, 0.55, 0.6], "confidence": 0.9, "source": "local_yolo"}]
+	var lifted_res: Variant = tracker.call("lift_2d_detections_to_3d", dets2d_15, cam_xform_15, intr_15, depth_sampler_15, 5.0)
+	var lifted: Array = []
+	if lifted_res is Array:
+		lifted = lifted_res as Array
+	_assert(lifted.size() == 1, "lift_2d_detections_to_3d should lift one 2D detection")
+	var first_lift: Dictionary = {}
+	if not lifted.is_empty() and lifted[0] is Dictionary:
+		first_lift = lifted[0] as Dictionary
+	_assert(not first_lift.is_empty() and first_lift.has("center") and first_lift.has("size") and first_lift.has("label"), "lift_2d_detections_to_3d missing expected keys")
+	var lifted_center: Vector3 = first_lift.get("center", Vector3.ZERO) as Vector3
+	_assert(absf(lifted_center.z + 1.5) < 0.05, "lift_2d_detections_to_3d center should back-project at sampled depth (got %s)" % str(lifted_center))
+	tracker.call("update_tracks", lifted, 0.1)
+	var frame2: Array = tracker.call("update_tracks", lifted, 0.1)
+	_assert(frame2.size() == 1, "update_tracks must confirm a track after 2 frames (got %d)" % frame2.size())
+	var confirmed_tracks: Array = tracker.call("get_confirmed_tracks")
+	_assert(confirmed_tracks.size() == 1, "get_confirmed_tracks should expose the confirmed track")
+	var track_id_15: int = 1
+	if not confirmed_tracks.is_empty() and confirmed_tracks[0] is Dictionary:
+		track_id_15 = int((confirmed_tracks[0] as Dictionary).get("id", 1))
+	var ext_objects_15: Array = [
+		{"track_id": track_id_15, "label": "bottle", "confidence": 0.95, "relations": [{"subject": "bottle", "relation": "on", "object": "table"}], "attributes": {"smoke": true}},
+		{"id": "ext_table_smoke", "label": "table", "center": [0.0, -0.30, -1.5], "size": [1.2, 0.6, 0.8], "confidence": 0.92, "source": "lan_vlm"},
+	]
+	var reconcile_res: Dictionary = tracker.call("reconcile_external_objects", ext_objects_15, "lan_vlm")
+	_assert(int(reconcile_res.get("reconciled_count", 0)) >= 2 and int(reconcile_res.get("updated_count", 0)) >= 1 and int(reconcile_res.get("added_count", 0)) >= 1, "reconcile_external_objects counts invalid: %s" % str(reconcile_res))
+	var graph_15: Dictionary = tracker.call("build_scene_graph")
+	var graph_nodes: Array = []
+	if graph_15.get("nodes", null) is Array:
+		graph_nodes = graph_15.get("nodes", []) as Array
+	var graph_relations: Array = []
+	if graph_15.get("relations", null) is Array:
+		graph_relations = graph_15.get("relations", []) as Array
+	_assert(graph_nodes.size() == 2, "build_scene_graph should contain 2 nodes (got %d)" % graph_nodes.size())
+	_assert(not graph_relations.is_empty(), "build_scene_graph must emit spatial relations between tracked objects")
+	var rel_predicates: Array[String] = []
+	for rel_var in graph_relations:
+		if rel_var is Dictionary:
+			rel_predicates.append(String((rel_var as Dictionary).get("predicate", "")))
+	_assert(rel_predicates.has("on_top_of") and rel_predicates.has("under"), "build_scene_graph expected on_top_of/under relations (got %s)" % str(rel_predicates))
+	var bottle_matches: Array = tracker.call("query_objects", "bottle")
+	_assert(bottle_matches.size() == 1, "query_objects('bottle') should find the tracked bottle (got %d)" % bottle_matches.size())
+	var serialized_15: Dictionary = tracker.call("serialize_tracks")
+	var serialized_tracks: Array = serialized_15.get("tracks", [])
+	_assert(serialized_tracks.size() == 2 and serialized_15.has("next_track_id"), "serialize_tracks should serialize all 2 tracks")
+	var tracker_restored: RefCounted = TrackerScript.new()
+	tracker_restored.call("deserialize_tracks", serialized_15)
+	var restored_tracks: Array = tracker_restored.call("get_all_tracks")
+	_assert(restored_tracks.size() == 2, "deserialize_tracks should restore serialized tracks (got %d)" % restored_tracks.size())
+
+	var env_res_15: Dictionary = CloudClientScript.call("build_observation_envelope", PackedByteArray([1, 2, 3]), Transform3D.IDENTITY, intr_15.duplicate(true), [{"id": 1, "label": "bottle"}], "smoke prompt", ["detect_3d"])
+	_assert(String(env_res_15.get("schema", "")) == "xr.observation.v1", "CloudSpatialApiClient.build_observation_envelope schema must be xr.observation.v1")
+	_assert(env_res_15.has("camera_pose") and env_res_15.has("intrinsics") and env_res_15.has("local_tracks") and String(env_res_15.get("image_jpeg_base64", "")) == Marshalls.raw_to_base64(PackedByteArray([1, 2, 3])), "build_observation_envelope missing canonical keys")
+	var gemini_text_15: String = '[{"label":"chair","box_2d":[100,200,500,600],"point":[300,400],"confidence":0.8}]'
+	var gemini_dets_15: Array = CloudClientScript.call("parse_normalized_boxes_1000", gemini_text_15)
+	_assert(gemini_dets_15.size() == 1, "parse_normalized_boxes_1000 should parse Gemini box_2d list")
+	var gdet: Dictionary = {}
+	if not gemini_dets_15.is_empty() and gemini_dets_15[0] is Dictionary:
+		gdet = gemini_dets_15[0] as Dictionary
+	var gbox: Array = gdet.get("bbox_norm", [])
+	_assert(String(gdet.get("label", "")) == "chair" and gbox.size() == 4, "Gemini parse missing label/bbox")
+	_assert(absf(float(gbox[0]) - 0.2) < 0.001 and absf(float(gbox[1]) - 0.1) < 0.001 and absf(float(gbox[2]) - 0.6) < 0.001 and absf(float(gbox[3]) - 0.5) < 0.001, "Gemini [ymin,xmin,ymax,xmax] normalization mismatch (got %s)" % str(gbox))
+	var gpoint: Array = gdet.get("point_norm", [])
+	_assert(gpoint.size() == 2 and absf(float(gpoint[0]) - 0.4) < 0.001 and absf(float(gpoint[1]) - 0.3) < 0.001, "Gemini point [y,x] must normalize to [x,y]")
+	var qwen_input_15: Dictionary = {"detections": [{"label": "table", "bbox_2d": [100, 200, 600, 700], "point_2d": [300, 400], "bbox_3d": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]}]}
+	var qwen_dets_15: Array = CloudClientScript.call("parse_normalized_boxes_1000", qwen_input_15)
+	_assert(qwen_dets_15.size() == 1, "parse_normalized_boxes_1000 should parse Qwen3-VL bbox_2d/bbox_3d")
+	var qdet: Dictionary = {}
+	if not qwen_dets_15.is_empty() and qwen_dets_15[0] is Dictionary:
+		qdet = qwen_dets_15[0] as Dictionary
+	var qbox: Array = qdet.get("bbox_norm", [])
+	_assert(String(qdet.get("label", "")) == "table" and qbox.size() == 4, "Qwen parse missing label/bbox")
+	_assert(absf(float(qbox[0]) - 0.1) < 0.001 and absf(float(qbox[1]) - 0.2) < 0.001 and absf(float(qbox[2]) - 0.6) < 0.001 and absf(float(qbox[3]) - 0.7) < 0.001, "Qwen bbox_2d [x1,y1,x2,y2] normalization mismatch (got %s)" % str(qbox))
+	var qbox3d: Variant = qdet.get("box_3d", null)
+	_assert(qbox3d is Array and (qbox3d as Array).size() == 6, "Qwen bbox_3d must be preserved in box_3d")
+	var qpoint: Array = qdet.get("point_norm", [])
+	_assert(qpoint.size() == 2 and absf(float(qpoint[0]) - 0.3) < 0.001 and absf(float(qpoint[1]) - 0.4) < 0.001, "Qwen point_2d normalization mismatch")
+	var demo_grounding: Dictionary = DemoSimulatorScript.call("generate_demo_spatial_grounding")
+	_assert(bool(demo_grounding.get("ok", false)) and String(demo_grounding.get("schema", "")) == "xr.observation.v1", "SpatialDemoSimulator.generate_demo_spatial_grounding ok/schema invalid")
+	var demo_dets2d: Array = demo_grounding.get("detections_2d", [])
+	var demo_objs3d: Array = demo_grounding.get("objects_3d", [])
+	var demo_points: Array = demo_grounding.get("points", [])
+	var demo_relations: Array = demo_grounding.get("relations", [])
+	_assert(not demo_dets2d.is_empty() and not demo_objs3d.is_empty() and not demo_points.is_empty() and not demo_relations.is_empty(), "generate_demo_spatial_grounding missing detections/objects/points/relations")
+
+	var layout_builder: Node3D = LayoutBuilderScript.new()
+	layout_builder.set("auto_load_saved_layout", false)
+	main_inst.add_child(layout_builder)
+	section15_temp_nodes.append(layout_builder)
+	var applied_boxes: int = int(layout_builder.call("apply_tracked_objects", [{"id": "smoke_bottle", "label": "bottle", "center": [0.1, 1.0, -1.2], "size": [0.1, 0.24, 0.1], "confidence": 0.9, "source": "lan_vlm"}], true))
+	_assert(applied_boxes == 1, "RoomLayoutBuilder.apply_tracked_objects should report 1 applied proxy (got %d)" % applied_boxes)
+	var boxes_snapshot: Array = layout_builder.call("get_semantic_boxes_snapshot")
+	_assert(boxes_snapshot.size() == 1, "RoomLayoutBuilder.get_semantic_boxes_snapshot should return 1 semantic box (got %d)" % boxes_snapshot.size())
+	var box0: Dictionary = {}
+	if not boxes_snapshot.is_empty() and boxes_snapshot[0] is Dictionary:
+		box0 = boxes_snapshot[0] as Dictionary
+	_assert(String(box0.get("label", "")) == "bottle" and box0.has("center") and box0.has("size") and box0.has("surface_kind"), "RoomLayoutBuilder semantic box snapshot malformed")
+
+	# 15.5 XRManager, SpatialAudio, Live JSON rules, SpatialEnvironment, Workspace & GptLiveClient
+	if xr_mgr != null:
+		_assert(xr_mgr.has_signal("microgesture_triggered"), "XRManager missing microgesture_triggered signal")
+		_assert(xr_mgr.has_signal("microgesture_scroll"), "XRManager missing microgesture_scroll signal")
+		var xr_wave3_methods: Array[String] = [
+			"get_aim_stabilizer",
+			"get_microgesture_engine",
+			"get_indirect_aim_mode",
+			"is_pinch_aim_latch_enabled",
+			"is_microgestures_enabled",
+			"get_hand_pre_pinch_factor",
+			"is_aim_latched",
+		]
+		for xm in xr_wave3_methods:
+			_assert(xr_mgr.has_method(xm), "XRManager missing %s" % xm)
+		var xr_aim_stab: Variant = xr_mgr.call("get_aim_stabilizer")
+		var xr_micro_engine: Variant = xr_mgr.call("get_microgesture_engine")
+		_assert(xr_aim_stab != null, "XRManager.get_aim_stabilizer() must not be null")
+		_assert(xr_micro_engine != null, "XRManager.get_microgesture_engine() must not be null")
+		var xr_aim_mode: String = String(xr_mgr.call("get_indirect_aim_mode"))
+		_assert(xr_aim_mode == "hand_ray" or xr_aim_mode == "head_hand_t2i", "XRManager.get_indirect_aim_mode invalid: %s" % xr_aim_mode)
+		_assert(bool(xr_mgr.call("is_pinch_aim_latch_enabled")), "XRManager pinch aim latch should default enabled")
+		_assert(bool(xr_mgr.call("is_microgestures_enabled")), "XRManager microgestures should default enabled")
+		var xr_pre_pinch: float = float(xr_mgr.call("get_hand_pre_pinch_factor", 1))
+		_assert(xr_pre_pinch >= 0.0 and xr_pre_pinch <= 1.0, "XRManager.get_hand_pre_pinch_factor out of range (%.3f)" % xr_pre_pinch)
+		_assert(xr_mgr.call("is_aim_latched", 1) is bool, "XRManager.is_aim_latched must return bool")
+
+	SpatialAudioScr.call("play_microgesture_tap", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_microgesture_swipe", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_force_pull", self, Vector3.ZERO)
+	SpatialAudioScr.call("play_snap_preview", self, Vector3.ZERO)
+
+	var sm15: RefCounted = SettingsScript.new(false)
+	sm15.call("reset_defaults", false)
+	_assert(bool(sm15.call("get_rule", "pinch_aim_latch_enabled", false)), "default pinch_aim_latch_enabled must be true")
+	_assert(String(sm15.call("get_rule", "indirect_aim_mode", "")) == "hand_ray", "default indirect_aim_mode must be 'hand_ray'")
+	_assert(bool(sm15.call("get_rule", "microgestures_enabled", false)), "default microgestures_enabled must be true")
+	_assert(bool(sm15.call("get_rule", "orbit_shell_windows", false)), "default orbit_shell_windows must be true")
+	_assert(String(sm15.call("get_rule", "spatial_ai_tier", "")) == "hybrid_lan", "default spatial_ai_tier must be 'hybrid_lan'")
+	_assert(String(sm15.call("get_rule", "spatial_lan_url", "missing")) == "", "default spatial_lan_url must be empty")
+	var r15_t2i: Dictionary = sm15.call("parse_and_apply_voice_command", "modo cabeza y mano", false)
+	_assert(bool(r15_t2i.get("handled", false)) and String(sm15.call("get_rule", "indirect_aim_mode", "")) == "head_hand_t2i", "'modo cabeza y mano' should set indirect_aim_mode=head_hand_t2i")
+	var r15_micro_off: Dictionary = sm15.call("parse_and_apply_voice_command", "desactivar microgestos", false)
+	_assert(bool(r15_micro_off.get("handled", false)) and not bool(sm15.call("get_rule", "microgestures_enabled", true)), "'desactivar microgestos' must disable microgestures_enabled")
+	var r15_micro_on: Dictionary = sm15.call("parse_and_apply_voice_command", "activar microgestos", false)
+	_assert(bool(r15_micro_on.get("handled", false)) and bool(sm15.call("get_rule", "microgestures_enabled", false)), "'activar microgestos' must re-enable microgestures_enabled")
+	var r15_latch_off: Dictionary = sm15.call("parse_and_apply_voice_command", "desactivar bloqueo pinza", false)
+	_assert(bool(r15_latch_off.get("handled", false)) and not bool(sm15.call("get_rule", "pinch_aim_latch_enabled", true)), "'desactivar bloqueo pinza' must disable pinch_aim_latch_enabled")
+	var r15_latch_on: Dictionary = sm15.call("parse_and_apply_voice_command", "activar bloqueo pinza", false)
+	_assert(bool(r15_latch_on.get("handled", false)) and bool(sm15.call("get_rule", "pinch_aim_latch_enabled", false)), "'activar bloqueo pinza' must re-enable pinch_aim_latch_enabled")
+	var r15_cloud: Dictionary = sm15.call("parse_and_apply_voice_command", "ia espacial nube", false)
+	_assert(bool(r15_cloud.get("handled", false)) and String(sm15.call("get_rule", "spatial_ai_tier", "")) == "cloud_gemini", "'ia espacial nube' should set spatial_ai_tier=cloud_gemini")
+	var r15_orbit_off: Dictionary = sm15.call("parse_and_apply_voice_command", "desactivar orbita", false)
+	_assert(bool(r15_orbit_off.get("handled", false)) and not bool(sm15.call("get_rule", "orbit_shell_windows", true)), "'desactivar orbita' must disable orbit_shell_windows")
+	var r15_orbit_on: Dictionary = sm15.call("parse_and_apply_voice_command", "activar orbita", false)
+	_assert(bool(r15_orbit_on.get("handled", false)) and bool(sm15.call("get_rule", "orbit_shell_windows", false)), "'activar orbita' must re-enable orbit_shell_windows")
+
+	var unified_graph_15: Dictionary = spatial_env.call("get_unified_semantic_scene_graph")
+	_assert(unified_graph_15.has("nodes") and unified_graph_15.has("relations") and unified_graph_15.has("surfaces_count") and unified_graph_15.has("tracks_count") and unified_graph_15.has("tier"), "SpatialEnvironment.get_unified_semantic_scene_graph missing keys")
+	var hybrid_inspect_15: Dictionary = spatial_env.call("trigger_hybrid_environment_inspect", "", "local_npu")
+	_assert(bool(hybrid_inspect_15.get("ok", false)) and String(hybrid_inspect_15.get("tier", "")) == "local_npu" and hybrid_inspect_15.has("dispatched_async") and hybrid_inspect_15.get("scene_graph", null) is Dictionary, "trigger_hybrid_environment_inspect('', 'local_npu') malformed: %s" % str(hybrid_inspect_15))
+	spatial_env.call("enable_demo_mode", false)
+	var coord_inspect_15: Dictionary = coord.call("inspect_environment_ai")
+	_assert(bool(coord_inspect_15.get("ok", false)) and coord_inspect_15.get("scene_graph", null) is Dictionary, "Workspace.inspect_environment_ai failed: %s" % str(coord_inspect_15))
+	var coord_query_15: Dictionary = coord.call("query_room_objects")
+	_assert(bool(coord_query_15.get("ok", false)) and coord_query_15.has("count") and coord_query_15.has("total") and coord_query_15.get("objects", null) is Array, "Workspace.query_room_objects missing keys")
+	var query_graph_v: Variant = coord_query_15.get("semantic_scene_graph", null)
+	_assert(query_graph_v is Dictionary and (query_graph_v as Dictionary).has("relations"), "Workspace.query_room_objects.semantic_scene_graph missing relations")
+	var snap15: Dictionary = coord.call("get_spatial_scene_snapshot", true)
+	_assert(snap15.has("semantic_scene_graph") and snap15.has("indirect_aim_mode") and snap15.has("microgestures_enabled"), "get_spatial_scene_snapshot missing semantic_scene_graph/indirect_aim_mode/microgestures_enabled")
+	_assert(snap15.get("semantic_scene_graph", null) is Dictionary, "get_spatial_scene_snapshot.semantic_scene_graph must be a Dictionary")
+	var snap15_aim: String = String(snap15.get("indirect_aim_mode", ""))
+	_assert(snap15_aim == "hand_ray" or snap15_aim == "head_hand_t2i", "get_spatial_scene_snapshot.indirect_aim_mode invalid: %s" % snap15_aim)
+	_assert(snap15.get("microgestures_enabled", null) is bool, "get_spatial_scene_snapshot.microgestures_enabled must be bool")
+
+	var s15_payload: Dictionary = test_live.call("build_session_update_payload")
+	var s15_session: Dictionary = s15_payload.get("session", {})
+	var s15_tools: Array = s15_session.get("tools", [])
+	var cw_found_15: bool = false
+	for tool_def15 in s15_tools:
+		if not (tool_def15 is Dictionary):
+			continue
+		var tool_dict15: Dictionary = tool_def15 as Dictionary
+		if String(tool_dict15.get("name", "")) != "control_workspace":
+			continue
+		cw_found_15 = true
+		var tool_props15: Dictionary = (tool_dict15.get("parameters", {}) as Dictionary).get("properties", {})
+		var action_spec15: Dictionary = tool_props15.get("action", {})
+		var action_enum15: Array = action_spec15.get("enum", [])
+		_assert(action_enum15.has("inspect_environment") and action_enum15.has("query_room_objects"), "GptLiveClient control_workspace enum must include inspect_environment & query_room_objects")
+		_assert(tool_props15.has("query") and tool_props15.has("tier"), "GptLiveClient control_workspace must expose query/tier properties")
+	_assert(cw_found_15, "GptLiveClient must expose a control_workspace tool for environment AI actions")
+
+	# Free every temporary node created by Sections 12-15 before exiting.
+	registry.call("unregister_object", "smoke_pilar_alpha")
+	registry.call("unregister_object", "smoke_pilar_beta")
+	for temp_node in [ui_2d, ui_3d, diorama, drag_note, smoke_note, smoke_cam, face_probe]:
+		var temp_ref: Node = temp_node as Node
+		if temp_ref != null and is_instance_valid(temp_ref):
+			temp_ref.queue_free()
+	for sec15_node in section15_temp_nodes:
+		var sec15_ref: Node = sec15_node as Node
+		if sec15_ref != null and is_instance_valid(sec15_ref):
+			sec15_ref.queue_free()
+	await process_frame
+
 	# Restore clean settings & Live JSON state after test
 	if prev_settings_existed and not prev_settings_raw.is_empty():
 		var rf: FileAccess = FileAccess.open("user://spatial_settings.json", FileAccess.WRITE)
@@ -716,6 +1522,17 @@ func _run_checks() -> void:
 	else:
 		if FileAccess.file_exists(SettingsScript.LIVE_JSON_PATH):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(SettingsScript.LIVE_JSON_PATH))
+
+	if prev_anchors_existed and not prev_anchors_raw.is_empty():
+		var anchors_restore: FileAccess = FileAccess.open(anchors_path, FileAccess.WRITE)
+		if anchors_restore != null:
+			anchors_restore.store_string(prev_anchors_raw)
+			anchors_restore.flush()
+	else:
+		if FileAccess.file_exists(anchors_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(anchors_path))
+	if FileAccess.file_exists(anchors_path + ".tmp"):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(anchors_path + ".tmp"))
 
 	main_inst.queue_free()
 	for _j in range(3):
@@ -755,7 +1572,7 @@ func _make_synthetic_hand(is_right: bool, mode: String) -> Array[Vector3]:
 		var meta_pos := wrist + Vector3(finger_xs[f_idx], 0.0, -0.035 if f_idx == 1 else -0.032)
 		var base: int = int(finger_metas[f_idx])
 		j[base] = meta_pos
-		var curl_this := (mode == "fist_grip" and f_idx >= 1)
+		var curl_this := (mode == "fist_grip") or (mode == "point" and f_idx >= 1)
 		if curl_this:
 			j[base + 1] = meta_pos + Vector3(0.0, 0.0, -0.053)
 			j[base + 2] = meta_pos + Vector3(0.0, 0.035, -0.053)

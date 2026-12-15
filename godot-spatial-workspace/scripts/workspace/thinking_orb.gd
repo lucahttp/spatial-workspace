@@ -705,10 +705,11 @@ func _handle_interaction() -> void:
 	if tree == null:
 		return
 
-	# 1. Near-field direct finger poke on the Orb
+	# 1. Near-field direct finger poke on the Orb (require pointing / near-field pose)
 	if not _dragging and _pending_pinch_hand < 0:
 		for hand: int in [0, 1]:
-			if not _xr.is_using_bare_hand(hand) or _xr.is_trigger_pressed(hand) or _xr.is_grip_pressed(hand):
+			var point_ok: bool = _xr.is_near_field_interaction(hand) or (_xr.has_method("is_index_extended") and bool(_xr.call("is_index_extended", hand)))
+			if not _xr.is_using_bare_hand(hand) or _xr.is_trigger_pressed(hand) or _xr.is_grip_pressed(hand) or not point_ok:
 				_poke_consumed[hand] = false
 				continue
 			var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
@@ -747,11 +748,11 @@ func _handle_interaction() -> void:
 						return
 		else:
 			for hand: int in [0, 1]:
-				if _xr.is_trigger_pressed(hand):
+				if _xr.is_trigger_just_pressed(hand):
 					if _trigger_consumed[hand]:
 						continue
 					if _xr.is_using_bare_hand(hand):
-						if not _xr.can_claim_pinch(hand, self):
+						if not _xr.can_claim_pinch_press(hand, self):
 							continue
 						var near_hit := _near_orb_hit(hand)
 						var hit := near_hit if not near_hit.is_empty() else _raycast_hit(hand)
@@ -769,13 +770,13 @@ func _handle_interaction() -> void:
 							voice_trigger_requested.emit()
 							cycle_state()
 							SpatialAudioScript.play_chime(tree, global_position)
-				else:
+				elif not _xr.is_trigger_pressed(hand):
 					_trigger_consumed[hand] = false
 
 	# 3. Grip or active Pinch drag: Translates the orb in 3D space
 	if not _dragging:
 		for hand: int in [0, 1]:
-			if _xr.can_claim_grip(hand, self):
+			if _xr.can_claim_grip_press(hand, self):
 				var hit := _near_orb_hit(hand)
 				if hit.is_empty():
 					hit = _raycast_hit(hand)

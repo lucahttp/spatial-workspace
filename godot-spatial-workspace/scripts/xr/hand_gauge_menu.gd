@@ -21,6 +21,18 @@ const PAGE_SIZE := 4
 const GRACE_HOLD_SEC := 0.35
 const PRESET_ORDER: Array[String] = ["balanceado", "preciso", "rapido", "minimalista", "accesible"]
 
+## Ergonomics: PANEL_SIZE.x / PIXEL_SIZE.x = 0.5 mm per pixel. Every interactive
+## target is at least 44 px (22 mm) tall and gaps grow to >= 16 px (8 mm) so
+## neighbouring controls never share a poke/ray target (>= 22 mm / >= 3 deg).
+const TARGET_MIN_PX := 44
+const SPACING_MIN_PX := 16
+const DIAL_MIN_SIZE_PX := Vector2(148, 152)
+
+## 7 mm button travel: recoil on press (80 ms) and return on release (100 ms).
+const PRESS_TRAVEL_M := 0.007
+const PRESS_TRAVEL_IN_SEC := 0.08
+const PRESS_TRAVEL_OUT_SEC := 0.10
+
 const SHORT_LABELS := {
 	"pinch_sensitivity": "Pinza",
 	"grip_sensitivity": "Agarre",
@@ -67,6 +79,7 @@ var _anchor_xf: Transform3D = Transform3D.IDENTITY
 var _grace_timer: float = 0.0
 var _page_index: int = 0
 var _toast_timer: float = 0.0
+var _travel_tween: Tween = null
 
 var _status_badge: Label = null
 var _page_prev_btn: Button = null
@@ -165,7 +178,7 @@ func _build_menu_nodes() -> void:
 
 	# Header Row
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 6)
+	header.add_theme_constant_override("separation", SPACING_MIN_PX)
 	outer_col.add_child(header)
 
 	_status_badge = Label.new()
@@ -180,14 +193,14 @@ func _build_menu_nodes() -> void:
 	_page_prev_btn = Button.new()
 	_page_prev_btn.text = "◀"
 	_page_prev_btn.theme = btn_theme
-	_page_prev_btn.custom_minimum_size = Vector2(38, 34)
+	_page_prev_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_page_prev_btn.focus_mode = Control.FOCUS_NONE
 	_page_prev_btn.pressed.connect(prev_page)
 	header.add_child(_page_prev_btn)
 
 	_page_label = Label.new()
 	_page_label.text = "1/2"
-	_page_label.custom_minimum_size = Vector2(42, 34)
+	_page_label.custom_minimum_size = Vector2(42, TARGET_MIN_PX)
 	_page_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_page_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_page_label.add_theme_font_size_override("font_size", 14)
@@ -196,7 +209,7 @@ func _build_menu_nodes() -> void:
 	_page_next_btn = Button.new()
 	_page_next_btn.text = "▶"
 	_page_next_btn.theme = btn_theme
-	_page_next_btn.custom_minimum_size = Vector2(38, 34)
+	_page_next_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_page_next_btn.focus_mode = Control.FOCUS_NONE
 	_page_next_btn.pressed.connect(next_page)
 	header.add_child(_page_next_btn)
@@ -204,7 +217,7 @@ func _build_menu_nodes() -> void:
 	_preset_btn = Button.new()
 	_preset_btn.text = "🎯 Preset"
 	_preset_btn.theme = btn_theme
-	_preset_btn.custom_minimum_size = Vector2(102, 34)
+	_preset_btn.custom_minimum_size = Vector2(104, TARGET_MIN_PX)
 	_preset_btn.add_theme_font_size_override("font_size", 14)
 	_preset_btn.focus_mode = Control.FOCUS_NONE
 	_preset_btn.pressed.connect(cycle_preset)
@@ -213,10 +226,12 @@ func _build_menu_nodes() -> void:
 	_pin_btn = Button.new()
 	_pin_btn.text = "📌"
 	_pin_btn.theme = btn_theme
-	_pin_btn.custom_minimum_size = Vector2(44, 34)
+	_pin_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_pin_btn.focus_mode = Control.FOCUS_NONE
 	_pin_btn.pressed.connect(func() -> void:
 		_bump_grace()
+		_animate_press_travel()
+		SpatialAudioScript.play_click(get_tree(), global_position)
 		set_pinned(not _pinned)
 	)
 	header.add_child(_pin_btn)
@@ -224,10 +239,11 @@ func _build_menu_nodes() -> void:
 	_close_btn = Button.new()
 	_close_btn.text = "✕"
 	_close_btn.theme = btn_theme
-	_close_btn.custom_minimum_size = Vector2(38, 34)
+	_close_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_close_btn.focus_mode = Control.FOCUS_NONE
 	_close_btn.pressed.connect(func() -> void:
 		SpatialAudioScript.play_click(get_tree(), global_position)
+		_animate_press_travel()
 		set_pinned(false)
 		set_menu_open(false, Transform3D.IDENTITY, true)
 	)
@@ -236,7 +252,7 @@ func _build_menu_nodes() -> void:
 	# 4-Gauge Card Row
 	var cards_row := HBoxContainer.new()
 	cards_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cards_row.add_theme_constant_override("separation", 8)
+	cards_row.add_theme_constant_override("separation", SPACING_MIN_PX)
 	outer_col.add_child(cards_row)
 
 	for slot_idx in range(PAGE_SIZE):
@@ -258,7 +274,7 @@ func _build_menu_nodes() -> void:
 		c_margin.add_child(c_box)
 
 		var dial := Control.new()
-		dial.custom_minimum_size = Vector2(148, 152)
+		dial.custom_minimum_size = DIAL_MIN_SIZE_PX
 		dial.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		dial.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		dial.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -293,13 +309,13 @@ func _build_menu_nodes() -> void:
 
 		var btn_row := HBoxContainer.new()
 		btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-		btn_row.add_theme_constant_override("separation", 6)
+		btn_row.add_theme_constant_override("separation", SPACING_MIN_PX)
 		c_box.add_child(btn_row)
 
 		var dec_btn := Button.new()
 		dec_btn.text = "－"
 		dec_btn.theme = btn_theme
-		dec_btn.custom_minimum_size = Vector2(68, 42)
+		dec_btn.custom_minimum_size = Vector2(70, TARGET_MIN_PX)
 		dec_btn.add_theme_font_size_override("font_size", 20)
 		dec_btn.focus_mode = Control.FOCUS_NONE
 		dec_btn.pressed.connect(_on_slot_step.bind(slot_idx, -1))
@@ -308,7 +324,7 @@ func _build_menu_nodes() -> void:
 		var inc_btn := Button.new()
 		inc_btn.text = "＋"
 		inc_btn.theme = btn_theme
-		inc_btn.custom_minimum_size = Vector2(68, 42)
+		inc_btn.custom_minimum_size = Vector2(70, TARGET_MIN_PX)
 		inc_btn.add_theme_font_size_override("font_size", 20)
 		inc_btn.focus_mode = Control.FOCUS_NONE
 		inc_btn.pressed.connect(_on_slot_step.bind(slot_idx, 1))
@@ -317,7 +333,7 @@ func _build_menu_nodes() -> void:
 		var toggle_btn := Button.new()
 		toggle_btn.text = "ON"
 		toggle_btn.theme = btn_theme
-		toggle_btn.custom_minimum_size = Vector2(142, 42)
+		toggle_btn.custom_minimum_size = Vector2(142, TARGET_MIN_PX)
 		toggle_btn.add_theme_font_size_override("font_size", 16)
 		toggle_btn.focus_mode = Control.FOCUS_NONE
 		toggle_btn.visible = false
@@ -425,6 +441,7 @@ func _on_dial_gui_input(event: InputEvent, slot_idx: int) -> void:
 				if s_type == "bool" or s_type == "enum":
 					_on_slot_toggle(slot_idx)
 					return
+				_animate_press_travel()
 				slot["scrubbing"] = true
 				_apply_dial_scrub(slot_idx, mb.position, false)
 			elif bool(slot.get("scrubbing", false)):
@@ -465,6 +482,7 @@ func _on_slot_step(slot_idx: int, dir: int) -> void:
 		return
 	_bump_grace()
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var mgr: SpatialSettingsManagerScript = _ensure_mgr()
 	var res: Dictionary = mgr.step_setting(key, dir, 1, true, "right_hand_gauge")
 	gauge_setting_changed.emit(key, res.get("value", 0.0))
@@ -479,6 +497,7 @@ func _on_slot_toggle(slot_idx: int) -> void:
 		return
 	_bump_grace()
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var mgr: SpatialSettingsManagerScript = _ensure_mgr()
 	var spec: Dictionary = SpatialSettingsManagerScript.get_spec(key)
 	var s_type: String = str(spec.get("type", "bool"))
@@ -488,6 +507,42 @@ func _on_slot_toggle(slot_idx: int) -> void:
 	else:
 		var res_e: Dictionary = mgr.step_setting(key, 1, 1, true, "right_hand_gauge")
 		gauge_setting_changed.emit(key, res_e.get("value", ""))
+
+
+## 7 mm recoil of the menu surface on press (80 ms) plus the matching return
+## (100 ms). Travel is pure local -Z, so the dial/button UV mapping is unchanged.
+## If the shared viewport bridge already pushed the quad in, only the spring
+## back runs so the two animations never fight each other.
+func _animate_press_travel() -> void:
+	if _surface == null or not is_inside_tree():
+		return
+	if _travel_tween != null and _travel_tween.is_valid():
+		_travel_tween.kill()
+	var start_z: float = _surface.position.z
+	_travel_tween = create_tween()
+	if start_z <= -0.0005:
+		var spring_step: PropertyTweener = _travel_tween.tween_property(
+			_surface, "position:z", 0.0, PRESS_TRAVEL_OUT_SEC
+		)
+		spring_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		_travel_tween.parallel().tween_callback(_on_travel_peak).set_delay(PRESS_TRAVEL_IN_SEC)
+		return
+	_surface.position.z = 0.0
+	var press_step: PropertyTweener = _travel_tween.tween_property(
+		_surface, "position:z", -PRESS_TRAVEL_M, PRESS_TRAVEL_IN_SEC
+	)
+	press_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_travel_tween.parallel().tween_callback(_on_travel_peak).set_delay(PRESS_TRAVEL_IN_SEC)
+	var return_step: PropertyTweener = _travel_tween.tween_property(
+		_surface, "position:z", 0.0, PRESS_TRAVEL_OUT_SEC
+	)
+	return_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+
+
+func _on_travel_peak() -> void:
+	if not is_inside_tree():
+		return
+	SpatialAudioScript.play_release(get_tree(), global_position)
 
 
 func _refresh_gauges(actor: String = "") -> void:
@@ -536,12 +591,20 @@ func _refresh_gauges(actor: String = "") -> void:
 				card.visible = false
 			continue
 
-		if card != null:
-			card.visible = true
 		var key: String = gauges[g_idx]
-		slot["key"] = key
 		var spec: Dictionary = SpatialSettingsManagerScript.get_spec(key)
 		var s_type: String = str(spec.get("type", "float"))
+		# Non-scalar settings ("string" / "array") cannot be scrubbed by a dial;
+		# hide their card but keep alphabetical page order intact.
+		if s_type == "string" or s_type == "array":
+			slot["key"] = ""
+			if card != null:
+				card.visible = false
+			continue
+
+		if card != null:
+			card.visible = true
+		slot["key"] = key
 		var cat: String = str(spec.get("category", "XR"))
 		slot["accent"] = _accent_for_category(cat)
 
@@ -605,6 +668,7 @@ static func _accent_for_category(cat: String) -> Color:
 func next_page() -> void:
 	_bump_grace()
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var total: int = maxi(1, int(ceil(float(_ensure_mgr().get_right_hand_gauges().size()) / float(PAGE_SIZE))))
 	_page_index = (_page_index + 1) % total
 	_refresh_gauges()
@@ -613,6 +677,7 @@ func next_page() -> void:
 func prev_page() -> void:
 	_bump_grace()
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var total: int = maxi(1, int(ceil(float(_ensure_mgr().get_right_hand_gauges().size()) / float(PAGE_SIZE))))
 	_page_index = (_page_index - 1 + total) % total
 	_refresh_gauges()
@@ -621,6 +686,7 @@ func prev_page() -> void:
 func cycle_preset() -> void:
 	_bump_grace()
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var mgr: SpatialSettingsManagerScript = _ensure_mgr()
 	var idx: int = PRESET_ORDER.find(mgr.get_profile_name())
 	var next_p: String = PRESET_ORDER[(idx + 1) % PRESET_ORDER.size()]

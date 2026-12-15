@@ -6,27 +6,52 @@ extends RefCounted
 ##   - Palm-normalized metrics & smoothstep fitness (GodotXRHandPoseDetector style)
 ##   - Free-index fist grip + palm-up quick pose (Godot-XR-AH style, proven on PICO)
 ##   - Custom bimanual palm summon gesture with hold/release hysteresis (Happy Beam)
+##
+## The gesture vocabulary is deliberately small so gestures never fight each other:
+##   pinch            -> TRIGGER (index + thumb)
+##   fist grip        -> GRIP (grab)
+##   point / poke     -> near-field direct touch
+##   open palm        -> idle / grab ready
+##   palm up (held)   -> palm menu
+##   bimanual palms   -> recenter
+##
+## Middle-finger pinch is still measured for diagnostics, but it never drives
+## GRIP: only the fist pose does, so a sloppy pinch cannot grab by accident.
 
 const JOINT_COUNT := 26
 const PINCH_PRESS_NORM := 0.34
 const PINCH_RELEASE_NORM := 0.46
 const PINCH_ABS_PRESS_M := 0.028
 const PINCH_ABS_RELEASE_M := 0.044
+## Relative pinch thresholds derived from the joint radii OpenXR reports.
+const PINCH_RADIUS_MULT_PRESS := 2.2
+const PINCH_RADIUS_MULT_RELEASE := 3.4
+const PINCH_ABS_MIN_PRESS_M := 0.022
+const PINCH_ABS_MAX_RELEASE_M := 0.044
+const PINCH_RELEASE_DEBOUNCE_SEC := 0.075
+const TRACKING_RECOVERY_GRACE_SEC := 0.015
+## Gap at which pre-pinch damping begins (ramps to 1.0 at press threshold).
+const PRE_PINCH_GAP_M := 0.045
+## Missing-tracking duration after which tracking is cancelled cleanly.
+const TRACKING_CANCEL_SEC := 0.12
 const MIDDLE_PINCH_PRESS_NORM := 0.36
 const MIDDLE_PINCH_RELEASE_NORM := 0.47
 const GRIP_CURL_PRESS := 0.54
-const GRIP_CURL_RELEASE := 0.38
-const GRIP_TIP_PALM_NORM_PRESS := 0.92
-const GRIP_TIP_PALM_NORM_RELEASE := 1.12
-const PALM_UP_HOLD_SEC := 0.45
+const GRIP_CURL_RELEASE := 0.36
+const GRIP_INDEX_CURL_PRESS := 0.42
+const GRIP_INDEX_CURL_RELEASE := 0.26
+const GRIP_TIP_PALM_NORM_PRESS := 0.72
+const GRIP_TIP_PALM_NORM_RELEASE := 0.88
+const PALM_UP_HOLD_SEC := 0.50
 const PALM_UP_RELEASE_SEC := 0.20
-const BIMANUAL_HOLD_SEC := 1.25
+const BIMANUAL_HOLD_SEC := 1.0
 const BIMANUAL_COOLDOWN_SEC := 5.0
 
 var pinch_press_norm: float = PINCH_PRESS_NORM
 var pinch_release_norm: float = PINCH_RELEASE_NORM
 var pinch_abs_press_m: float = PINCH_ABS_PRESS_M
 var pinch_abs_release_m: float = PINCH_ABS_RELEASE_M
+var pinch_sensitivity: float = 1.0
 var middle_pinch_press_norm: float = MIDDLE_PINCH_PRESS_NORM
 var middle_pinch_release_norm: float = MIDDLE_PINCH_RELEASE_NORM
 var grip_curl_press: float = GRIP_CURL_PRESS
@@ -42,6 +67,16 @@ var _palm_up_held: Array[bool] = [false, false]
 var _palm_hold_timer: Array[float] = [0.0, 0.0]
 var _palm_release_timer: Array[float] = [0.0, 0.0]
 var _hand_palm_ready: Array[bool] = [false, false]
+# Release debounce: keeps a brief dropout from releasing a held pinch/grab.
+var _pinch_release_timer: Array[float] = [0.0, 0.0]
+var _grip_release_timer: Array[float] = [0.0, 0.0]
+var _release_debounce_sec: float = PINCH_RELEASE_DEBOUNCE_SEC
+# Tracking loss / recovery bookkeeping.
+var _tracking_missing_timer: Array[float] = [0.0, 0.0]
+var _recovery_grace_timer: Array[float] = [0.0, 0.0]
+var _tracking_cancelled: Array[bool] = [false, false]
+var _dominant_hand: int = 1
+var _one_handed_mode: bool = false
 var _bimanual_timer: float = 0.0
 var _bimanual_cooldown: float = 0.0
 var _bimanual_latched: bool = false
@@ -49,6 +84,7 @@ var _bimanual_latched: bool = false
 
 func apply_settings(settings: Dictionary) -> void:
 	var p_sens: float = clampf(float(settings.get("pinch_sensitivity", 1.0)), 0.30, 2.00)
+	pinch_sensitivity = p_sens
 	pinch_press_norm = clampf(PINCH_PRESS_NORM * p_sens, 0.18, 0.56)
 	pinch_release_norm = clampf(maxf(pinch_press_norm + 0.10, PINCH_RELEASE_NORM * p_sens), pinch_press_norm + 0.08, 0.78)
 	pinch_abs_press_m = clampf(PINCH_ABS_PRESS_M * p_sens, 0.014, 0.052)
@@ -57,12 +93,42 @@ func apply_settings(settings: Dictionary) -> void:
 	middle_pinch_release_norm = clampf(maxf(middle_pinch_press_norm + 0.10, MIDDLE_PINCH_RELEASE_NORM * p_sens), middle_pinch_press_norm + 0.08, 0.80)
 
 	var g_sens: float = clampf(float(settings.get("grip_sensitivity", 1.0)), 0.30, 2.00)
-	grip_curl_press = clampf(GRIP_CURL_PRESS / g_sens, 0.25, 0.85)
-	grip_curl_release = clampf(minf(grip_curl_press - 0.12, GRIP_CURL_PRESS / g_sens - 0.16), 0.12, grip_curl_press - 0.10)
-	grip_tip_palm_norm_press = clampf(GRIP_TIP_PALM_NORM_PRESS * g_sens, 0.55, 1.45)
-	grip_tip_palm_norm_release = clampf(maxf(grip_tip_palm_norm_press + 0.16, GRIP_TIP_PALM_NORM_RELEASE * g_sens), grip_tip_palm_norm_press + 0.12, 1.75)
+	grip_curl_press = clampf(GRIP_CURL_PRESS / g_sens, 0.32, 0.85)
+	grip_curl_release = clampf(minf(grip_curl_press - 0.14, GRIP_CURL_RELEASE / g_sens), 0.15, grip_curl_press - 0.10)
+	var g_t: float = clampf((g_sens - 0.30) / 1.70, 0.0, 1.0)
+	grip_tip_palm_norm_press = clampf(GRIP_TIP_PALM_NORM_PRESS * lerpf(0.85, 1.15, g_t), 0.55, 0.84)
+	grip_tip_palm_norm_release = clampf(maxf(grip_tip_palm_norm_press + 0.14, GRIP_TIP_PALM_NORM_RELEASE * lerpf(0.88, 1.12, g_t)), grip_tip_palm_norm_press + 0.12, 1.02)
 
 	palm_up_hold_sec = clampf(float(settings.get("palm_menu_hold_sec", PALM_UP_HOLD_SEC)), 0.15, 1.50)
+
+	var dom: String = String(settings.get("dominant_hand", "right")).strip_edges().to_lower()
+	_dominant_hand = 0 if dom == "left" else 1
+	_one_handed_mode = bool(settings.get("one_handed_mode", false))
+
+	var debounce_ms: float = clampf(float(settings.get("pinch_release_debounce_ms", PINCH_RELEASE_DEBOUNCE_SEC * 1000.0)), 20.0, 150.0)
+	_release_debounce_sec = clampf(debounce_ms * 0.001, 0.020, 0.150)
+
+
+func get_dominant_hand_index() -> int:
+	return _dominant_hand
+
+
+func is_one_handed_mode() -> bool:
+	return _one_handed_mode
+
+
+func get_release_debounce_sec() -> float:
+	return _release_debounce_sec
+
+
+## 0.0..1.0 ramp from PRE_PINCH_GAP_M down to the active press threshold.
+static func compute_pre_pinch_factor(pinch_gap_m: float, press_m: float) -> float:
+	if pinch_gap_m >= PRE_PINCH_GAP_M:
+		return 0.0
+	if pinch_gap_m <= press_m:
+		return 1.0
+	var denom: float = maxf(PRE_PINCH_GAP_M - press_m, 0.0001)
+	return clampf((PRE_PINCH_GAP_M - pinch_gap_m) / denom, 0.0, 1.0)
 
 
 static func compute_palm_span(joints: Array[Vector3]) -> float:
@@ -125,6 +191,7 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 			"ring_curl": 0.0,
 			"pinky_curl": 0.0,
 			"grip_curl_avg": 0.0,
+			"four_curl_avg": 0.0,
 			"tips_near_palm_avg": 2.0,
 			"palm_pos": Vector3.ZERO,
 			"palm_normal": Vector3.UP,
@@ -138,6 +205,9 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 			"is_open_palm": false,
 			"is_palm_up": false,
 			"pose_name": "idle",
+			"pinch_gap_m": 1.0,
+			"pre_pinch_factor": 0.0,
+			"tracking_cancelled": false,
 		}
 
 	var palm_span := compute_palm_span(joints)
@@ -199,14 +269,19 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 	var pinch_point := (thumb_tip + index_tip) * 0.5
 	var grab_point := palm_pos.lerp(pinch_point, 0.55)
 
+	var four_curl_avg: float = (index_curl + middle_curl + ring_curl + pinky_curl) * 0.25
 	var is_pinch_index := (pinch_index_norm < PINCH_PRESS_NORM) or (pinch_index_dist <= PINCH_ABS_PRESS_M)
 	var is_pinch_middle := pinch_middle_norm < MIDDLE_PINCH_PRESS_NORM and not is_pinch_index
+	var is_point_poke := index_curl < 0.32 and middle_curl > 0.45 and ring_curl > 0.45 and not is_pinch_index
 	var is_fist_grip := (
-		(grip_curl_avg > GRIP_CURL_PRESS and index_curl < 0.65)
-		or (middle_curl > GRIP_CURL_PRESS and ring_curl > GRIP_CURL_PRESS and pinky_curl > GRIP_CURL_PRESS)
-		or (tips_near_palm_avg < GRIP_TIP_PALM_NORM_PRESS and not is_pinch_index)
+		not is_pinch_index
+		and not is_point_poke
+		and index_curl > GRIP_INDEX_CURL_PRESS
+		and (
+			four_curl_avg > GRIP_CURL_PRESS
+			or (tips_near_palm_avg < GRIP_TIP_PALM_NORM_PRESS and grip_curl_avg > GRIP_CURL_RELEASE)
+		)
 	)
-	var is_point_poke := index_curl < 0.30 and middle_curl > 0.50 and ring_curl > 0.50 and not is_pinch_index
 	var is_open_palm := (
 		index_curl < 0.32 and middle_curl < 0.32 and ring_curl < 0.32 and pinky_curl < 0.32
 		and pinch_index_norm > 0.50
@@ -220,12 +295,12 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 	var pose_name := "idle"
 	if is_pinch_index:
 		pose_name = "pinch"
-	elif is_fist_grip or is_pinch_middle:
+	elif is_point_poke:
+		pose_name = "point"
+	elif is_fist_grip:
 		pose_name = "grip"
 	elif is_palm_up:
 		pose_name = "palm_up"
-	elif is_point_poke:
-		pose_name = "point"
 	elif is_open_palm:
 		pose_name = "open_palm"
 
@@ -240,6 +315,7 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 		"ring_curl": ring_curl,
 		"pinky_curl": pinky_curl,
 		"grip_curl_avg": grip_curl_avg,
+		"four_curl_avg": four_curl_avg,
 		"tips_near_palm_avg": tips_near_palm_avg,
 		"palm_pos": palm_pos,
 		"palm_normal": palm_normal,
@@ -253,29 +329,158 @@ static func evaluate_pose_snapshot(joints: Array[Vector3], head_pos: Vector3, is
 		"is_open_palm": is_open_palm,
 		"is_palm_up": is_palm_up,
 		"pose_name": pose_name,
+		"pinch_gap_m": pinch_index_dist,
+		"pre_pinch_factor": compute_pre_pinch_factor(pinch_index_dist, PINCH_ABS_PRESS_M),
+		"tracking_cancelled": false,
 	}
 
 
-func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float) -> Dictionary:
+## Relative pinch thresholds from the joint radii reported by OpenXR, with a
+## palm-span fallback when the runtime does not expose capsule radii.
+func _compute_pinch_thresholds(palm_span: float, joint_radii: PackedFloat32Array) -> Vector2:
+	if joint_radii.size() >= JOINT_COUNT:
+		var r_thumb: float = joint_radii[XRHandTracker.HAND_JOINT_THUMB_TIP]
+		var r_index: float = joint_radii[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
+		if r_thumb > 0.002 and r_index > 0.002:
+			var press_r: float = clampf((r_thumb + r_index) * PINCH_RADIUS_MULT_PRESS * pinch_sensitivity, 0.016, 0.042)
+			var release_r: float = clampf((r_thumb + r_index) * PINCH_RADIUS_MULT_RELEASE * pinch_sensitivity, press_r + 0.012, 0.068)
+			return Vector2(press_r, release_r)
+	var press_f: float = clampf(palm_span * 0.30 * pinch_sensitivity, PINCH_ABS_MIN_PRESS_M, 0.042)
+	var release_f: float = clampf(palm_span * 0.45 * pinch_sensitivity, press_f + 0.012, maxf(PINCH_ABS_MAX_RELEASE_M, press_f + 0.012))
+	return Vector2(press_f, release_f)
+
+
+## True when the runtime flags say the thumb tip and index tip are actually
+## tracked in space. Runs without joint flags (desktop / emulated) stay valid.
+static func _validate_joint_tracking(joint_flags: PackedInt64Array) -> bool:
+	if joint_flags.size() < JOINT_COUNT:
+		return true
+	var mask: int = XRHandTracker.HAND_JOINT_FLAG_POSITION_TRACKED
+	var thumb_flags: int = int(joint_flags[XRHandTracker.HAND_JOINT_THUMB_TIP])
+	var index_flags: int = int(joint_flags[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP])
+	return (thumb_flags & mask) != 0 and (index_flags & mask) != 0
+
+
+## Neutral pose dictionary returned while the hand is not tracked.
+func _empty_hand_snapshot(hand: int) -> Dictionary:
+	return {
+		"palm_span": 0.088,
+		"pinch_index_dist": 1.0,
+		"pinch_index_norm": 1.0,
+		"pinch_strength": 0.0,
+		"pinch_middle_norm": 1.0,
+		"index_curl": 0.0,
+		"middle_curl": 0.0,
+		"ring_curl": 0.0,
+		"pinky_curl": 0.0,
+		"grip_curl_avg": 0.0,
+		"tips_near_palm_avg": 2.0,
+		"palm_pos": Vector3.ZERO,
+		"palm_normal": Vector3.UP,
+		"index_tip": Vector3.ZERO,
+		"pinch_point": Vector3.ZERO,
+		"grab_point": Vector3.ZERO,
+		"is_pinch_index": false,
+		"is_fist_grip": false,
+		"is_pinch_middle": false,
+		"is_point_poke": false,
+		"is_open_palm": false,
+		"is_palm_up": false,
+		"pose_name": "idle",
+		"trigger": _trigger_down[hand],
+		"grip": _grip_down[hand],
+		"palm_up_held": false,
+		"tracking_valid": false,
+		"pinch_ready": false,
+		"poke_ready": false,
+		"grab_ready": false,
+		"pinch_press_threshold_m": pinch_abs_press_m,
+		"pinch_release_threshold_m": pinch_abs_release_m,
+		"pinch_gap_m": 1.0,
+		"pre_pinch_factor": 0.0,
+		"tracking_cancelled": _tracking_cancelled[hand],
+	}
+
+
+## Tracks a frame where the runtime did not report valid hand data.
+##
+## The first 75 ms of missing tracking FREEZE the trigger/grip state so a 1-2
+## frame dropout never drops a held object. Only past that window is the hand
+## released cleanly (no spurious click events) and a short recovery grace armed.
+func on_tracking_lost(hand: int, dt: float) -> Dictionary:
 	if hand < 0 or hand > 1:
 		return {}
 	var safe_dt := maxf(dt, 0.001)
+	_tracking_missing_timer[hand] += safe_dt
+	if _tracking_missing_timer[hand] >= _release_debounce_sec:
+		_trigger_down[hand] = false
+		_grip_down[hand] = false
+		_palm_up_held[hand] = false
+		_hand_palm_ready[hand] = false
+		_palm_hold_timer[hand] = 0.0
+		_pinch_release_timer[hand] = 0.0
+		_grip_release_timer[hand] = 0.0
+		_recovery_grace_timer[hand] = TRACKING_RECOVERY_GRACE_SEC
+	if _tracking_missing_timer[hand] >= TRACKING_CANCEL_SEC:
+		_tracking_cancelled[hand] = true
+		_trigger_down[hand] = false
+		_grip_down[hand] = false
+		_palm_up_held[hand] = false
+		_hand_palm_ready[hand] = false
+		_pinch_release_timer[hand] = 0.0
+		_grip_release_timer[hand] = 0.0
+	return _empty_hand_snapshot(hand)
+
+
+func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float, joint_radii: PackedFloat32Array = PackedFloat32Array(), joint_flags: PackedInt64Array = PackedInt64Array()) -> Dictionary:
+	if hand < 0 or hand > 1:
+		return {}
+	var safe_dt := maxf(dt, 0.001)
+	if not _validate_joint_tracking(joint_flags):
+		return on_tracking_lost(hand, dt)
+	_tracking_missing_timer[hand] = 0.0
+	_tracking_cancelled[hand] = false
+	# Block new activations for at least one frame after tracking comes back,
+	# then let the 15 ms grace drain with real time.
+	var in_recovery: bool = _recovery_grace_timer[hand] > 0.0
+	if in_recovery:
+		_recovery_grace_timer[hand] = maxf(0.0, _recovery_grace_timer[hand] - safe_dt)
+
 	var is_right := hand == 1
 	var snap: Dictionary = evaluate_pose_snapshot(joints, head_pos, is_right)
 
+	var palm_span: float = float(snap.get("palm_span", 0.088))
 	var pinch_index_dist: float = float(snap.get("pinch_index_dist", 1.0))
 	var pinch_index_norm: float = float(snap.get("pinch_index_norm", 1.0))
-	var is_pinch_dyn := (pinch_index_norm < pinch_press_norm) or (pinch_index_dist <= pinch_abs_press_m)
-	snap["is_pinch_index"] = is_pinch_dyn
+	var thresholds := _compute_pinch_thresholds(palm_span, joint_radii)
+	var press_m: float = thresholds.x
+	var release_m: float = thresholds.y
+	pinch_abs_press_m = press_m
+	pinch_abs_release_m = release_m
+	var pre_pinch_factor: float = compute_pre_pinch_factor(pinch_index_dist, press_m)
+
+	var pinch_pressed_now: bool = (pinch_index_norm < pinch_press_norm) or (pinch_index_dist <= press_m)
+	var pinch_released_now: bool = (pinch_index_norm > pinch_release_norm) and (pinch_index_dist >= release_m)
+	snap["is_pinch_index"] = pinch_pressed_now or _trigger_down[hand]
 	snap["pinch_strength"] = maxf(
 		1.0 - smoothstep(maxf(0.10, pinch_press_norm - 0.10), pinch_release_norm + 0.14, pinch_index_norm),
-		1.0 - smoothstep(maxf(0.008, pinch_abs_press_m - 0.010), pinch_abs_release_m + 0.008, pinch_index_dist)
+		1.0 - smoothstep(maxf(0.008, press_m - 0.010), release_m + 0.008, pinch_index_dist)
 	)
-	var next_trigger := _trigger_down[hand]
-	if not next_trigger and is_pinch_dyn:
-		next_trigger = true
-	elif next_trigger and pinch_index_norm > pinch_release_norm and pinch_index_dist >= pinch_abs_release_m:
-		next_trigger = false
+
+	# TRIGGER: press instantly, release through a 75 ms debounce window.
+	var next_trigger: bool = _trigger_down[hand]
+	if not next_trigger:
+		if pinch_pressed_now and not in_recovery:
+			next_trigger = true
+		_pinch_release_timer[hand] = 0.0
+	elif pinch_released_now:
+		_pinch_release_timer[hand] += safe_dt
+		if _pinch_release_timer[hand] >= _release_debounce_sec:
+			next_trigger = false
+			_pinch_release_timer[hand] = 0.0
+	else:
+		# Back inside the threshold: cancel the pending release, keep holding.
+		_pinch_release_timer[hand] = 0.0
 	_trigger_down[hand] = next_trigger
 
 	var index_curl: float = float(snap.get("index_curl", 0.0))
@@ -283,26 +488,48 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 	var ring_curl: float = float(snap.get("ring_curl", 0.0))
 	var pinky_curl: float = float(snap.get("pinky_curl", 0.0))
 	var grip_curl_avg: float = float(snap.get("grip_curl_avg", 0.0))
+	var four_curl_avg: float = (index_curl + middle_curl + ring_curl + pinky_curl) * 0.25
 	var tips_near_palm_avg: float = float(snap.get("tips_near_palm_avg", 2.0))
-	var pinch_middle_norm: float = float(snap.get("pinch_middle_norm", 1.0))
-	var is_mid_pinch := pinch_middle_norm < middle_pinch_press_norm and not is_pinch_dyn
-	var is_fist := (
-		(grip_curl_avg > grip_curl_press and index_curl < 0.65)
-		or (middle_curl > grip_curl_press and ring_curl > grip_curl_press and pinky_curl > grip_curl_press)
-		or (tips_near_palm_avg < grip_tip_palm_norm_press and not is_pinch_dyn)
+	var is_point_poke_now: bool = index_curl < 0.32 and middle_curl > 0.45 and ring_curl > 0.45 and not pinch_pressed_now and not next_trigger
+	snap["is_point_poke"] = is_point_poke_now
+	snap["four_curl_avg"] = four_curl_avg
+	# Diagnostics only: middle-finger pinch never drives GRIP. True fist required (pointing excluded).
+	var is_fist: bool = (
+		not pinch_pressed_now
+		and not next_trigger
+		and not is_point_poke_now
+		and index_curl > GRIP_INDEX_CURL_PRESS
+		and (
+			four_curl_avg > grip_curl_press
+			or (tips_near_palm_avg < grip_tip_palm_norm_press and grip_curl_avg > grip_curl_release)
+		)
 	)
-	snap["is_pinch_middle"] = is_mid_pinch
+	snap["is_pinch_middle"] = false
 	snap["is_fist_grip"] = is_fist
 
-	var next_grip := _grip_down[hand]
-	if not next_grip and (is_fist or is_mid_pinch):
-		next_grip = true
-	elif next_grip and not (
-		grip_curl_avg > grip_curl_release
-		or (tips_near_palm_avg < grip_tip_palm_norm_release and not next_trigger)
-		or (pinch_middle_norm < middle_pinch_release_norm and not next_trigger)
-	):
-		next_grip = false
+	# GRIP: symmetric release predicate with 75 ms debounce, fist only.
+	var fist_still_held: bool = (
+		not next_trigger
+		and not is_point_poke_now
+		and index_curl > GRIP_INDEX_CURL_RELEASE
+		and (
+			four_curl_avg > grip_curl_release
+			or (tips_near_palm_avg < grip_tip_palm_norm_release and grip_curl_avg > grip_curl_release)
+		)
+	)
+	var grip_released_now: bool = not fist_still_held
+	var next_grip: bool = _grip_down[hand]
+	if not next_grip:
+		if is_fist and not in_recovery:
+			next_grip = true
+		_grip_release_timer[hand] = 0.0
+	elif grip_released_now:
+		_grip_release_timer[hand] += safe_dt
+		if _grip_release_timer[hand] >= _release_debounce_sec:
+			next_grip = false
+			_grip_release_timer[hand] = 0.0
+	else:
+		_grip_release_timer[hand] = 0.0
 	_grip_down[hand] = next_grip
 
 	var palm_up_now: bool = bool(snap.get("is_palm_up", false)) and not next_trigger and not next_grip
@@ -319,17 +546,38 @@ func update_hand(hand: int, joints: Array[Vector3], head_pos: Vector3, dt: float
 
 	_hand_palm_ready[hand] = palm_up_now
 
+	var is_point_poke: bool = bool(snap.get("is_point_poke", false))
+	var is_open_palm: bool = bool(snap.get("is_open_palm", false))
+	var pinch_ready: bool = (not next_trigger) and (not in_recovery) and pinch_index_norm < (pinch_release_norm + 0.10) and index_curl < 0.45 and index_curl > 0.02
+	var poke_ready: bool = (not next_trigger) and (not next_grip) and is_point_poke
+	var grab_ready: bool = (not next_trigger) and (not next_grip) and (is_open_palm or is_point_poke)
+
 	snap["trigger"] = next_trigger
 	snap["grip"] = next_grip
 	snap["palm_up_held"] = _palm_up_held[hand]
+	snap["tracking_valid"] = true
+	snap["pinch_ready"] = pinch_ready
+	snap["poke_ready"] = poke_ready
+	snap["grab_ready"] = grab_ready
+	snap["pinch_press_threshold_m"] = press_m
+	snap["pinch_release_threshold_m"] = release_m
+	snap["pinch_gap_m"] = pinch_index_dist
+	snap["pre_pinch_factor"] = pre_pinch_factor
+	snap["tracking_cancelled"] = false
 	if next_trigger:
 		snap["pose_name"] = "pinch"
+	elif is_point_poke_now:
+		snap["pose_name"] = "point"
 	elif next_grip:
 		snap["pose_name"] = "grip"
 	return snap
 
 
 func update_bimanual(dt: float) -> String:
+	if _one_handed_mode:
+		_bimanual_timer = 0.0
+		_bimanual_latched = false
+		return ""
 	var safe_dt := maxf(dt, 0.001)
 	if _bimanual_cooldown > 0.0:
 		_bimanual_cooldown = maxf(0.0, _bimanual_cooldown - safe_dt)
@@ -349,6 +597,13 @@ func update_bimanual(dt: float) -> String:
 	return ""
 
 
+## 0.0..1.0 progress towards the bimanual hold (for UI feedback).
+func get_bimanual_progress() -> float:
+	if _one_handed_mode:
+		return 0.0
+	return clampf(_bimanual_timer / maxf(bimanual_hold_sec, 0.001), 0.0, 1.0)
+
+
 func reset_hand(hand: int) -> void:
 	if hand < 0 or hand > 1:
 		return
@@ -358,5 +613,10 @@ func reset_hand(hand: int) -> void:
 	_palm_hold_timer[hand] = 0.0
 	_palm_release_timer[hand] = 0.0
 	_hand_palm_ready[hand] = false
+	_pinch_release_timer[hand] = 0.0
+	_grip_release_timer[hand] = 0.0
+	_tracking_missing_timer[hand] = 0.0
+	_recovery_grace_timer[hand] = 0.0
+	_tracking_cancelled[hand] = false
 	_bimanual_timer = 0.0
 	_bimanual_latched = false

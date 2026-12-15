@@ -363,11 +363,11 @@ func _handle_interaction() -> void:
 					return
 		else:
 			for hand: int in [0, 1]:
-				if _xr.is_trigger_pressed(hand):
+				if _xr.is_trigger_just_pressed(hand):
 					if _trigger_consumed[hand]:
 						continue
 					if _xr.is_using_bare_hand(hand):
-						if not _xr.can_claim_pinch(hand, self):
+						if not _xr.can_claim_pinch_press(hand, self):
 							continue
 						var near_hit := _near_graph_hit(hand)
 						if not near_hit.is_empty():
@@ -394,13 +394,13 @@ func _handle_interaction() -> void:
 						if _select_pearl_at_hand(hand):
 							_trigger_consumed[hand] = true
 							return
-				else:
+				elif not _xr.is_trigger_pressed(hand):
 					_trigger_consumed[hand] = false
 
 	# 2. Grip or Pinch drag on central graph collider
 	if not _dragging:
 		for hand: int in [0, 1]:
-			if _xr.can_claim_grip(hand, self):
+			if _xr.can_claim_grip_press(hand, self):
 				var near_hit := _near_graph_hit(hand)
 				if not near_hit.is_empty() and _xr.claim_grip(hand, self):
 					_pending_pinch_hand = -1

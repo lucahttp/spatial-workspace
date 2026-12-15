@@ -17,6 +17,7 @@ signal provider_file_content_received(backend: String, file_path: String, conten
 signal provider_preview_received(payload: Dictionary)
 
 const ProviderRevolverScript := preload("res://scripts/ai/provider_revolver.gd")
+const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
 
 const CONFIG_SAVE_PATH := "user://orchestrator_api_config.json"
 const CONFIG_CANDIDATE_PATHS := [
@@ -794,6 +795,8 @@ static func parse_live_task_response(backend: String, body_text: String, task_co
 	var backend_label: String = String(task_context.get("backend_name", backend.capitalize()))
 	var endpoint_url: String = String(task_context.get("endpoint", ""))
 
+	var spatial_ui_specs: Array[Dictionary] = []
+
 	if parsed is Dictionary:
 		var root: Dictionary = parsed
 		# OpenCode /session/{id}/message returns {info: {...}, parts: [{type: "text", text: "..."}, ...]}
@@ -836,9 +839,20 @@ static func parse_live_task_response(backend: String, body_text: String, task_co
 	if summary_text.is_empty():
 		summary_text = body_text.strip_edges().substr(0, 600)
 
+	var fences: Array[String] = SpatialUiParserScript.extract_fences(summary_text)
+	if fences.is_empty() and not body_text.is_empty():
+		fences = SpatialUiParserScript.extract_fences(body_text)
+	for fence_text in fences:
+		var parsed_ui: Dictionary = SpatialUiParserScript.parse_spec(fence_text)
+		if bool(parsed_ui.get("ok", false)):
+			var spec_val: Variant = parsed_ui.get("spec", {})
+			if spec_val is Dictionary and not (spec_val as Dictionary).is_empty():
+				spatial_ui_specs.append((spec_val as Dictionary).duplicate(true))
+
 	return {
 		"summary": summary_text,
 		"files": files,
+		"spatial_ui_specs": spatial_ui_specs,
 		"preview": {
 			"title": "%s · Live Result" % backend_label,
 			"provider": backend_label,

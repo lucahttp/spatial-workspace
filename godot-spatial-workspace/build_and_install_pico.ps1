@@ -56,6 +56,18 @@ $ApkPath = Join-Path $BuildsDir "SpatialWorkspace-Pico4Ultra.apk"
 if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
     New-Item -ItemType Directory -Force -Path $BuildsDir | Out-Null
 
+    Write-Host "=== 0/4 Copiando Kotlin bridge (SpatialAndroidSurfaceBridge.kt) ==="
+    $KotlinSource = Join-Path $PSScriptRoot "addons\spatial_android_surface\SpatialAndroidSurfaceBridge.kt"
+    $KotlinDestDir = Join-Path $PSScriptRoot "android\build\src\main\java\com\godot\game"
+    $KotlinDest = Join-Path $KotlinDestDir "SpatialAndroidSurfaceBridge.kt"
+    if (Test-Path $KotlinSource) {
+        New-Item -ItemType Directory -Force -Path $KotlinDestDir | Out-Null
+        Copy-Item -Path $KotlinSource -Destination $KotlinDest -Force
+        Write-Host "Kotlin bridge copiado a: $KotlinDest"
+    } else {
+        Write-Warning "No se encontro $KotlinSource - el bridge no se copiara"
+    }
+
     Write-Host "=== 1/4 Importando recursos Godot 4.7.2 ==="
     & $GodotExe --headless --xr-mode off --path $PSScriptRoot --import --quit
     if ($LASTEXITCODE -ne 0) {

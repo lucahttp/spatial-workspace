@@ -254,6 +254,96 @@ static func _rect_iou(a: Rect2, b: Rect2) -> float:
 	return 0.0 if union_area <= 1e-6 else inter / union_area
 
 
+## Dequantizes an int8/uint8 quantized tensor buffer into dequantized float32 values:
+## `value = (q - zero_point) * scale`.
+static func dequantize_tensor_to_floats(
+	data: PackedByteArray,
+	scale: float,
+	zero_point: int,
+	signed_int8: bool = true
+) -> PackedFloat32Array:
+	var out: PackedFloat32Array = PackedFloat32Array()
+	if data.is_empty():
+		return out
+	var count: int = data.size()
+	out.resize(count)
+	var safe_scale: float = scale if is_finite(scale) else 0.0
+	for i in range(count):
+		var raw: int = int(data[i])
+		var q: int = raw - 256 if (signed_int8 and raw >= 128) else raw
+		out[i] = float(q - zero_point) * safe_scale
+	return out
+
+
+## Extracts a normalized bbox, centroid and foreground area ratio from a
+## float segmentation mask (e.g. sigmoid/probability mask layout `width * height`).
+static func decode_mask_centroid_and_bbox(
+	mask_floats: PackedFloat32Array,
+	width: int,
+	height: int,
+	threshold: float = 0.5
+) -> Dictionary:
+	var invalid: Dictionary = {
+		"valid": false,
+		"bbox_norm": [],
+		"centroid_norm": Vector2.ZERO,
+		"area_ratio": 0.0,
+	}
+	if width <= 0 or height <= 0:
+		return invalid
+	var pixel_count: int = width * height
+	if mask_floats.size() < pixel_count:
+		return invalid
+
+	var min_x: int = width
+	var min_y: int = height
+	var max_x: int = -1
+	var max_y: int = -1
+	var fg_count: int = 0
+	var sum_x: float = 0.0
+	var sum_y: float = 0.0
+
+	for y in range(height):
+		var row_off: int = y * width
+		for x in range(width):
+			var v: float = mask_floats[row_off + x]
+			if not is_finite(v):
+				continue
+			if v >= threshold:
+				fg_count += 1
+				sum_x += float(x) + 0.5
+				sum_y += float(y) + 0.5
+				if x < min_x:
+					min_x = x
+				if x > max_x:
+					max_x = x
+				if y < min_y:
+					min_y = y
+				if y > max_y:
+					max_y = y
+
+	if fg_count <= 0:
+		return invalid
+
+	var inv_w: float = 1.0 / float(width)
+	var inv_h: float = 1.0 / float(height)
+	var x1: float = clampf(float(min_x) * inv_w, 0.0, 1.0)
+	var y1: float = clampf(float(min_y) * inv_h, 0.0, 1.0)
+	var x2: float = clampf(float(max_x + 1) * inv_w, 0.0, 1.0)
+	var y2: float = clampf(float(max_y + 1) * inv_h, 0.0, 1.0)
+	var centroid: Vector2 = Vector2(
+		clampf((sum_x / float(fg_count)) * inv_w, 0.0, 1.0),
+		clampf((sum_y / float(fg_count)) * inv_h, 0.0, 1.0)
+	)
+	var bbox_norm: Array[float] = [x1, y1, x2, y2]
+	return {
+		"valid": true,
+		"bbox_norm": bbox_norm,
+		"centroid_norm": centroid,
+		"area_ratio": clampf(float(fg_count) / float(pixel_count), 0.0, 1.0),
+	}
+
+
 static func _get_turbo_lut() -> PackedByteArray:
 	if not _turbo_lut.is_empty():
 		return _turbo_lut

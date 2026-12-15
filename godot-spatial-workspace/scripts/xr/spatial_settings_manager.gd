@@ -122,6 +122,158 @@ const RULE_SPECS := {
 		"label_es": "Acciones Palma Izquierda",
 		"category": "Reglas XR",
 	},
+	"max_generative_parts": {
+		"type": "int",
+		"default": 8,
+		"min": 1,
+		"max": 20,
+		"step": 1,
+		"label_es": "Máx. Partes Generativas",
+		"category": "Reglas XR",
+	},
+	"default_volume_scale": {
+		"type": "float",
+		"default": 1.0,
+		"min": 0.4,
+		"max": 2.0,
+		"step": 0.1,
+		"unit": "x",
+		"label_es": "Escala Volumen 3D",
+		"category": "Reglas XR",
+	},
+	"auto_tabletop_snap": {
+		"type": "bool",
+		"default": false,
+		"label_es": "Snap Automático a Mesa",
+		"category": "Reglas XR",
+	},
+	"openscad_sidecar_url": {
+		"type": "string",
+		"default": "http://127.0.0.1:4120",
+		"label_es": "URL Sidecar OpenSCAD",
+		"category": "Reglas XR",
+	},
+	"dominant_hand": {
+		"type": "enum",
+		"values": ["right", "left"],
+		"default": "right",
+		"label_es": "Mano Dominante",
+		"category": "Reglas XR",
+	},
+	"one_handed_mode": {
+		"type": "bool",
+		"default": false,
+		"label_es": "Modo Una Mano",
+		"category": "Reglas XR",
+	},
+	"targeting_priority": {
+		"type": "enum",
+		"values": ["pointer", "gaze"],
+		"default": "pointer",
+		"label_es": "Prioridad Apuntado",
+		"category": "Reglas XR",
+	},
+	"mesh_scan_query_ms": {
+		"type": "int",
+		"default": 300,
+		"min": 120,
+		"max": 1000,
+		"step": 50,
+		"unit": "ms",
+		"label_es": "Intervalo Query Mesh",
+		"category": "Reglas XR",
+	},
+	"mesh_auto_freeze_sec": {
+		"type": "float",
+		"default": 12.0,
+		"min": 5.0,
+		"max": 30.0,
+		"step": 1.0,
+		"unit": "s",
+		"label_es": "Auto-Freeze Escaneo",
+		"category": "Reglas XR",
+	},
+	"pinch_release_debounce_ms": {
+		"type": "int",
+		"default": 75,
+		"min": 20,
+		"max": 150,
+		"step": 5,
+		"unit": "ms",
+		"label_es": "Debounce Soltar Pinza",
+		"category": "Reglas XR",
+	},
+	"snap_capture_cm": {
+		"type": "float",
+		"default": 10.0,
+		"min": 5.0,
+		"max": 18.0,
+		"step": 1.0,
+		"unit": "cm",
+		"label_es": "Radio Captura Snap",
+		"category": "Reglas XR",
+	},
+	"snap_detach_cm": {
+		"type": "float",
+		"default": 22.0,
+		"min": 14.0,
+		"max": 35.0,
+		"step": 2.0,
+		"unit": "cm",
+		"label_es": "Radio Despegue Snap",
+		"category": "Reglas XR",
+	},
+	"web_composition_mode": {
+		"type": "enum",
+		"values": ["hole_punch", "alpha_overlay"],
+		"default": "hole_punch",
+		"label_es": "Composición Quad Web",
+		"category": "Reglas XR",
+	},
+	"pinch_aim_latch_enabled": {
+		"type": "bool",
+		"default": true,
+		"label": "Bloqueo puntero al pellizcar",
+		"label_es": "Bloqueo puntero al pellizcar",
+		"category": "Reglas XR",
+	},
+	"indirect_aim_mode": {
+		"type": "enum",
+		"default": "hand_ray",
+		"options": ["hand_ray", "head_hand_t2i"],
+		"label": "Modo rayo indirecto",
+		"label_es": "Modo rayo indirecto",
+		"category": "Reglas XR",
+	},
+	"microgestures_enabled": {
+		"type": "bool",
+		"default": true,
+		"label": "Microgestos pulgar-índice",
+		"label_es": "Microgestos pulgar-índice",
+		"category": "Reglas XR",
+	},
+	"orbit_shell_windows": {
+		"type": "bool",
+		"default": true,
+		"label": "Ventanas en órbita esférica",
+		"label_es": "Ventanas en órbita esférica",
+		"category": "Reglas XR",
+	},
+	"spatial_ai_tier": {
+		"type": "enum",
+		"default": "hybrid_lan",
+		"options": ["local_os", "local_npu", "hybrid_lan", "cloud_gemini"],
+		"label": "Nivel IA espacial",
+		"label_es": "Nivel IA espacial",
+		"category": "Reglas XR",
+	},
+	"spatial_lan_url": {
+		"type": "string",
+		"default": "",
+		"label": "URL servidor PC-LAN",
+		"label_es": "URL servidor PC-LAN",
+		"category": "Reglas XR",
+	},
 }
 
 const SETTING_SPECS := {
@@ -642,7 +794,12 @@ func _emit_updates(changed_list: Array[String], actor: String) -> void:
 	var packed := PackedStringArray()
 	for k in changed_list:
 		packed.append(k)
-	settings_changed.emit(packed, get_all_settings())
+	# Snapshot carries interaction rules too: XRManager.apply_spatial_settings()
+	# reads rule keys (dominant_hand, one_handed_mode, targeting_priority,
+	# pinch_release_debounce_ms, ...) straight from this payload.
+	var snapshot: Dictionary = get_all_settings()
+	snapshot.merge(get_all_rules(), false)
+	settings_changed.emit(packed, snapshot)
 	live_json_updated.emit(packed, get_live_document(), actor)
 
 
@@ -705,7 +862,8 @@ func get_right_hand_gauges() -> Array[String]:
 	if raw_var is Array:
 		for item_v in (raw_var as Array):
 			var k: String = str(item_v).strip_edges()
-			if (SETTING_SPECS.has(k) or (RULE_SPECS.has(k) and str(RULE_SPECS[k].get("type", "")) != "array")) and not out.has(k):
+			var rtype: String = str(RULE_SPECS[k].get("type", "")) if RULE_SPECS.has(k) else ""
+			if (SETTING_SPECS.has(k) or (RULE_SPECS.has(k) and rtype != "array" and rtype != "string")) and not out.has(k):
 				out.append(k)
 	if out.is_empty():
 		for dk in DEFAULT_RIGHT_HAND_GAUGES:
@@ -786,13 +944,48 @@ func format_value(key: String) -> String:
 				return "Wireframe"
 			"neon":
 				return "Neón"
+			"right":
+				return "Derecha"
+			"left":
+				return "Izquierda"
+			"pointer":
+				return "Puntero"
+			"gaze":
+				return "Mirada"
+			"hole_punch":
+				return "Hole Punch"
+			"alpha_overlay":
+				return "Alpha Overlay"
+			"hand_ray":
+				return "Rayo Mano"
+			"head_hand_t2i":
+				return "Cabeza + Mano (T2I)"
+			"local_os":
+				return "IA Local (OS)"
+			"local_npu":
+				return "IA NPU Local"
+			"hybrid_lan":
+				return "IA Híbrida PC-LAN"
+			"cloud_gemini":
+				return "IA Nube Gemini"
 		return v
 	if t == "array":
 		var arr_v: Variant = get_setting(key, [])
 		var arr_len: int = (arr_v as Array).size() if arr_v is Array else 0
 		return "%d ítems" % arr_len
-	var num: float = get_float(key)
+	if t == "string":
+		return get_string(key)
 	var unit: String = str(spec.get("unit", ""))
+	if t == "int":
+		var i_val: int = int(round(get_float(key)))
+		if unit == "ms":
+			return "%d ms" % i_val
+		if unit.is_empty():
+			return "%d" % i_val
+		return "%d %s" % [i_val, unit]
+	var num: float = get_float(key)
+	if unit == "ms":
+		return "%d ms" % int(round(num))
 	if unit == "%":
 		return "%d%%" % int(round(num * 100.0))
 	if unit == "x":
@@ -854,7 +1047,10 @@ func step_setting(key: String, direction: int, steps: int = 1, persist: bool = t
 	if t == "bool":
 		return set_setting(key, direction > 0, persist, actor)
 	if t == "enum":
-		var vals: Array = spec.get("values", [])
+		var vals_var: Variant = spec.get("options", null)
+		if vals_var == null:
+			vals_var = spec.get("values", [])
+		var vals: Array = (vals_var as Array) if vals_var is Array else []
 		if vals.is_empty():
 			return {"ok": false, "changed": false, "summary": "Sin opciones"}
 		var idx: int = vals.find(get_string(key))
@@ -906,6 +1102,11 @@ func apply_settings_patch(patch: Dictionary, persist: bool = true, summary_prefi
 		"interaction_rules": get_all_rules(),
 		"live_document": get_live_document(),
 	}
+
+
+## Explicit alias for patching interaction rules/settings from a dictionary.
+func apply_rules_patch(patch: Dictionary, persist: bool = true, summary_prefix: String = "", actor: String = "user") -> Dictionary:
+	return apply_settings_patch(patch, persist, summary_prefix, actor)
 
 
 func apply_live_json_patch(patch_or_json: Variant, persist: bool = true, actor: String = "model", reason: String = "") -> Dictionary:
@@ -1107,7 +1308,7 @@ static func _is_blocked_non_settings_utterance(norm: String) -> bool:
 	if norm.contains("429") or norm.contains("revolver") or norm.contains("opencode") or norm.contains("t3code") or norm.contains("orca"):
 		return true
 	# Never hijack mic mute/unmute (reserved for microphone mute toggle, not SFX mute)
-	if (norm.contains("micro") or norm.contains("microfono")) and not norm.contains("umbral") and not norm.contains("sensibilidad") and not norm.contains("silencio") and not norm.contains("vad") and not norm.contains("pausa") and not norm.contains("sensible"):
+	if (norm.contains("micro") or norm.contains("microfono")) and not norm.contains("microgesto") and not norm.contains("umbral") and not norm.contains("sensibilidad") and not norm.contains("silencio") and not norm.contains("vad") and not norm.contains("pausa") and not norm.contains("sensible"):
 		return true
 	# Plain panel visibility toggles belong to Workspace / Needle, not GrabBar / XR visual settings
 	var panel_words := ["editor", "wzed", "preview", "navegador", "browser", "transcripcion", "carrusel", "fuentes", "mapa", "grafo", "bandejas", "orquestador", "escaneo", "spatial lab"]
@@ -1154,6 +1355,11 @@ static func looks_like_settings_command(utterance: String) -> bool:
 		"escalado bimanual", "escala bimanual", "rotacion bimanual", "prioridad toque", "prioridad poke",
 		"velocidad de profundidad", "velocidad profundidad", "giro de ventanas", "giro al mover", "ventanas giren",
 		"separacion pared", "elevacion al apuntar", "brillo de ventanas", "brillo ventanas", "oscurecer inactivas", "retencion palma",
+		"mano dominante", "modo una mano", "una sola mano", "prioridad mirada", "prioridad puntero", "prioridad apuntado",
+		"composicion hole punch", "composicion overlay", "composicion quad", "hole punch", "alpha overlay",
+		"intervalo query mesh", "query mesh", "intervalo de escaneo", "frecuencia de escaneo", "auto freeze", "congelar escaneo",
+		"debounce de pinza", "debounce soltar pinza", "radio captura snap", "radio despegue snap", "captura snap", "despegue snap",
+		"modo cabeza y mano", "modo t2i", "modo rayo mano", "microgesto", "bloqueo pinza", "ventanas en orbita", "desactivar orbita", "ia espacial", "servidor pc-lan",
 		"tiembla", "tembloroso", "arrastra sin querer", "al hacer clic", "cuesta agarrar", "no agarra", "clics accidentales", "clicks accidentales",
 	]
 	for c in cues:
@@ -1382,10 +1588,24 @@ func _try_qualitative_comfort_patch(norm: String, persist: bool) -> Dictionary:
 		r_g["ui_action"] = ""
 		r_g["is_query"] = false
 		return r_g
+	if norm.contains("se me pegan") or norm.contains("se queda pegado") or norm.contains("se quedan pegadas") or norm.contains("me quedan pegadas") or norm.contains("agarra solo") or norm.contains("agarres accidentales"):
+		var r_sg: Dictionary = apply_settings_patch({
+			"grip_sensitivity": maxf(0.30, get_float("grip_sensitivity") - 0.20),
+			"pinch_drag_threshold_cm": get_float("pinch_drag_threshold_cm") + 0.5,
+		}, persist, "Agarre menos intrusivo al apuntar", "voice_model")
+		r_sg["handled"] = true
+		r_sg["ui_action"] = ""
+		r_sg["is_query"] = false
+		return r_sg
 	return {"handled": false}
 
 
 func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
+	# XR rule phrases (dominant hand, one-handed mode, targeting, mesh cadence, snap radii, web compositing)
+	var rule_phrase: Dictionary = _try_xr_rule_phrase(norm, persist)
+	if bool(rule_phrase.get("handled", false)):
+		return rule_phrase
+
 	# Special phrase: room mesh mode ("malla wireframe", "malla neon", "malla oclusion")
 	if norm.contains("malla") or norm.contains("mesh") or norm.contains("wireframe") or norm.contains("oclusion"):
 		var target_mode := ""
@@ -1539,8 +1759,187 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 	return r_patch
 
 
+func _try_xr_rule_phrase(norm: String, persist: bool) -> Dictionary:
+	if norm.contains("dominante"):
+		if norm.contains("izquierd") or norm.contains("left"):
+			return _rule_phrase_result("dominant_hand", "left", persist)
+		if norm.contains("derech") or norm.contains("right"):
+			return _rule_phrase_result("dominant_hand", "right", persist)
+	if (
+		norm.contains("modo dos manos")
+		or norm.contains("dos manos siempre")
+		or norm.contains("desactiva modo una mano")
+		or norm.contains("apaga modo una mano")
+		or norm.contains("sin modo una mano")
+	):
+		return _rule_phrase_result("one_handed_mode", false, persist)
+	if norm.contains("modo una mano") or norm.contains("una sola mano") or norm.contains("one hand") or norm.contains("one-handed"):
+		return _rule_phrase_result("one_handed_mode", true, persist)
+	if norm.contains("prioridad mirada") or norm.contains("prioridad gaze") or norm.contains("apuntado por mirada") or norm.contains("targeting gaze"):
+		return _rule_phrase_result("targeting_priority", "gaze", persist)
+	if norm.contains("prioridad puntero") or norm.contains("prioridad pointer") or norm.contains("apuntado por puntero") or norm.contains("targeting pointer"):
+		return _rule_phrase_result("targeting_priority", "pointer", persist)
+	if norm.contains("composicion hole punch") or norm.contains("composicion hole-punch") or norm.contains("hole punch") or norm.contains("hole-punch"):
+		return _rule_phrase_result("web_composition_mode", "hole_punch", persist)
+	if norm.contains("composicion overlay") or norm.contains("alpha overlay") or norm.contains("composicion alpha") or norm.contains("superposicion alpha"):
+		return _rule_phrase_result("web_composition_mode", "alpha_overlay", persist)
+	if (
+		norm.contains("intervalo query mesh")
+		or norm.contains("query mesh")
+		or norm.contains("intervalo de query")
+		or norm.contains("intervalo de escaneo")
+		or norm.contains("frecuencia de escaneo")
+	):
+		var q_res: Dictionary = _rule_phrase_numeric("mesh_scan_query_ms", norm, persist)
+		if bool(q_res.get("handled", false)):
+			return q_res
+	if norm.contains("auto freeze") or norm.contains("auto-freeze") or norm.contains("congelar escaneo") or norm.contains("congela el escaneo"):
+		var f_res: Dictionary = _rule_phrase_numeric("mesh_auto_freeze_sec", norm, persist)
+		if bool(f_res.get("handled", false)):
+			return f_res
+	if norm.contains("modo cabeza y mano") or norm.contains("modo t2i") or norm.contains("modo cabeza-mano"):
+		return _rule_phrase_result("indirect_aim_mode", "head_hand_t2i", persist)
+	if norm.contains("modo rayo mano") or norm.contains("modo mano rayo") or norm.contains("modo hand ray"):
+		return _rule_phrase_result("indirect_aim_mode", "hand_ray", persist)
+	if norm.contains("desactivar microgestos") or norm.contains("desactiva microgestos") or norm.contains("deshabilitar microgestos") or norm.contains("desactivar microgesto"):
+		return _rule_phrase_result("microgestures_enabled", false, persist)
+	if norm.contains("activar microgestos") or norm.contains("activa microgestos") or norm.contains("habilitar microgestos") or norm.contains("habilitar microgesto"):
+		return _rule_phrase_result("microgestures_enabled", true, persist)
+	if norm.contains("desactivar bloqueo pinza") or norm.contains("desactiva bloqueo pinza") or norm.contains("desactivar bloqueo puntero") or norm.contains("desactivar bloqueo de pinza"):
+		return _rule_phrase_result("pinch_aim_latch_enabled", false, persist)
+	if norm.contains("activar bloqueo pinza") or norm.contains("activa bloqueo pinza") or norm.contains("activar bloqueo puntero") or norm.contains("activar bloqueo de pinza"):
+		return _rule_phrase_result("pinch_aim_latch_enabled", true, persist)
+	if norm.contains("desactivar orbita") or norm.contains("desactiva orbita") or norm.contains("sin orbita") or norm.contains("quitar orbita"):
+		return _rule_phrase_result("orbit_shell_windows", false, persist)
+	if norm.contains("ventanas en orbita") or norm.contains("activar orbita") or norm.contains("activa orbita") or norm.contains("orbita esferica") or norm.contains("orbita esferica activada"):
+		return _rule_phrase_result("orbit_shell_windows", true, persist)
+	if norm.contains("ia espacial local") or norm.contains("ia espacial os"):
+		return _rule_phrase_result("spatial_ai_tier", "local_os", persist)
+	if norm.contains("ia espacial npu"):
+		return _rule_phrase_result("spatial_ai_tier", "local_npu", persist)
+	if norm.contains("ia espacial hibrida") or norm.contains("ia espacial lan"):
+		return _rule_phrase_result("spatial_ai_tier", "hybrid_lan", persist)
+	if norm.contains("ia espacial nube") or norm.contains("ia espacial cloud"):
+		return _rule_phrase_result("spatial_ai_tier", "cloud_gemini", persist)
+	if norm.contains("servidor pc-lan") or norm.contains("url servidor") or norm.contains("url del servidor"):
+		var url_val: String = _extract_url_token(norm)
+		if not url_val.is_empty():
+			return _rule_phrase_result("spatial_lan_url", url_val, persist)
+	if norm.contains("debounce") and (norm.contains("pinza") or norm.contains("pinch") or norm.contains("solt")):
+		var d_res: Dictionary = _rule_phrase_numeric("pinch_release_debounce_ms", norm, persist)
+		if bool(d_res.get("handled", false)):
+			return d_res
+	if norm.contains("snap") and (norm.contains("captura") or norm.contains("capture")):
+		var c_res: Dictionary = _rule_phrase_numeric("snap_capture_cm", norm, persist)
+		if bool(c_res.get("handled", false)):
+			return c_res
+	if norm.contains("snap") and (norm.contains("despegue") or norm.contains("detach")):
+		var s_res: Dictionary = _rule_phrase_numeric("snap_detach_cm", norm, persist)
+		if bool(s_res.get("handled", false)):
+			return s_res
+	return {"handled": false}
+
+
+func _rule_phrase_result(key: String, value: Variant, persist: bool) -> Dictionary:
+	if get_spec(key).is_empty():
+		return {"handled": false}
+	var res: Dictionary = set_setting(key, value, persist, "voice")
+	if not bool(res.get("ok", false)):
+		return {"handled": false}
+	res["handled"] = true
+	res["ui_action"] = ""
+	res["is_query"] = false
+	return res
+
+
+func _rule_phrase_numeric(key: String, norm: String, persist: bool) -> Dictionary:
+	var num: Dictionary = _extract_numeric_target(norm, key)
+	if bool(num.get("found", false)):
+		return _rule_phrase_result(key, num.get("value", 0.0), persist)
+	var dir: int = _detect_direction(norm, key)
+	if dir != 0:
+		var res: Dictionary = step_setting(key, dir, 1, persist, "voice")
+		if bool(res.get("ok", false)):
+			res["handled"] = true
+			res["ui_action"] = ""
+			res["is_query"] = false
+			return res
+	return {"handled": false}
+
+
+static func _extract_url_token(norm: String) -> String:
+	var tokens: PackedStringArray = norm.split(" ", false)
+	for tok in tokens:
+		if tok.contains("://") or tok.begins_with("http") or tok.begins_with("www.") or tok.contains(".com") or tok.contains(".local"):
+			return tok
+	for tok in tokens:
+		if tok.contains(".") and tok.length() > 3 and not tok.begins_with(".") and not tok.ends_with("."):
+			return tok
+	return ""
+
+
 func _detect_setting_targets(norm: String) -> Array[String]:
 	var out: Array[String] = []
+
+	# New XR rules checked first so their specific phrases win over generic cues
+	if norm.contains("modo cabeza y mano") or norm.contains("modo t2i") or norm.contains("modo rayo mano"):
+		out.append("indirect_aim_mode")
+		return out
+	if norm.contains("microgesto"):
+		out.append("microgestures_enabled")
+		return out
+	if norm.contains("activar bloqueo pinza") or norm.contains("desactivar bloqueo pinza"):
+		out.append("pinch_aim_latch_enabled")
+		return out
+	if norm.contains("ventanas en orbita") or norm.contains("activar orbita") or norm.contains("desactivar orbita"):
+		out.append("orbit_shell_windows")
+		return out
+	if norm.contains("ia espacial"):
+		out.append("spatial_ai_tier")
+		return out
+	if norm.contains("servidor pc-lan") or norm.contains("url servidor"):
+		out.append("spatial_lan_url")
+		return out
+	if norm.contains("dominante"):
+		out.append("dominant_hand")
+		return out
+	if norm.contains("modo una mano") or norm.contains("una sola mano") or norm.contains("one hand") or norm.contains("modo dos manos"):
+		out.append("one_handed_mode")
+		return out
+	if (
+		norm.contains("prioridad mirada")
+		or norm.contains("prioridad gaze")
+		or norm.contains("prioridad apuntado")
+		or norm.contains("prioridad puntero")
+		or norm.contains("prioridad pointer")
+	):
+		out.append("targeting_priority")
+		return out
+	if norm.contains("intervalo query mesh") or norm.contains("query mesh") or norm.contains("intervalo de escaneo") or norm.contains("frecuencia de escaneo"):
+		out.append("mesh_scan_query_ms")
+		return out
+	if norm.contains("auto freeze") or norm.contains("auto-freeze") or norm.contains("congelar escaneo"):
+		out.append("mesh_auto_freeze_sec")
+		return out
+	if norm.contains("debounce") and (norm.contains("pinza") or norm.contains("pinch") or norm.contains("solt")):
+		out.append("pinch_release_debounce_ms")
+		return out
+	if norm.contains("captura snap") or norm.contains("radio captura") or norm.contains("radio de captura"):
+		out.append("snap_capture_cm")
+		return out
+	if norm.contains("despegue snap") or norm.contains("radio despegue") or norm.contains("radio de despegue"):
+		out.append("snap_detach_cm")
+		return out
+	if (
+		norm.contains("composicion quad")
+		or norm.contains("composicion web")
+		or norm.contains("composicion hole")
+		or norm.contains("composicion overlay")
+		or norm.contains("hole punch")
+		or norm.contains("alpha overlay")
+	):
+		out.append("web_composition_mode")
+		return out
 
 	# Interaction Rules checked first where specific
 	if norm.contains("escalado bimanual") or norm.contains("escala bimanual") or norm.contains("escalar con dos manos"):
@@ -1763,11 +2162,26 @@ func _coerce_value(key: String, raw_val: Variant) -> Variant:
 		var s: String = str(raw_val).strip_edges().to_lower()
 		return s == "true" or s == "1" or s == "on" or s == "si" or s == "sí"
 	if t == "enum":
-		var vals: Array = spec.get("values", [])
+		var opts_var: Variant = spec.get("options", null)
+		if opts_var == null:
+			opts_var = spec.get("values", [])
+		var vals: Array = (opts_var as Array) if opts_var is Array else []
 		var s_val: String = str(raw_val).strip_edges().to_lower()
 		if vals.has(s_val):
 			return s_val
+		for opt_v in vals:
+			if str(opt_v).to_lower() == s_val:
+				return str(opt_v)
 		return spec.get("default", "")
+	if t == "string":
+		if raw_val == null:
+			return str(spec.get("default", ""))
+		return str(raw_val).strip_edges()
+	if t == "int":
+		var min_i: int = int(spec.get("min", 0))
+		var max_i: int = int(spec.get("max", 100))
+		var i_val: int = int(round(float(raw_val)))
+		return clampi(i_val, min_i, max_i)
 	if t == "array":
 		var out_arr: Array[String] = []
 		if raw_val is Array:
@@ -1802,6 +2216,10 @@ func _values_differ(key: String, a: Variant, b: Variant) -> bool:
 		return not is_equal_approx(float(a), float(b))
 	if t == "array":
 		return JSON.stringify(a) != JSON.stringify(b)
+	if t == "string":
+		return str(a) != str(b)
+	if t == "int":
+		return int(a) != int(b)
 	return a != b
 
 

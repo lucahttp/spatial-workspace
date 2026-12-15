@@ -361,6 +361,117 @@ static func generate_demo_nim_analysis() -> String:
 	)
 
 
+## Hybrid LAN demo grounding payload returned by `CloudSpatialApiClient` when
+## `demo_mode` is enabled. Structured as an `xr.observation.v1` /
+## `xr.grounding.v1`-style response consistent with the demo room frames.
+static func generate_demo_spatial_grounding() -> Dictionary:
+	var boxes: Array[Dictionary] = _room_boxes()
+	var pose: Dictionary = _demo_camera_pose(0.0)
+	var cam_pos: Vector3 = pose["position"]
+	var cam_basis: Basis = pose["basis"]
+
+	var detections_2d: Array[Dictionary] = []
+	var objects_3d: Array[Dictionary] = []
+	var points: Array[Dictionary] = []
+	var labels_present: Dictionary = {}
+	var obj_index: int = 0
+	for i in range(boxes.size()):
+		var box: Dictionary = boxes[i]
+		var coco: int = int(box.get("coco", 0))
+		if coco <= 0:
+			continue
+		var label: String = String(box.get("coco_name", coco_class_name(coco)))
+		labels_present[label] = true
+		var center: Vector3 = box["center"]
+		var size: Vector3 = box["size"]
+		var conf: float = clampf(float(box.get("confidence", 0.85)), 0.0, 1.0)
+		var yaw_deg: float = float(box.get("yaw_deg", 0.0))
+		var rect: Dictionary = _project_box(box, cam_pos, cam_basis)
+		var cx: float = 0.5
+		var cy: float = 0.5
+		var w: float = 0.12
+		var h: float = 0.12
+		if not rect.is_empty():
+			cx = clampf(float(rect.get("cx", 0.5)), 0.0, 1.0)
+			cy = clampf(float(rect.get("cy", 0.5)), 0.0, 1.0)
+			w = clampf(float(rect.get("w", 0.12)), 0.01, 1.0)
+			h = clampf(float(rect.get("h", 0.12)), 0.01, 1.0)
+		else:
+			cx = clampf(0.18 + 0.12 * float(obj_index % 5), 0.05, 0.95)
+			cy = clampf(0.30 + 0.08 * float(obj_index % 4), 0.05, 0.95)
+		var x1: float = clampf(cx - w * 0.5, 0.0, 1.0)
+		var y1: float = clampf(cy - h * 0.5, 0.0, 1.0)
+		var x2: float = clampf(cx + w * 0.5, 0.0, 1.0)
+		var y2: float = clampf(cy + h * 0.5, 0.0, 1.0)
+		var object_id: String = "demo-%s-%d" % [label.replace(" ", "_"), obj_index]
+		detections_2d.append({
+			"id": object_id,
+			"label": label,
+			"bbox_norm": [x1, y1, x2, y2],
+			"bbox_1000": [
+				int(round(x1 * 1000.0)),
+				int(round(y1 * 1000.0)),
+				int(round(x2 * 1000.0)),
+				int(round(y2 * 1000.0)),
+			],
+			"point_norm": [cx, cy],
+			"confidence": conf,
+		})
+		objects_3d.append({
+			"id": object_id,
+			"label": label,
+			"center": [center.x, center.y, center.z],
+			"size": [size.x, size.y, size.z],
+			"yaw": deg_to_rad(yaw_deg),
+			"confidence": conf,
+			"source": "demo://hybrid-lan",
+		})
+		points.append({
+			"id": "pt_" + object_id,
+			"label": label,
+			"position": [center.x, center.y + size.y * 0.5, center.z],
+			"confidence": conf,
+		})
+		obj_index += 1
+
+	points.append({
+		"id": "pt_floor_center",
+		"label": "floor",
+		"position": [0.0, 0.0, 0.0],
+		"confidence": 0.99,
+	})
+
+	var relations: Array[Dictionary] = []
+	if labels_present.has("bottle") and labels_present.has("dining table"):
+		relations.append({"subject": "bottle", "relation": "on", "object": "dining table", "confidence": 0.90})
+	if labels_present.has("keyboard") and labels_present.has("dining table"):
+		relations.append({"subject": "keyboard", "relation": "on", "object": "dining table", "confidence": 0.88})
+	if labels_present.has("laptop") and labels_present.has("dining table"):
+		relations.append({"subject": "laptop", "relation": "on", "object": "dining table", "confidence": 0.86})
+	if labels_present.has("tv") and labels_present.has("dining table"):
+		relations.append({"subject": "tv", "relation": "on", "object": "dining table", "confidence": 0.90})
+	if labels_present.has("chair") and labels_present.has("dining table"):
+		relations.append({"subject": "chair", "relation": "near", "object": "dining table", "confidence": 0.72})
+	if labels_present.has("couch") and labels_present.has("dining table"):
+		relations.append({"subject": "couch", "relation": "near", "object": "dining table", "confidence": 0.68})
+	if labels_present.has("potted plant") and labels_present.has("couch"):
+		relations.append({"subject": "potted plant", "relation": "near", "object": "couch", "confidence": 0.70})
+
+	return {
+		"ok": true,
+		"schema": "xr.observation.v1",
+		"result_schema": "xr.grounding.v1",
+		"source": "demo://hybrid-lan",
+		"provider": "demo_simulator",
+		"timestamp_ms": 0,
+		"scene_graph_version": 1,
+		"detections_2d": detections_2d,
+		"objects_3d": objects_3d,
+		"points": points,
+		"relations": relations,
+	}
+
+
 ## World positions of the detectable demo objects, keyed by COCO class id.
 static func demo_object_world_positions() -> Dictionary:
 	var out: Dictionary = {}

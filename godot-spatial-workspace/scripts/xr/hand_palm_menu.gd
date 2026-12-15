@@ -10,9 +10,20 @@ const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 
-const PANEL_SIZE := Vector2(0.32, 0.068)
-const PIXEL_SIZE := Vector2i(640, 136)
+const PANEL_SIZE := Vector2(0.36, 0.076)
+const PIXEL_SIZE := Vector2i(720, 152)
 const GRACE_HOLD_SEC := 0.25
+
+## Ergonomics: PANEL_SIZE.x / PIXEL_SIZE.x = 0.5 mm per pixel, so a 44 px gap
+## is 22 mm of separation and a 104x88 px cell is a 52x44 mm target.
+const BUTTON_GAP_PX := 44
+const BUTTON_SIZE_PX := Vector2(104, 88)
+const BUTTON_FONT_PX := 15
+
+## 7 mm button travel: recoil on press (80 ms) and return on release (100 ms).
+const PRESS_TRAVEL_M := 0.007
+const PRESS_TRAVEL_IN_SEC := 0.08
+const PRESS_TRAVEL_OUT_SEC := 0.10
 
 var _surface: MeshInstance3D = null
 var _viewport: SubViewport = null
@@ -21,6 +32,7 @@ var _bridge: Node3D = null
 var _menu_open: bool = false
 var _anchor_xf: Transform3D = Transform3D.IDENTITY
 var _grace_timer: float = 0.0
+var _travel_tween: Tween = null
 
 
 func _ready() -> void:
@@ -71,7 +83,7 @@ func _build_menu_nodes() -> void:
 
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", BUTTON_GAP_PX)
 	margin.add_child(row)
 
 	var theme := VisionOSThemeScript.make_button_theme(Color("#38bdf8"))
@@ -86,8 +98,9 @@ func _build_menu_nodes() -> void:
 		var btn := Button.new()
 		btn.text = String(item["label"])
 		btn.theme = theme
-		btn.custom_minimum_size = Vector2(112, 86)
-		btn.add_theme_font_size_override("font_size", 18)
+		btn.custom_minimum_size = BUTTON_SIZE_PX
+		btn.add_theme_font_size_override("font_size", BUTTON_FONT_PX)
+		btn.clip_text = true
 		btn.focus_mode = Control.FOCUS_NONE
 		var aid: String = String(item["id"])
 		btn.pressed.connect(func() -> void:
@@ -117,12 +130,49 @@ func _build_menu_nodes() -> void:
 
 func _on_button_clicked(action_id: String) -> void:
 	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
 	var grace: float = GRACE_HOLD_SEC
 	var xr_mgr := get_tree().get_first_node_in_group("xr_manager") if is_inside_tree() else null
 	if xr_mgr != null and xr_mgr.has_method("get_palm_menu_grace_sec"):
 		grace = float(xr_mgr.call("get_palm_menu_grace_sec"))
 	_grace_timer = grace
 	action_selected.emit(action_id)
+
+
+## 7 mm recoil of the menu surface on press (80 ms) plus the matching return
+## (100 ms). Pure local -Z travel, so pointer UV mapping stays untouched.
+## If the shared viewport bridge already pushed the quad in, only the spring
+## back runs so the two animations never fight each other.
+func _animate_press_travel() -> void:
+	if _surface == null or not is_inside_tree():
+		return
+	if _travel_tween != null and _travel_tween.is_valid():
+		_travel_tween.kill()
+	var start_z: float = _surface.position.z
+	_travel_tween = create_tween()
+	if start_z <= -0.0005:
+		var spring_step: PropertyTweener = _travel_tween.tween_property(
+			_surface, "position:z", 0.0, PRESS_TRAVEL_OUT_SEC
+		)
+		spring_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		_travel_tween.parallel().tween_callback(_on_travel_peak).set_delay(PRESS_TRAVEL_IN_SEC)
+		return
+	_surface.position.z = 0.0
+	var press_step: PropertyTweener = _travel_tween.tween_property(
+		_surface, "position:z", -PRESS_TRAVEL_M, PRESS_TRAVEL_IN_SEC
+	)
+	press_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_travel_tween.parallel().tween_callback(_on_travel_peak).set_delay(PRESS_TRAVEL_IN_SEC)
+	var return_step: PropertyTweener = _travel_tween.tween_property(
+		_surface, "position:z", 0.0, PRESS_TRAVEL_OUT_SEC
+	)
+	return_step.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+
+
+func _on_travel_peak() -> void:
+	if not is_inside_tree():
+		return
+	SpatialAudioScript.play_release(get_tree(), global_position)
 
 
 func _process(delta: float) -> void:

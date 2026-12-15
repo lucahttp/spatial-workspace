@@ -18,10 +18,37 @@ const AgentOrchestratorBridgeScript := preload("res://scripts/ai/agent_orchestra
 const McpSpatialAppsRegistryScript := preload("res://scripts/ai/mcp_spatial_apps_registry.gd")
 const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
+const SpatialSceneRegistryScript := preload("res://scripts/workspace/spatial_scene_registry.gd")
+const SpatialObjectControllerScript := preload("res://scripts/workspace/spatial_object_controller.gd")
+const SpatialVolume3DScript := preload("res://scripts/ui/spatial_volume_3d.gd")
+const RuntimeMeshLoaderScript := preload("res://scripts/ui/runtime_mesh_loader.gd")
+const SpatialMapDioramaScript := preload("res://scripts/ui/spatial_map_diorama.gd")
+const SpatialQuickLookScript := preload("res://scripts/ui/spatial_quick_look.gd")
+const SpatialWebPanel3DScript := preload("res://scripts/ui/spatial_web_panel_3d.gd")
+const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
+const SpatialUiRenderer2DScript := preload("res://scripts/ui/spatial_ui_renderer_2d.gd")
+const SpatialVolumeRenderer3DScript := preload("res://scripts/ui/spatial_volume_renderer_3d.gd")
+
 const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
 
 ## Seconds between two steps of the full demo showcase.
 const DEMO_TOUR_STEP_DELAY := 1.8
+
+## Generative placement ergonomics. The direct/indirect interaction hysteresis
+## lives in the 0.50 m – 0.80 m band, so generated content never spawns there:
+## normal placement stays at ~1.25 m (>= 0.85 m) and an explicit "near" hint
+## keeps the part at direct reach (<= 0.48 m).
+const GENERATIVE_PLACE_DEFAULT_M := 1.25
+const GENERATIVE_PLACE_MIN_M := 0.85
+const GENERATIVE_PLACE_DIRECT_M := 0.48
+const GENERATIVE_PLACE_DIRECT_MIN_M := 0.25
+const GENERATIVE_PLACE_BAND_MIN_M := 0.50
+const GENERATIVE_PLACE_BAND_MAX_M := 0.80
+
+## Anchor record keys: registered objects use their scene-graph id, detached or
+## unregistered panels fall back to "panel:<node name>", notes use "note:<name>".
+const ANCHOR_PANEL_KEY_PREFIX := "panel:"
+const ANCHOR_NOTE_KEY_PREFIX := "note:"
 
 ## Texts used by the spatial notes spawned during the demo.
 const DEMO_NOTE_TEXTS := [
@@ -75,6 +102,19 @@ var _hand_hud_timer: float = 0.0
 var _fallback_settings_mgr: SpatialSettingsManagerScript = null
 var _last_voice_settings_exec: Dictionary = {}
 var _last_gauge_sync_ms: int = 0
+var _last_microgesture_scroll_ms: int = 0
+
+var _generative_host: Node3D = null
+var _scene_registry: SpatialSceneRegistryScript = null
+var _object_controller: SpatialObjectControllerScript = null
+var _quick_look: SpatialQuickLookScript = null
+var _generative_parts: Dictionary = {}
+var _generative_order: Array[String] = []
+var _generative_counter: int = 0
+var _spatial_engines_initialized: bool = false
+var _last_synced_hover_id: String = ""
+var _spatial_env: Node3D = null
+var _pending_surface_anchors: Dictionary = {}
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -130,6 +170,8 @@ func _ready() -> void:
 				p3d.connect("drag_ended", _on_panel_drag_ended)
 			if p3d.has_signal("panel_focused"):
 				p3d.connect("panel_focused", _on_panel_focused)
+			if p3d.has_signal("placement_state_changed") and not p3d.is_connected("placement_state_changed", _on_panel_placement_state_changed):
+				p3d.connect("placement_state_changed", _on_panel_placement_state_changed)
 
 	if _carousel != null:
 		if _carousel.has_signal("add_card_requested"):
@@ -173,8 +215,15 @@ func _ready() -> void:
 			xr_mgr.connect("spatial_settings_changed", _on_xr_spatial_settings_changed)
 		if xr_mgr.has_signal("live_json_reloaded"):
 			xr_mgr.connect("live_json_reloaded", _on_live_json_updated)
+		if xr_mgr.has_signal("interaction_mode_changed") and not xr_mgr.is_connected("interaction_mode_changed", _on_xr_interaction_mode_changed):
+			xr_mgr.connect("interaction_mode_changed", _on_xr_interaction_mode_changed)
+		if xr_mgr.has_signal("microgesture_triggered") and not xr_mgr.is_connected("microgesture_triggered", _on_xr_microgesture_triggered):
+			xr_mgr.connect("microgesture_triggered", _on_xr_microgesture_triggered)
+		if xr_mgr.has_signal("microgesture_scroll") and not xr_mgr.is_connected("microgesture_scroll", _on_xr_microgesture_scroll):
+			xr_mgr.connect("microgesture_scroll", _on_xr_microgesture_scroll)
 
 	call_deferred("_apply_persisted_spatial_settings_startup")
+	call_deferred("_restore_surface_anchors_startup")
 
 	if _orb != null and _orb.has_signal("voice_trigger_requested"):
 		_orb.voice_trigger_requested.connect(_on_controller_voice_pressed)
@@ -186,6 +235,7 @@ func _ready() -> void:
 	_connect_right_hand_gauge_menu.call_deferred()
 
 	_setup_orchestrator_services()
+	_init_spatial_ai_engines()
 
 	_demo_tour_timer = Timer.new()
 	_demo_tour_timer.name = "DemoTourTimer"
@@ -578,6 +628,242 @@ func _on_xr_backend_changed(_backend: String, _chroma_hex: String) -> void:
 		_on_passthrough_changed(0 if _xr_manager.is_passthrough_enabled() else 1)
 
 
+## Hand interaction mode changed between direct touch ("direct") and ray-based
+## ("indirect") targeting. Plays a subtle cue and reports it in the status line.
+func _on_xr_interaction_mode_changed(hand: int, mode: String) -> void:
+	var hand_label: String = "izquierda" if hand == 0 else "derecha"
+	var hand_pos: Vector3 = _hand_reference_position(hand)
+	if hand_pos != Vector3.ZERO:
+		SpatialAudioScript.play_mode_switch(get_tree(), hand_pos)
+	else:
+		SpatialAudioScript.play_mode_switch(get_tree())
+	var mode_label: String = "directa" if mode == "direct" else "indirecta (rayo)"
+	_status("Mano %s: interacción %s" % [hand_label, mode_label])
+
+
+## Best known world position of a hand, for spatialized feedback.
+func _hand_reference_position(hand: int) -> Vector3:
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr != null and xr_mgr.has_method("get_hand_grab_point"):
+		var grab_var: Variant = xr_mgr.call("get_hand_grab_point", hand)
+		if grab_var is Dictionary:
+			var grab: Dictionary = grab_var
+			if bool(grab.get("active", false)):
+				var pos_var: Variant = grab.get("position", null)
+				if pos_var is Vector3 and (pos_var as Vector3) != Vector3.ZERO:
+					return pos_var as Vector3
+	var cam: Camera3D = _active_spatial_camera()
+	if cam != null and is_instance_valid(cam):
+		return cam.global_position
+	return Vector3.ZERO
+
+
+# --- Thumb-index microgestures (tap, double tap, swipe, scroll) -------------
+
+func _on_xr_microgesture_triggered(hand: int, event_name: String, world_pos: Vector3) -> void:
+	var tree: SceneTree = get_tree()
+	var is_swipe: bool = event_name.begins_with("thumb_swipe")
+	if is_swipe:
+		SpatialAudioScript.play_microgesture_swipe(tree, world_pos)
+	else:
+		SpatialAudioScript.play_microgesture_tap(tree, world_pos)
+	match event_name:
+		"thumb_tap":
+			_handle_microgesture_tap(hand, world_pos)
+		"thumb_double_tap":
+			_handle_microgesture_double_tap(hand)
+		"thumb_swipe_left":
+			_step_carousel_card(-1)
+		"thumb_swipe_right":
+			_step_carousel_card(1)
+		_:
+			_status("Microgesto: %s" % event_name)
+
+
+func _handle_microgesture_tap(hand: int, world_pos: Vector3) -> void:
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	var hovered_obj: Object = null
+	if xr_mgr != null and xr_mgr.has_method("get_hovered_collider_node"):
+		var col_var: Variant = xr_mgr.call("get_hovered_collider_node", hand)
+		if col_var is Object and is_instance_valid(col_var as Object):
+			hovered_obj = col_var as Object
+	var hovered_node: Node = hovered_obj as Node
+	var volume: Node3D = _find_ancestor_spatial_volume(hovered_node)
+	if volume != null:
+		var aim_origin: Vector3 = world_pos
+		var aim_dir: Vector3 = Vector3.ZERO
+		if xr_mgr != null:
+			if xr_mgr.has_method("get_aim_origin"):
+				var origin_var: Variant = xr_mgr.call("get_aim_origin", hand)
+				if origin_var is Vector3 and (origin_var as Vector3) != Vector3.ZERO:
+					aim_origin = origin_var as Vector3
+			if xr_mgr.has_method("get_aim_direction"):
+				var dir_var: Variant = xr_mgr.call("get_aim_direction", hand)
+				if dir_var is Vector3:
+					aim_dir = dir_var as Vector3
+		if aim_dir.length_squared() < 0.000001:
+			var to_volume: Vector3 = volume.global_position - aim_origin
+			if to_volume.length_squared() > 0.000001:
+				aim_dir = to_volume.normalized()
+		var pull_dist: float = aim_origin.distance_to(volume.global_position)
+		if pull_dist > 0.75 and volume.has_method("force_pull_to_hand"):
+			volume.call("force_pull_to_hand", aim_origin, aim_dir)
+			SpatialAudioScript.play_force_pull(get_tree(), volume.global_position)
+			_status("🧲 Force Pull: volumen %s atraído a la mano" % String(volume.name))
+			return
+		if volume.has_signal("volume_focused"):
+			volume.emit_signal("volume_focused", volume)
+		_status("Volumen enfocado: %s" % String(volume.name))
+		return
+	var panel: Node3D = _find_ancestor_spatial_panel(hovered_node)
+	if panel != null:
+		if panel.has_signal("panel_focused"):
+			panel.emit_signal("panel_focused", panel)
+		_on_panel_focused(panel)
+		_status("Panel enfocado: %s" % String(panel.name))
+		return
+	_status("Toque: sin objetivo bajo la mano %s" % ("izquierda" if hand == 0 else "derecha"))
+
+
+func _handle_microgesture_double_tap(hand: int) -> void:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _object_controller != null and _object_controller.get_undo_depth() > 0:
+		var res: Dictionary = _object_controller.undo()
+		var summary: String = str(res.get("summary", "Acción deshecha"))
+		_show_settings_toast("↩️ " + summary)
+		return
+	_status("Sin acciones para deshacer (mano %s) · recentrando" % ("izquierda" if hand == 0 else "derecha"))
+	recenter()
+
+
+func _step_carousel_card(offset_delta: int) -> void:
+	if _carousel == null or not is_instance_valid(_carousel):
+		_status("Carrusel no disponible")
+		return
+	if _carousel.has_method("step_card"):
+		_carousel.call("step_card", offset_delta)
+		_status("Carrusel: tarjeta %s" % ("anterior" if offset_delta > 0 else "siguiente"))
+		return
+	var card_count: int = 0
+	if _carousel.has_method("get_card_count"):
+		var count_var: Variant = _carousel.call("get_card_count")
+		if count_var is float or count_var is int:
+			card_count = int(count_var)
+	var target_var: Variant = _carousel.get("_target_offset")
+	if not (target_var is float or target_var is int):
+		_status("Carrusel: navegación no disponible")
+		return
+	var target: float = float(target_var)
+	var max_offset: float = float(maxi(card_count - 1, 0)) if card_count > 0 else 8.0
+	target = clampf(target + float(offset_delta), -max_offset, max_offset)
+	_carousel.set("_target_offset", target)
+	_carousel.visible = true
+	_status("Carrusel: tarjeta %s" % ("anterior" if offset_delta > 0 else "siguiente"))
+
+
+func _on_xr_microgesture_scroll(hand: int, scroll_rate: Vector2) -> void:
+	if absf(scroll_rate.y) < 0.02:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _last_microgesture_scroll_ms < 55:
+		return
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr == null:
+		return
+	var hovered_obj: Object = null
+	if xr_mgr.has_method("get_hovered_collider_node"):
+		var col_var: Variant = xr_mgr.call("get_hovered_collider_node", hand)
+		if col_var is Object and is_instance_valid(col_var as Object):
+			hovered_obj = col_var as Object
+	if hovered_obj == null:
+		var primary_hit: Dictionary = _primary_hovered_hit(xr_mgr)
+		var hit_col_var: Variant = primary_hit.get("collider", null)
+		if hit_col_var is Object and is_instance_valid(hit_col_var as Object):
+			hovered_obj = hit_col_var as Object
+	var hovered_node: Node = hovered_obj as Node
+	if hovered_node == null:
+		return
+	var delta_px: float = scroll_rate.y * 140.0
+	var steps: int = clampi(int(round(absf(scroll_rate.y) * 2.0)), 1, 3)
+	if _dispatch_vertical_scroll(hovered_node, scroll_rate.y, delta_px, steps):
+		_last_microgesture_scroll_ms = now_ms
+
+
+func _dispatch_vertical_scroll(node: Node, rate_y: float, delta_px: float, steps: int) -> bool:
+	var curr: Node = node
+	var depth: int = 0
+	while curr != null and depth < 16:
+		if curr.has_method("scroll_vertical"):
+			curr.call("scroll_vertical", delta_px)
+			return true
+		if curr.has_method("apply_scroll_delta"):
+			curr.call("apply_scroll_delta", rate_y)
+			return true
+		if curr.has_method("scroll_web_up") and curr.has_method("scroll_web_down"):
+			var scroll_down: bool = rate_y > 0.0
+			for _i in range(steps):
+				if scroll_down:
+					curr.call("scroll_web_down")
+				else:
+					curr.call("scroll_web_up")
+			return true
+		if curr is ScrollContainer:
+			var sc: ScrollContainer = curr as ScrollContainer
+			var max_scroll: int = maxi(0, int(round(sc.get_v_scroll_bar().max_value - sc.get_v_scroll_bar().page)))
+			sc.scroll_vertical = clampi(sc.scroll_vertical + int(round(delta_px)), 0, max_scroll)
+			return true
+		if curr is Node3D:
+			var viewport: SubViewport = curr.get_node_or_null("PanelViewport") as SubViewport
+			if viewport != null:
+				var content: Node = viewport.get_node_or_null("Content")
+				if content != null:
+					var scroll_box: ScrollContainer = _find_scroll_container_descendant(content, 0)
+					if scroll_box != null:
+						var vbar: VScrollBar = scroll_box.get_v_scroll_bar()
+						var max_v: int = maxi(0, int(round(vbar.max_value - vbar.page)))
+						var next_scroll: int = clampi(scroll_box.scroll_vertical + int(round(delta_px)), 0, max_v)
+						scroll_box.scroll_vertical = next_scroll
+						return true
+		curr = curr.get_parent()
+		depth += 1
+	return false
+
+
+func _find_scroll_container_descendant(root_node: Node, depth: int) -> ScrollContainer:
+	if root_node == null or depth > 8:
+		return null
+	if root_node is ScrollContainer:
+		return root_node as ScrollContainer
+	for child in root_node.get_children():
+		var found: ScrollContainer = _find_scroll_container_descendant(child, depth + 1)
+		if found != null:
+			return found
+	return null
+
+
+func _find_ancestor_spatial_volume(node: Node) -> Node3D:
+	var curr: Node = node
+	var depth: int = 0
+	while curr != null and depth < 16:
+		if curr.has_method("force_pull_to_hand") and curr is Node3D:
+			return curr as Node3D
+		curr = curr.get_parent()
+		depth += 1
+	return null
+
+
+func _find_ancestor_spatial_panel(node: Node) -> Node3D:
+	var curr: Node = node
+	var depth: int = 0
+	while curr != null and depth < 16:
+		if curr is Node3D and curr.has_signal("panel_focused"):
+			return curr as Node3D
+		curr = curr.get_parent()
+		depth += 1
+	return null
+
+
 func _on_passthrough_changed(mode: int) -> void:
 	if mode != 0:
 		_status("Modo XR: VR Espacio")
@@ -648,6 +934,14 @@ func _xr_layout_panels() -> Dictionary:
 func _on_panel_drag_ended() -> void:
 	if current_profile == DeviceProfile.MR_XR_VR:
 		save_xr_layout()
+	save_locked_surface_anchors()
+
+
+## Auto-saves the surface anchor as soon as a panel welds itself to a wall or
+## table, so a restart can restore the same placement.
+func _on_panel_placement_state_changed(state: String, _surface_meta: Dictionary) -> void:
+	if state == "surface_locked":
+		save_locked_surface_anchors()
 
 
 func save_xr_layout() -> bool:
@@ -731,6 +1025,11 @@ func reset_xr_layout() -> void:
 
 
 func _process(delta: float) -> void:
+	_sync_pointer_hover_samples()
+	if _object_controller != null and _object_controller.get_deferred_count() > 0:
+		var applied_deferred: Array[Dictionary] = _object_controller.process_deferred_queue(_active_spatial_camera())
+		if not applied_deferred.is_empty():
+			_status("🪄 %d acciones espaciales diferidas aplicadas" % applied_deferred.size())
 	if _xr_manager == null or _debug_label == null:
 		return
 	if not _xr_manager.is_session_active():
@@ -741,6 +1040,95 @@ func _process(delta: float) -> void:
 	_hand_hud_timer = 0.0
 	if _xr_manager.has_method("get_hand_debug_summary"):
 		_debug_label.text = String(_xr_manager.call("get_hand_debug_summary"))
+
+
+## Feeds the temporal pointer buffer with the dominant hovered hit and keeps the
+## scene-graph hover id in sync, so deixis ("esto", "esa pared") can resolve both
+## spatial objects and room surfaces.
+func _sync_pointer_hover_samples() -> void:
+	if _scene_registry == null:
+		return
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr == null or not xr_mgr.has_method("get_hovered_hit"):
+		return
+	var hit: Dictionary = _primary_hovered_hit(xr_mgr)
+	if hit.is_empty():
+		if not _last_synced_hover_id.is_empty():
+			_last_synced_hover_id = ""
+			_scene_registry.set_hovered("")
+		return
+	var collider_var: Variant = hit.get("collider", null)
+	if not (collider_var is Object) or not is_instance_valid(collider_var as Object):
+		if not _last_synced_hover_id.is_empty():
+			_last_synced_hover_id = ""
+			_scene_registry.set_hovered("")
+		return
+	var collider_obj: Object = collider_var as Object
+	var collider_node: Node = collider_obj as Node
+	var hover_id: String = ""
+	var surface_kind: String = ""
+	if collider_node != null:
+		hover_id = _scene_registry.get_node_id(collider_node)
+		if hover_id.is_empty():
+			surface_kind = _resolve_pointer_surface_kind(collider_node)
+	var hand_id: int = 1
+	var hand_raw: Variant = hit.get("hand", 1)
+	if hand_raw is float or hand_raw is int:
+		hand_id = int(hand_raw)
+	var hit_pos: Vector3 = Vector3.ZERO
+	var pos_raw: Variant = hit.get("position", Vector3.ZERO)
+	if pos_raw is Vector3:
+		hit_pos = pos_raw as Vector3
+	var hit_normal: Vector3 = Vector3.UP
+	var normal_raw: Variant = hit.get("normal", Vector3.UP)
+	if normal_raw is Vector3:
+		hit_normal = normal_raw as Vector3
+	_scene_registry.record_pointer_sample(hand_id, collider_obj, hit_pos, hit_normal, -1, surface_kind)
+	if hover_id != _last_synced_hover_id:
+		_last_synced_hover_id = hover_id
+	_scene_registry.set_hovered(hover_id)
+
+
+## Primary hovered hit across both hands, dominant hand first. Polls the
+## per-hand structured hits (`get_hovered_hit`) so the workspace stays robust
+## even when the aggregated helper is unavailable in a given build.
+func _primary_hovered_hit(xr_mgr: XRManagerScript) -> Dictionary:
+	if xr_mgr == null or not xr_mgr.has_method("get_hovered_hit"):
+		return {}
+	var dominant_first: bool = str(xr_mgr.get_dominant_hand()) != "left"
+	var first_hand: int = 1 if dominant_first else 0
+	var second_hand: int = 0 if dominant_first else 1
+	var hit: Dictionary = xr_mgr.get_hovered_hit(first_hand)
+	if not hit.is_empty():
+		return hit
+	return xr_mgr.get_hovered_hit(second_hand)
+
+
+## Semantic kind of a pointer target: explicit metadata first, then the semantic
+## room surface / physical room mesh groups registered by the spatial runtime.
+func _resolve_pointer_surface_kind(node: Node) -> String:
+	var curr: Node = node
+	var depth: int = 0
+	while curr != null and depth < 12:
+		var meta_kind: String = ""
+		if curr.has_meta("surface_kind"):
+			meta_kind = str(curr.get_meta("surface_kind", "")).strip_edges().to_lower()
+		var meta_label: String = ""
+		if curr.has_meta("semantic_label"):
+			meta_label = str(curr.get_meta("semantic_label", "")).strip_edges().to_lower()
+		if meta_label.is_empty() and curr.has_meta("semantic_name"):
+			meta_label = str(curr.get_meta("semantic_name", "")).strip_edges().to_lower()
+		if not meta_label.is_empty() and (meta_kind.is_empty() or meta_kind == "scene" or meta_kind == "unknown" or meta_kind == "keep_out"):
+			return meta_label
+		if not meta_kind.is_empty():
+			return meta_kind
+		if curr.is_in_group("semantic_room_surface"):
+			return "semantic_room_surface"
+		if curr.is_in_group("physical_room_mesh"):
+			return "physical_room_mesh"
+		curr = curr.get_parent()
+		depth += 1
+	return ""
 
 
 func _status(text: String) -> void:
@@ -895,6 +1283,17 @@ func _on_panel_focused(active_panel: Node3D) -> void:
 		var p3d := panel_node as Node3D
 		if p3d != null and p3d.visible and p3d.has_method("set_focus_dim"):
 			p3d.call("set_focus_dim", p3d != active_panel)
+	for rec_v in _generative_parts.values():
+		if rec_v is Dictionary:
+			var gn_var: Variant = (rec_v as Dictionary).get("node", null)
+			if gn_var is Node3D and is_instance_valid(gn_var as Node3D):
+				var gn: Node3D = gn_var as Node3D
+				if gn.visible and gn.has_method("set_focus_dim"):
+					gn.call("set_focus_dim", gn != active_panel)
+	if _scene_registry != null and active_panel != null and is_instance_valid(active_panel):
+		var fid: String = _scene_registry.get_node_id(active_panel)
+		if not fid.is_empty():
+			_scene_registry.set_focused(fid)
 
 
 func _toggle_palm_menu_hotkey() -> void:
@@ -949,6 +1348,8 @@ func spawn_spatial_note(text: String = "", color: Color = Color("#fef3c7")) -> N
 	note.global_position = _note_spawn_position()
 	note.global_rotation = _note_spawn_rotation()
 	_spatial_notes.append(note)
+	if _scene_registry != null:
+		_scene_registry.register_object(note.name, note, "note", "Nota: %s" % text.substr(0, 28), ["nota", "note", "postit"])
 	SpatialAudioScript.play_chime(get_tree(), note.global_position)
 	return note
 
@@ -957,6 +1358,8 @@ func spawn_spatial_note(text: String = "", color: Color = Color("#fef3c7")) -> N
 func clear_spatial_notes() -> void:
 	for note in _spatial_notes:
 		if is_instance_valid(note):
+			if _scene_registry != null:
+				_scene_registry.unregister_object(note.name)
 			note.queue_free()
 	_spatial_notes.clear()
 
@@ -1052,6 +1455,394 @@ func _setup_orchestrator_services() -> void:
 			add_child(_mcp_registry)
 
 
+func _get_generative_host() -> Node3D:
+	if _generative_host != null and is_instance_valid(_generative_host):
+		return _generative_host
+	_generative_host = Node3D.new()
+	_generative_host.name = "GenerativeSpatialParts"
+	var host_parent: Node = null
+	if _orchestrator_hub != null and is_instance_valid(_orchestrator_hub):
+		host_parent = _orchestrator_hub.get_parent()
+	if host_parent == null:
+		host_parent = _find_xr_origin()
+	if host_parent == null and get_parent() is Node3D:
+		host_parent = get_parent()
+	if host_parent != null and is_instance_valid(host_parent):
+		host_parent.add_child(_generative_host)
+	else:
+		add_child(_generative_host)
+	return _generative_host
+
+
+func _active_spatial_camera() -> Camera3D:
+	var xr_mgr := _get_xr_manager()
+	if xr_mgr != null and xr_mgr.is_session_active():
+		var xr_cam: XRCamera3D = _find_xr_camera()
+		if xr_cam != null and is_instance_valid(xr_cam):
+			return xr_cam
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var cam3d: Camera3D = vp.get_camera_3d()
+		if cam3d != null and is_instance_valid(cam3d):
+			return cam3d
+	return _find_xr_camera()
+
+
+func _init_spatial_ai_engines() -> void:
+	if _spatial_engines_initialized:
+		return
+	var host_3d: Node3D = _get_generative_host()
+
+	_scene_registry = SpatialSceneRegistryScript.new()
+	_object_controller = SpatialObjectControllerScript.new()
+	_object_controller.configure(_scene_registry, host_3d, _get_xr_manager())
+
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	var sidecar_url: String = "http://127.0.0.1:4120"
+	if smgr != null:
+		var cfg_url: String = smgr.get_string("openscad_sidecar_url").strip_edges()
+		if not cfg_url.is_empty():
+			sidecar_url = cfg_url
+
+	_quick_look = SpatialQuickLookScript.new()
+	_quick_look.configure(host_3d, _mcp_registry, sidecar_url)
+	if not _quick_look.preview_spawned.is_connected(_on_quick_look_spawned):
+		_quick_look.preview_spawned.connect(_on_quick_look_spawned)
+	if not _quick_look.preview_closed.is_connected(_on_quick_look_closed):
+		_quick_look.preview_closed.connect(_on_quick_look_closed)
+	if not _quick_look.pop_out_requested.is_connected(_on_quick_look_pop_out):
+		_quick_look.pop_out_requested.connect(_on_quick_look_pop_out)
+
+	_spatial_engines_initialized = true
+	_register_builtin_objects()
+
+
+func _register_builtin_objects() -> void:
+	if _scene_registry == null:
+		return
+	if _studio != null and is_instance_valid(_studio):
+		_scene_registry.register_object("studio", _studio, "window", "CodeStudio", ["codigo", "código", "editor", "wzed", "ide"], {"builtin": true})
+	if _preview != null and is_instance_valid(_preview):
+		_scene_registry.register_object("preview", _preview, "web", "Web Preview", ["navegador", "browser", "vista previa", "web"], {"builtin": true})
+	if _transcript != null and is_instance_valid(_transcript):
+		_scene_registry.register_object("transcript", _transcript, "window", "Transcripción", ["transcripcion", "voz", "chat", "gpt live"], {"builtin": true})
+	if _spatial_lab != null and is_instance_valid(_spatial_lab):
+		_scene_registry.register_object("spatial_lab", _spatial_lab, "window", "Spatial Lab", ["escaneo", "habitacion", "habitación", "lab"], {"builtin": true})
+	if _orchestrator_hub != null and is_instance_valid(_orchestrator_hub):
+		_scene_registry.register_object("orchestrator_hub", _orchestrator_hub, "window", "Orchestrator Hub", ["orquestador", "hub", "agentes"], {"builtin": true})
+	if _carousel != null and is_instance_valid(_carousel):
+		_scene_registry.register_object("carousel", _carousel, "artifact", "Carousel", ["carrusel", "fuentes", "tarjetas"], {"builtin": true})
+	if _graph != null and is_instance_valid(_graph):
+		_scene_registry.register_object("graph", _graph, "artifact", "Mapa de Ideas", ["idea graph", "mapa de ideas", "grafo"], {"builtin": true})
+	if _pads != null and is_instance_valid(_pads):
+		_scene_registry.register_object("pads", _pads, "artifact", "Bandejas Espaciales", ["bandejas", "pads", "basura", "archivo"], {"builtin": true})
+	if _orb != null and is_instance_valid(_orb):
+		_scene_registry.register_object("orb", _orb, "artifact", "Orbe Cognitivo", ["orbe", "orb", "asistente"], {"builtin": true})
+
+
+# --- Room scan, surface anchors & MR rule propagation ----------------------
+
+## The SpatialEnvironment of the running scene, cached between calls.
+func _get_spatial_environment() -> Node3D:
+	if _spatial_env != null and is_instance_valid(_spatial_env):
+		return _spatial_env
+	_spatial_env = _find_spatial_environment()
+	return _spatial_env
+
+
+## The PICO spatial mesh manager owned by the environment, when present.
+func _get_pico_mesh_manager() -> Node3D:
+	var env: Node3D = _get_spatial_environment()
+	if env == null or not env.has_method("get_pico_mesh_manager"):
+		return null
+	var mgr_var: Variant = env.call("get_pico_mesh_manager")
+	if mgr_var is Node3D and is_instance_valid(mgr_var as Node3D):
+		return mgr_var as Node3D
+	return null
+
+
+## Starts a guided quick room scan. A negative duration resolves the
+## `mesh_auto_freeze_sec` interaction rule (default 10 s).
+func start_quick_room_scan(duration_sec: float = -1.0) -> Dictionary:
+	var duration: float = duration_sec
+	if duration < 0.0:
+		var mgr: SpatialSettingsManagerScript = get_settings_manager()
+		if mgr != null:
+			var rules: Dictionary = mgr.get_all_rules()
+			var freeze_raw: Variant = rules.get("mesh_auto_freeze_sec", 10.0)
+			if freeze_raw is float or freeze_raw is int:
+				duration = float(freeze_raw)
+	if duration <= 0.0:
+		duration = 10.0
+	var mesh: Node3D = _get_pico_mesh_manager()
+	if mesh == null or not mesh.has_method("start_quick_scan"):
+		return {"ok": false, "duration_sec": duration, "scan_state": "unavailable"}
+	mesh.call("start_quick_scan", duration)
+	var scan_state: String = "scanning"
+	if mesh.has_method("get_scan_state"):
+		scan_state = str(mesh.call("get_scan_state"))
+	var scan_ok: bool = scan_state != "degraded"
+	if scan_ok:
+		_status("Escaneo rápido de habitación: %.0f s (%s)" % [duration, scan_state])
+	else:
+		_status("Escaneo rápido no disponible (PICO Spatial Mesh sin extensión)")
+	return {"ok": scan_ok, "duration_sec": duration, "scan_state": scan_state}
+
+
+## Freezes the live room scan and reports its final coverage.
+func freeze_room_scan() -> Dictionary:
+	var mesh: Node3D = _get_pico_mesh_manager()
+	if mesh == null or not mesh.has_method("freeze_scanning"):
+		return {"ok": false, "scan_state": "unavailable", "coverage_ratio": 0.0}
+	mesh.call("freeze_scanning")
+	var scan_state: String = ""
+	if mesh.has_method("get_scan_state"):
+		scan_state = str(mesh.call("get_scan_state"))
+	var coverage: float = 0.0
+	if mesh.has_method("get_scan_coverage"):
+		var cov_raw: Variant = mesh.call("get_scan_coverage")
+		if cov_raw is float or cov_raw is int:
+			coverage = float(cov_raw)
+	var frozen_ok: bool = scan_state != "degraded"
+	if frozen_ok:
+		_status("Escaneo congelado: %s · cobertura %.0f%%" % [scan_state, coverage * 100.0])
+	return {"ok": frozen_ok, "scan_state": scan_state, "coverage_ratio": coverage}
+
+
+## Stable persistence key for a panel: its scene-graph id when registered.
+func _panel_anchor_key(panel: Node3D) -> String:
+	if panel == null or not is_instance_valid(panel):
+		return ""
+	var key: String = ""
+	if _scene_registry != null:
+		key = _scene_registry.get_node_id(panel)
+	if not key.is_empty():
+		return key
+	return "%s%s" % [ANCHOR_PANEL_KEY_PREFIX, String(panel.name)]
+
+
+## Every panel/volume currently owned by the workspace, including detached
+## panels and generative parts.
+func _anchorable_spatial_nodes() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub, _carousel, _graph, _pads]:
+		var p3d := panel_node as Node3D
+		if p3d != null and is_instance_valid(p3d):
+			out.append(p3d)
+	for det_var in _detached.values():
+		var det_p3d := det_var as Node3D
+		if det_p3d != null and is_instance_valid(det_p3d):
+			out.append(det_p3d)
+	for rec_v in _generative_parts.values():
+		if rec_v is Dictionary:
+			var gn_var: Variant = (rec_v as Dictionary).get("node", null)
+			if gn_var is Node3D and is_instance_valid(gn_var as Node3D):
+				out.append(gn_var as Node3D)
+	return out
+
+
+## Finds an active panel by its persistence key.
+func _find_anchor_panel(key: String) -> Node3D:
+	if key.is_empty():
+		return null
+	for node in _anchorable_spatial_nodes():
+		if _panel_anchor_key(node) == key:
+			return node
+	return null
+
+
+## Persists the anchors of every panel or note currently welded to a surface.
+func save_locked_surface_anchors() -> bool:
+	var env: Node3D = _get_spatial_environment()
+	if env == null or not env.has_method("save_surface_anchors"):
+		return false
+	var anchors: Dictionary = {}
+	for node in _anchorable_spatial_nodes():
+		if not node.has_method("get_placement_state") or not node.has_method("get_surface_anchor_record"):
+			continue
+		var state: String = str(node.call("get_placement_state"))
+		if state != "surface_locked":
+			continue
+		var rec_var: Variant = node.call("get_surface_anchor_record")
+		if not (rec_var is Dictionary):
+			continue
+		var rec: Dictionary = rec_var
+		if rec.is_empty():
+			continue
+		var key: String = _panel_anchor_key(node)
+		if key.is_empty():
+			continue
+		anchors[key] = {
+			"type": "panel",
+			"panel_id": key,
+			"panel_name": String(node.name),
+			"record": rec,
+		}
+	for note in _spatial_notes:
+		if not is_instance_valid(note):
+			continue
+		if not note.has_method("is_surface_locked") or not bool(note.call("is_surface_locked")):
+			continue
+		if not note.has_method("get_anchor_data"):
+			continue
+		var note_rec_var: Variant = note.call("get_anchor_data")
+		if not (note_rec_var is Dictionary):
+			continue
+		var note_rec: Dictionary = note_rec_var
+		var note_key: String = "%s%s" % [ANCHOR_NOTE_KEY_PREFIX, String(note.name)]
+		anchors[note_key] = {
+			"type": "note",
+			"note_id": String(note.name),
+			"record": note_rec,
+		}
+	if anchors.is_empty():
+		return false
+	return bool(env.call("save_surface_anchors", anchors))
+
+
+## Restores every persisted locked surface anchor that matches an active panel
+## or note. Unmatched records stay queued until their panel is recreated.
+func restore_locked_surface_anchors() -> int:
+	var env: Node3D = _get_spatial_environment()
+	if env == null or not env.has_method("load_surface_anchors"):
+		return 0
+	var anchors_var: Variant = env.call("load_surface_anchors")
+	if not (anchors_var is Dictionary):
+		return 0
+	var anchors: Dictionary = anchors_var
+	var restored: int = 0
+	for key_v in anchors.keys():
+		var key: String = str(key_v)
+		var entry_var: Variant = anchors[key_v]
+		if not (entry_var is Dictionary):
+			continue
+		var entry: Dictionary = entry_var
+		var rec_var: Variant = entry.get("record", null)
+		if not (rec_var is Dictionary):
+			continue
+		var rec: Dictionary = rec_var
+		if rec.is_empty():
+			continue
+		var kind: String = str(entry.get("type", "panel"))
+		if kind == "note":
+			if _apply_note_anchor_record(key, rec):
+				restored += 1
+			else:
+				_pending_surface_anchors[key] = entry.duplicate(true)
+			continue
+		var panel: Node3D = _find_anchor_panel(key)
+		if panel != null and panel.has_method("apply_surface_anchor_record"):
+			panel.call("apply_surface_anchor_record", rec)
+			restored += 1
+		else:
+			_pending_surface_anchors[key] = entry.duplicate(true)
+	return restored
+
+
+## Applies a queued anchor record once its panel exists again.
+func _apply_pending_surface_anchor(panel: Node3D) -> void:
+	if panel == null or not is_instance_valid(panel) or _pending_surface_anchors.is_empty():
+		return
+	var key: String = _panel_anchor_key(panel)
+	if key.is_empty() or not _pending_surface_anchors.has(key):
+		return
+	var entry_var: Variant = _pending_surface_anchors.get(key, null)
+	_pending_surface_anchors.erase(key)
+	if not (entry_var is Dictionary):
+		return
+	var rec_var: Variant = (entry_var as Dictionary).get("record", null)
+	if rec_var is Dictionary and panel.has_method("apply_surface_anchor_record"):
+		panel.call("apply_surface_anchor_record", rec_var as Dictionary)
+
+
+func _apply_note_anchor_record(note_key: String, rec: Dictionary) -> bool:
+	var note_id: String = note_key.trim_prefix(ANCHOR_NOTE_KEY_PREFIX)
+	for note in _spatial_notes:
+		if not is_instance_valid(note):
+			continue
+		if String(note.name) != note_id:
+			continue
+		if note.has_method("apply_anchor_data"):
+			note.call("apply_anchor_data", rec)
+			return true
+	return false
+
+
+func _restore_surface_anchors_startup() -> void:
+	if not is_inside_tree():
+		return
+	restore_locked_surface_anchors()
+
+
+## Propagates mesh scanning cadence rules to the PICO spatial mesh manager.
+func _propagate_mesh_scan_rules(rules: Dictionary) -> void:
+	if rules.is_empty() or not rules.has("mesh_scan_query_ms"):
+		return
+	var mesh: Node3D = _get_pico_mesh_manager()
+	if mesh == null or not mesh.has_method("set_query_interval_ms"):
+		return
+	var query_raw: Variant = rules.get("mesh_scan_query_ms", 300)
+	if query_raw is float or query_raw is int:
+		mesh.call("set_query_interval_ms", int(round(float(query_raw))))
+
+
+## Propagates the spatial AI rules (tier / LAN URL) to the SpatialEnvironment and
+## forwards the merged settings + interaction rules (including microgesture and
+## indirect aim keys) to the XRManager.
+func _propagate_spatial_ai_rules(rules: Dictionary) -> void:
+	if rules.is_empty():
+		return
+	var env: Node3D = _get_spatial_environment()
+	if env != null and env.has_method("apply_spatial_ai_rules"):
+		env.call("apply_spatial_ai_rules", rules)
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr != null and xr_mgr.has_method("apply_spatial_settings"):
+		var merged: Dictionary = {}
+		var smgr: SpatialSettingsManagerScript = get_settings_manager()
+		if smgr != null:
+			merged = smgr.get_all_settings()
+			merged.merge(smgr.get_all_rules(), true)
+		merged.merge(rules, true)
+		xr_mgr.call("apply_spatial_settings", merged)
+
+
+func _on_quick_look_spawned(record: Dictionary) -> void:
+	var title: String = str(record.get("title", record.get("source", "Preview")))
+	_status("QuickLook abierto: %s" % title)
+	var node_v: Variant = record.get("node", null)
+	if not (node_v is Node3D) or not is_instance_valid(node_v as Node3D):
+		return
+	var node3d: Node3D = node_v as Node3D
+	var pid: String = str(record.get("preview_id", ""))
+	if pid.is_empty():
+		_generative_counter += 1
+		pid = "quicklook_%d" % _generative_counter
+	var kind: String = "quick_look"
+	if node3d.has_method("set_content_node"):
+		kind = "volume"
+	elif node3d.has_method("is_android_surface_active"):
+		kind = "web"
+	_track_generative_part(pid, node3d, kind, title, ["quicklook", title], {"source": str(record.get("source", "")), "from_quick_look": true})
+
+
+func _on_quick_look_closed(preview_id: String) -> void:
+	_unregister_generative_part(preview_id, false)
+	_status("QuickLook cerrado: %s" % preview_id)
+
+
+func _on_quick_look_pop_out(file_info: Dictionary) -> void:
+	var path_str: String = str(file_info.get("path", file_info.get("source", "")))
+	_status("Pop-out solicitado: %s" % path_str)
+	if not path_str.is_empty() and _studio != null:
+		_studio.visible = true
+		var studio_2d := _find_code_studio_panel()
+		if studio_2d != null and studio_2d.has_method("open_remote_file"):
+			var txt: String = ""
+			if FileAccess.file_exists(path_str):
+				txt = FileAccess.get_file_as_string(path_str)
+			studio_2d.call("open_remote_file", path_str, txt, "", "QuickLook")
+
+
 func _connect_orchestrator_hub_content() -> void:
 	if _orchestrator_hub == null:
 		return
@@ -1076,6 +1867,772 @@ func get_agent_bridge() -> AgentOrchestratorBridgeScript:
 
 func get_mcp_registry() -> McpSpatialAppsRegistryScript:
 	return _mcp_registry
+
+
+func get_scene_registry() -> SpatialSceneRegistryScript:
+	return _scene_registry
+
+
+func get_object_controller() -> SpatialObjectControllerScript:
+	return _object_controller
+
+
+func get_quick_look() -> SpatialQuickLookScript:
+	return _quick_look
+
+
+func get_generative_parts() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for pid in _generative_order:
+		var rec_v: Variant = _generative_parts.get(pid, null)
+		if rec_v is Dictionary:
+			var rec: Dictionary = rec_v as Dictionary
+			var n: Variant = rec.get("node", null)
+			if n is Node3D and is_instance_valid(n as Node3D):
+				out.append({
+					"id": pid,
+					"kind": str(rec.get("kind", "")),
+					"title": str(rec.get("title", "")),
+					"node": n,
+				})
+	return out
+
+
+func clear_generative_parts() -> int:
+	var count: int = 0
+	var ids: Array[String] = _generative_order.duplicate()
+	for pid in ids:
+		if _unregister_generative_part(pid, true):
+			count += 1
+	_generative_parts.clear()
+	_generative_order.clear()
+	return count
+
+
+func get_spatial_scene_snapshot(include_hidden: bool = true) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _scene_registry == null:
+		return {"ok": false, "objects": []}
+	var cam: Camera3D = _active_spatial_camera()
+	var snap: Dictionary = _scene_registry.build_egocentric_snapshot(cam)
+	if include_hidden:
+		var all_objs: Array[Dictionary] = _scene_registry.list_objects(false)
+		var hidden_ids: Array[String] = []
+		for entry in all_objs:
+			if not bool(entry.get("visible", true)):
+				hidden_ids.append(str(entry.get("id", "")))
+		snap["hidden_ids"] = hidden_ids
+	var semantic_surfaces: Array[Dictionary] = []
+	var env: Node3D = _get_spatial_environment()
+	if env != null and env.has_method("get_semantic_surfaces"):
+		var surfaces_var: Variant = env.call("get_semantic_surfaces")
+		if surfaces_var is Array:
+			for surface_var in (surfaces_var as Array):
+				if surface_var is Dictionary:
+					semantic_surfaces.append(surface_var as Dictionary)
+	snap["semantic_surfaces_count"] = semantic_surfaces.size()
+	snap["compact_context"] = _scene_registry.build_compact_llm_context(cam, semantic_surfaces)
+	if env != null and env.has_method("get_unified_semantic_scene_graph"):
+		var unified_graph_var: Variant = env.call("get_unified_semantic_scene_graph")
+		if unified_graph_var is Dictionary:
+			snap["semantic_scene_graph"] = unified_graph_var
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr != null:
+		snap["interaction_modes"] = {
+			"left": str(xr_mgr.get_interaction_mode(0)),
+			"right": str(xr_mgr.get_interaction_mode(1)),
+			"dominant_hand": str(xr_mgr.get_dominant_hand()),
+			"one_handed_mode": bool(xr_mgr.is_one_handed_mode()),
+			"targeting_priority": str(xr_mgr.get_targeting_priority()),
+		}
+	var snap_aim_mode: String = "hand_ray"
+	var snap_micro_enabled: bool = true
+	var snap_mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if snap_mgr != null:
+		snap_aim_mode = snap_mgr.get_string("indirect_aim_mode")
+		snap_micro_enabled = snap_mgr.get_bool("microgestures_enabled")
+	if xr_mgr != null:
+		if xr_mgr.has_method("get_indirect_aim_mode"):
+			snap_aim_mode = str(xr_mgr.call("get_indirect_aim_mode"))
+		if xr_mgr.has_method("is_microgestures_enabled"):
+			snap_micro_enabled = bool(xr_mgr.call("is_microgestures_enabled"))
+	snap["indirect_aim_mode"] = snap_aim_mode
+	snap["microgestures_enabled"] = snap_micro_enabled
+	var mesh: Node3D = _get_pico_mesh_manager()
+	if mesh != null:
+		var room_scan: Dictionary = {"scan_state": "unavailable", "coverage_ratio": 0.0}
+		if mesh.has_method("get_scan_state"):
+			room_scan["scan_state"] = str(mesh.call("get_scan_state"))
+		if mesh.has_method("get_scan_coverage"):
+			var cov_raw: Variant = mesh.call("get_scan_coverage")
+			if cov_raw is float or cov_raw is int:
+				room_scan["coverage_ratio"] = float(cov_raw)
+		if mesh.has_method("get_stats"):
+			var stats_var: Variant = mesh.call("get_stats")
+			if stats_var is Dictionary:
+				room_scan["stats"] = stats_var
+		snap["room_scan"] = room_scan
+	snap["ok"] = true
+	snap["generative_count"] = _generative_parts.size()
+	return snap
+
+
+## Delegates semantic environment inspection to the SpatialEnvironment hybrid
+## AI dispatcher (LAN broker / Gemini grounding / local scene graph fallback).
+func inspect_environment_ai(prompt: String = "", tier: String = "") -> Dictionary:
+	var env: Node3D = _get_spatial_environment()
+	if env == null or not env.has_method("trigger_hybrid_environment_inspect"):
+		return {
+			"ok": false,
+			"tier": tier,
+			"dispatched_async": false,
+			"scene_graph": {},
+			"error": "SpatialEnvironment no disponible",
+		}
+	var result_var: Variant = env.call("trigger_hybrid_environment_inspect", prompt, tier)
+	if result_var is Dictionary:
+		return result_var as Dictionary
+	return {
+		"ok": false,
+		"tier": tier,
+		"dispatched_async": false,
+		"scene_graph": {},
+		"error": "Respuesta inválida de SpatialEnvironment",
+	}
+
+
+## Queries the unified semantic scene graph for objects matching `query`
+## (case-insensitive substring over label/title/name/kind). Empty query returns
+## every node.
+func query_room_objects(query: String = "") -> Dictionary:
+	var env: Node3D = _get_spatial_environment()
+	var graph: Dictionary = {}
+	if env != null and env.has_method("get_unified_semantic_scene_graph"):
+		var graph_var: Variant = env.call("get_unified_semantic_scene_graph")
+		if graph_var is Dictionary:
+			graph = graph_var as Dictionary
+	if graph.is_empty():
+		var snap: Dictionary = get_spatial_scene_snapshot(false)
+		var sg_var: Variant = snap.get("semantic_scene_graph", null)
+		if sg_var is Dictionary:
+			graph = sg_var as Dictionary
+	var nodes: Array = []
+	var nodes_var: Variant = graph.get("nodes", [])
+	if nodes_var is Array:
+		nodes = nodes_var as Array
+	var clean_query: String = query.strip_edges().to_lower()
+	var matches: Array = []
+	for node_var in nodes:
+		if not (node_var is Dictionary):
+			continue
+		var node_d: Dictionary = node_var as Dictionary
+		if clean_query.is_empty() or _room_node_matches(node_d, clean_query):
+			matches.append(node_d)
+	return {
+		"ok": true,
+		"query": clean_query,
+		"count": matches.size(),
+		"total": nodes.size(),
+		"objects": matches,
+		"semantic_scene_graph": {
+			"relations": graph.get("relations", []),
+			"surfaces_count": int(graph.get("surfaces_count", 0)),
+			"tracks_count": int(graph.get("tracks_count", 0)),
+			"tier": str(graph.get("tier", "")),
+			"lan_configured": bool(graph.get("lan_configured", false)),
+			"gemini_configured": bool(graph.get("gemini_configured", false)),
+		},
+	}
+
+
+func _room_node_matches(node_data: Dictionary, query_lower: String) -> bool:
+	for key in ["label", "semantic_label", "title", "name", "kind", "surface_kind", "node_kind", "source"]:
+		if node_data.has(key):
+			var text: String = str(node_data.get(key, "")).to_lower()
+			if not text.is_empty() and text.contains(query_lower):
+				return true
+	return false
+
+
+func manipulate_spatial_object(params: Dictionary) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _object_controller == null:
+		return {"ok": false, "summary": "Controlador espacial no inicializado"}
+	var cam: Camera3D = _active_spatial_camera()
+	var utterance: String = str(params.get("utterance", "")).strip_edges()
+	var anim: bool = bool(params.get("animate", DisplayServer.get_name() != "headless"))
+	var res: Dictionary = {}
+	if not utterance.is_empty() and str(params.get("action", "")).strip_edges().is_empty():
+		res = _object_controller.parse_and_execute_voice(utterance, cam, anim)
+	else:
+		var clean_params: Dictionary = params.duplicate(true)
+		if not clean_params.has("animate"):
+			clean_params["animate"] = anim
+		res = _object_controller.manipulate(clean_params, cam, true)
+	var sum: String = str(res.get("summary", ""))
+	if bool(res.get("ok", false)) and not sum.is_empty():
+		_show_settings_toast("🪄 " + sum)
+	return res
+
+
+func arrange_spatial_workspace(mode: String, params: Dictionary = {}) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	var clean_mode: String = mode.strip_edges().to_lower()
+	if clean_mode == "clear_generative":
+		var removed: int = clear_generative_parts()
+		_show_settings_toast("🧹 %d partes generativas cerradas" % removed)
+		return {"ok": true, "mode": clean_mode, "cleared": removed, "summary": "Partes generativas limpiadas (%d)" % removed}
+	if _object_controller == null:
+		return {"ok": false, "summary": "Controlador espacial no inicializado"}
+	var cam: Camera3D = _active_spatial_camera()
+	var res: Dictionary = _object_controller.arrange_workspace(clean_mode, params, cam)
+	var sum: String = str(res.get("summary", ""))
+	if bool(res.get("ok", false)) and not sum.is_empty():
+		_show_settings_toast("📐 " + sum)
+	return res
+
+
+func undo_spatial_action() -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _object_controller == null:
+		return {"ok": false, "summary": "Controlador espacial no inicializado"}
+	return _object_controller.undo()
+
+
+func redo_spatial_action() -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _object_controller == null:
+		return {"ok": false, "summary": "Controlador espacial no inicializado"}
+	return _object_controller.redo()
+
+
+func render_spatial_part(spec_or_text: Variant, options: Dictionary = {}) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	var parsed: Dictionary = SpatialUiParserScript.parse_spec(spec_or_text)
+	if not bool(parsed.get("ok", false)):
+		return {
+			"ok": false,
+			"error": str(parsed.get("error", "Especificación spatial-ui inválida")),
+			"retry_prompt": str(parsed.get("retry_prompt", "")),
+		}
+	var spec: Dictionary = (parsed.get("spec", {}) as Dictionary).duplicate(true)
+	var part_id: String = str(spec.get("part_id", options.get("part_id", ""))).strip_edges()
+	if part_id.is_empty():
+		_generative_counter += 1
+		part_id = "part_%d" % _generative_counter
+	spec["part_id"] = part_id
+
+	var title: String = str(options.get("title", spec.get("title", "Parte Espacial"))).strip_edges()
+	if title.is_empty():
+		title = "Parte Espacial"
+	var container: String = str(options.get("container", spec.get("container", "window"))).strip_edges().to_lower()
+	if _generative_parts.has(part_id):
+		_unregister_generative_part(part_id, true)
+	_evict_generative_if_needed(part_id)
+
+	var host_3d: Node3D = _get_generative_host()
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+
+	if container == "web":
+		var root_node: Variant = spec.get("root", {})
+		var web_url: String = str(options.get("url", ""))
+		var web_html: String = str(options.get("html", ""))
+		if root_node is Dictionary:
+			var rn: Dictionary = root_node as Dictionary
+			if web_url.is_empty():
+				web_url = str(rn.get("url", ""))
+			if web_html.is_empty():
+				web_html = str(rn.get("html", ""))
+		return open_web_url(web_url, title, web_html)
+
+	if container == "volume":
+		var vol := SpatialVolume3DScript.new()
+		vol.name = "GenVolume_%s" % part_id.replace(".", "_")
+		vol.volume_id = part_id
+		vol.volume_title = title
+		var bounds_v: Variant = spec.get("bounds_m", null)
+		if bounds_v is Vector3:
+			vol.volume_bounds = bounds_v as Vector3
+		elif bounds_v is Array and (bounds_v as Array).size() >= 3:
+			var barr: Array = bounds_v as Array
+			vol.volume_bounds = Vector3(maxf(float(barr[0]), 0.25), maxf(float(barr[1]), 0.25), maxf(float(barr[2]), 0.25))
+		host_3d.add_child(vol)
+		_place_generative_node(vol, _generative_order.size(), str(options.get("placement_hint", "")))
+
+		var vol_scale: float = smgr.get_float("default_volume_scale") if smgr != null else 1.0
+		vol.scale = Vector3.ONE * clampf(vol_scale, 0.4, 2.0)
+
+		var renderer_3d := SpatialVolumeRenderer3DScript.new()
+		renderer_3d.name = "VolumeRenderer3D"
+		vol.add_child(renderer_3d)
+		renderer_3d.set_volume(vol)
+		var built_ok: bool = renderer_3d.render_spec(spec)
+		if renderer_3d.has_signal("callout_clicked"):
+			renderer_3d.callout_clicked.connect(_on_spatial_volume_callout_clicked)
+		if renderer_3d.has_signal("sub_action_triggered"):
+			renderer_3d.sub_action_triggered.connect(_on_spatial_volume_sub_action)
+		if smgr != null and bool(smgr.get_bool("auto_tabletop_snap")):
+			vol.snap_to_tabletop = true
+			vol.snap_to_tabletop_surface()
+		_apply_settings_to_generative_node(vol)
+		_track_generative_part(part_id, vol, "volume", title, [part_id, title, "volumen"], {"container": "volume", "rendered_nodes": renderer_3d.get_rendered_node_count()})
+		_show_settings_toast("🧊 Volumen 3D: %s" % title)
+		return {
+			"ok": built_ok,
+			"part_id": part_id,
+			"container": "volume",
+			"title": title,
+			"rendered_nodes": renderer_3d.get_rendered_node_count(),
+			"node": vol,
+		}
+
+	var panel := PANEL_SCENE.instantiate() as Node3D
+	if panel == null:
+		return {"ok": false, "error": "No se pudo instanciar PANEL_SCENE"}
+	panel.name = "GenPanel_%s" % part_id.replace(".", "_")
+	if panel.get("panel_size") != null:
+		panel.set("panel_size", Vector2(0.88, 0.62))
+	host_3d.add_child(panel)
+	_place_generative_node(panel, _generative_order.size(), str(options.get("placement_hint", "")))
+
+	var content_root: Control = _ensure_panel_content_root(panel)
+	var renderer_2d := SpatialUiRenderer2DScript.new()
+	renderer_2d.name = "SpatialUiRenderer2D"
+	if content_root != null:
+		var margin := MarginContainer.new()
+		margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		margin.add_theme_constant_override("margin_left", 24)
+		margin.add_theme_constant_override("margin_top", 22)
+		margin.add_theme_constant_override("margin_right", 24)
+		margin.add_theme_constant_override("margin_bottom", 22)
+		content_root.add_child(margin)
+		var scroll := ScrollContainer.new()
+		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		margin.add_child(scroll)
+		scroll.add_child(renderer_2d)
+
+	var ok_2d: bool = renderer_2d.render_spec(spec, true)
+	if renderer_2d.has_signal("action_triggered"):
+		renderer_2d.action_triggered.connect(_on_spatial_ui_action_triggered.bind(renderer_2d))
+	if renderer_2d.has_signal("edit_requested"):
+		renderer_2d.edit_requested.connect(_on_spatial_ui_edit_requested.bind(renderer_2d))
+	_apply_settings_to_generative_node(panel)
+	_track_generative_part(part_id, panel, "window", title, [part_id, title, "panel"], {"container": "window", "renderer_2d": renderer_2d})
+	_show_settings_toast("🪟 UI generativa: %s" % title)
+	return {
+		"ok": ok_2d,
+		"part_id": part_id,
+		"container": "window",
+		"title": title,
+		"node": panel,
+		"renderer": renderer_2d,
+	}
+
+
+func preview_any_file(path_or_url: String, options: Dictionary = {}) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	if _quick_look == null:
+		return {"ok": false, "error": "SpatialQuickLook no inicializado"}
+	var target: String = path_or_url.strip_edges()
+	var img_query: String = str(options.get("query", "")).strip_edges()
+	var res: Dictionary = {}
+	if target.is_empty() and not img_query.is_empty():
+		res = _quick_look.search_web_images(img_query, int(options.get("max_results", 8)), options)
+	else:
+		res = _quick_look.preview_file(target, options)
+	return res
+
+
+func show_spatial_map(query: String, options: Dictionary = {}) -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	var clean_query: String = query.strip_edges()
+	var title: String = str(options.get("title", clean_query if not clean_query.is_empty() else "Diorama Topográfico 3D")).strip_edges()
+	_generative_counter += 1
+	var part_id: String = "map_%d" % _generative_counter
+	_evict_generative_if_needed(part_id)
+
+	var host_3d: Node3D = _get_generative_host()
+	var vol := SpatialVolume3DScript.new()
+	vol.name = "GenMapVolume_%d" % _generative_counter
+	vol.volume_id = part_id
+	vol.volume_title = title
+	vol.volume_bounds = Vector3(0.68, 0.44, 0.68)
+	host_3d.add_child(vol)
+	_place_generative_node(vol, _generative_order.size())
+
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	var vol_scale: float = smgr.get_float("default_volume_scale") if smgr != null else 1.0
+	vol.scale = Vector3.ONE * clampf(vol_scale, 0.4, 2.0)
+
+	var diorama := SpatialMapDioramaScript.new()
+	diorama.name = "SpatialMapDiorama"
+	diorama.auto_load_on_ready = false
+	diorama.allow_network = DisplayServer.get_name() != "headless"
+	if not clean_query.is_empty():
+		diorama.place_name = clean_query
+	if options.has("zoom"):
+		diorama.zoom = int(options.get("zoom", 14))
+	vol.set_content_node(diorama, true)
+	diorama.build_offline_demo_diorama()
+	vol.auto_fit_content()
+
+	if DisplayServer.get_name() != "headless":
+		if options.has("lat") and options.has("lon"):
+			diorama.load_coordinates(float(options["lat"]), float(options["lon"]), title)
+		elif not clean_query.is_empty():
+			diorama.load_place(clean_query)
+
+	if smgr != null and bool(smgr.get_bool("auto_tabletop_snap")):
+		vol.snap_to_tabletop = true
+		vol.snap_to_tabletop_surface()
+	_apply_settings_to_generative_node(vol)
+	_track_generative_part(part_id, vol, "volume", title, [part_id, title, clean_query, "mapa", "map"], {"query": clean_query})
+	_show_settings_toast("🗺️ Mapa 3D: %s" % title)
+	return {
+		"ok": true,
+		"part_id": part_id,
+		"title": title,
+		"query": clean_query,
+		"node": vol,
+		"diorama": diorama,
+	}
+
+
+func open_web_url(url: String, title: String = "", html: String = "") -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	_generative_counter += 1
+	var part_id: String = "web_%d" % _generative_counter
+	_evict_generative_if_needed(part_id)
+
+	var panel := SpatialWebPanel3DScript.new()
+	panel.name = "GenWebPanel_%d" % _generative_counter
+	var host_3d: Node3D = _get_generative_host()
+	host_3d.add_child(panel)
+	_place_generative_node(panel, _generative_order.size())
+
+	var clean_url: String = url.strip_edges()
+	var resolved_title: String = title.strip_edges()
+	if not html.strip_edges().is_empty():
+		if resolved_title.is_empty():
+			resolved_title = "HTML Espacial"
+		panel.load_html(html, resolved_title)
+	else:
+		if clean_url.is_empty():
+			clean_url = "https://www.openstreetmap.org"
+		if resolved_title.is_empty():
+			resolved_title = clean_url
+		panel.load_url(clean_url, resolved_title)
+
+	_apply_settings_to_generative_node(panel)
+	_track_generative_part(part_id, panel, "web", resolved_title, [part_id, resolved_title, "web", "navegador"], {"url": clean_url})
+	_show_settings_toast("🌐 Panel Web: %s" % resolved_title)
+	return {
+		"ok": true,
+		"part_id": part_id,
+		"title": resolved_title,
+		"url": clean_url,
+		"android_surface": panel.is_android_surface_active(),
+		"node": panel,
+	}
+
+
+func compile_openscad_part(scad_code: String, title: String = "OpenSCAD 3D") -> Dictionary:
+	if not _spatial_engines_initialized:
+		_init_spatial_ai_engines()
+	var resolved_title: String = title.strip_edges()
+	if resolved_title.is_empty():
+		resolved_title = "OpenSCAD 3D"
+	_generative_counter += 1
+	var part_id: String = "scad_%d" % _generative_counter
+	_evict_generative_if_needed(part_id)
+
+	var host_3d: Node3D = _get_generative_host()
+	var vol := SpatialVolume3DScript.new()
+	vol.name = "GenScadVolume_%d" % _generative_counter
+	vol.volume_id = part_id
+	vol.volume_title = resolved_title
+	host_3d.add_child(vol)
+	_place_generative_node(vol, _generative_order.size())
+
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	var sidecar_url: String = "http://127.0.0.1:4120"
+	if smgr != null:
+		var cfg_url: String = smgr.get_string("openscad_sidecar_url").strip_edges()
+		if not cfg_url.is_empty():
+			sidecar_url = cfg_url
+		vol.scale = Vector3.ONE * clampf(smgr.get_float("default_volume_scale"), 0.4, 2.0)
+
+	var compiled_started: bool = false
+	if not scad_code.strip_edges().is_empty() and DisplayServer.get_name() != "headless":
+		compiled_started = true
+		RuntimeMeshLoaderScript.request_openscad_compile(host_3d, scad_code, sidecar_url, func(res: Dictionary) -> void:
+			if not is_instance_valid(vol):
+				return
+			var n_var: Variant = res.get("node", null)
+			if bool(res.get("ok", false)) and n_var is Node3D:
+				vol.set_content_node(n_var as Node3D, true)
+				_status("🧱 OpenSCAD compilado: %s" % resolved_title)
+			else:
+				_status("⚠ Error OpenSCAD: %s" % str(res.get("error", "")))
+		)
+
+	_apply_settings_to_generative_node(vol)
+	_track_generative_part(part_id, vol, "volume", resolved_title, [part_id, resolved_title, "openscad", "cad"], {"sidecar_url": sidecar_url})
+	_show_settings_toast("🧱 OpenSCAD: %s" % resolved_title)
+	return {
+		"ok": true,
+		"part_id": part_id,
+		"title": resolved_title,
+		"sidecar_url": sidecar_url,
+		"compile_dispatched": compiled_started,
+		"node": vol,
+	}
+
+
+func _ensure_panel_content_root(panel: Node3D) -> Control:
+	if panel == null:
+		return null
+	var viewport := panel.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return null
+	var existing := viewport.get_node_or_null("Content") as Control
+	if existing != null:
+		return existing
+	var content := Control.new()
+	content.name = "Content"
+	viewport.add_child(content)
+	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	viewport.move_child(content, 0)
+	var panel_root := viewport.get_node_or_null("PanelRoot") as Control
+	if panel_root != null:
+		content.theme = panel_root.theme
+	var demo := viewport.get_node_or_null("PanelRoot/Margin") as Control
+	if demo != null:
+		demo.visible = false
+	return content
+
+
+## Distance used for generative placement. Keeps generated panels/volumes out
+## of the 0.50 m – 0.80 m direct/indirect hysteresis band.
+func _resolve_generative_distance(requested_m: float, prefer_direct: bool) -> float:
+	var distance: float = requested_m
+	if prefer_direct:
+		distance = clampf(distance, GENERATIVE_PLACE_DIRECT_MIN_M, GENERATIVE_PLACE_DIRECT_M)
+		return distance
+	distance = maxf(distance, GENERATIVE_PLACE_MIN_M)
+	if distance > GENERATIVE_PLACE_BAND_MIN_M and distance < GENERATIVE_PLACE_BAND_MAX_M:
+		distance = GENERATIVE_PLACE_MIN_M
+	return distance
+
+
+func _place_generative_node(node: Node3D, slot_idx: int, placement_hint: String = "") -> void:
+	if node == null:
+		return
+	var cam: Camera3D = _active_spatial_camera()
+	var origin: Vector3 = Vector3(0.0, 1.38, 0.0)
+	var forward: Vector3 = Vector3(0.0, 0.0, -1.0)
+	if cam != null and is_instance_valid(cam):
+		origin = cam.global_position
+		forward = -cam.global_basis.z
+		forward.y = 0.0
+		if forward.length_squared() < 0.0001:
+			forward = Vector3(0.0, 0.0, -1.0)
+		else:
+			forward = forward.normalized()
+	var hint: String = placement_hint.strip_edges().to_lower()
+	if hint.is_empty() and node.has_meta("placement_hint"):
+		hint = str(node.get_meta("placement_hint", "")).strip_edges().to_lower()
+	var prefer_direct: bool = hint == "near" or hint == "direct" or hint == "reach" or hint == "hand" or hint == "cerca"
+	var place_distance: float = _resolve_generative_distance(GENERATIVE_PLACE_DEFAULT_M, prefer_direct)
+	var step_idx: int = slot_idx % 5
+	var offset_i: int = step_idx - 2
+	var angle_rad: float = deg_to_rad(float(offset_i) * 20.0)
+	var rot_dir: Vector3 = forward.rotated(Vector3.UP, angle_rad)
+	var pos: Vector3 = origin + rot_dir * place_distance
+	pos.y = origin.y - 0.08 + float(slot_idx / 5) * 0.16
+	node.global_position = pos
+	var to_user: Vector3 = origin - pos
+	to_user.y = 0.0
+	if to_user.length_squared() > 0.0001:
+		node.rotation = Vector3(0.0, atan2(to_user.x, to_user.z), 0.0)
+	# Ambient parts also orbit back into the gaze arc when the user turns away.
+	node.set_meta("face_orbit", true)
+
+
+func _track_generative_part(part_id: String, node: Node3D, kind: String, title: String, aliases: Array = [], extra: Dictionary = {}) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	_generative_parts[part_id] = {
+		"id": part_id,
+		"node": node,
+		"kind": kind,
+		"title": title,
+		"extra": extra.duplicate(true),
+	}
+	if not _generative_order.has(part_id):
+		_generative_order.append(part_id)
+	if _scene_registry != null:
+		_scene_registry.register_object(part_id, node, kind, title, aliases, extra)
+	if node.has_signal("placement_state_changed") and not node.is_connected("placement_state_changed", _on_panel_placement_state_changed):
+		node.connect("placement_state_changed", _on_panel_placement_state_changed)
+	if node.has_signal("close_requested") and not node.is_connected("close_requested", _on_generative_part_close_requested.bind(part_id)):
+		node.connect("close_requested", _on_generative_part_close_requested.bind(part_id))
+	if node.has_signal("panel_focused") and not node.is_connected("panel_focused", _on_panel_focused):
+		node.connect("panel_focused", _on_panel_focused)
+	if node.has_signal("volume_focused") and not node.is_connected("volume_focused", _on_panel_focused):
+		node.connect("volume_focused", _on_panel_focused)
+	_apply_pending_surface_anchor(node)
+
+
+func _unregister_generative_part(part_id: String, free_node: bool) -> bool:
+	var existed: bool = _generative_parts.has(part_id)
+	var rec_v: Variant = _generative_parts.get(part_id, null)
+	_generative_parts.erase(part_id)
+	_generative_order.erase(part_id)
+	if _scene_registry != null:
+		_scene_registry.unregister_object(part_id)
+	if free_node and rec_v is Dictionary:
+		var node_v: Variant = (rec_v as Dictionary).get("node", null)
+		if node_v is Node and is_instance_valid(node_v as Node):
+			(node_v as Node).queue_free()
+	return existed
+
+
+func _is_part_pinned(part_id: String) -> bool:
+	var rec_v: Variant = _generative_parts.get(part_id, null)
+	if not (rec_v is Dictionary):
+		return false
+	var node_v: Variant = (rec_v as Dictionary).get("node", null)
+	if node_v is Node and is_instance_valid(node_v as Node):
+		var node: Node = node_v as Node
+		if node.has_method("is_pinned"):
+			return bool(node.call("is_pinned"))
+		if node.has_meta("pinned"):
+			return bool(node.get_meta("pinned", false))
+	return false
+
+
+func _evict_generative_if_needed(incoming_id: String) -> void:
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	var limit: int = 8
+	if smgr != null:
+		limit = clampi(int(round(smgr.get_float("max_generative_parts"))), 1, 20)
+	var safety: int = 32
+	while _generative_order.size() >= limit and safety > 0:
+		safety -= 1
+		var candidate: String = ""
+		for pid in _generative_order:
+			if pid == incoming_id:
+				continue
+			if not _is_part_pinned(pid):
+				candidate = pid
+				break
+		if candidate.is_empty():
+			break
+		_unregister_generative_part(candidate, true)
+
+
+func _on_generative_part_close_requested(part_id: String) -> void:
+	_unregister_generative_part(part_id, true)
+
+
+func _apply_settings_to_generative_node(node: Node3D) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	if smgr == null:
+		return
+	if node.has_method("apply_spatial_settings"):
+		node.call("apply_spatial_settings", smgr.get_all_settings())
+	if node.has_method("apply_interaction_rules"):
+		node.call("apply_interaction_rules", smgr.get_all_rules())
+
+
+func _on_spatial_ui_action_triggered(part_id: String, action: Dictionary, collected_values: Dictionary, renderer_node: Variant) -> void:
+	var act_type: String = str(action.get("type", "callback")).strip_edges().to_lower()
+	match act_type:
+		"dismiss":
+			_unregister_generative_part(part_id, true)
+			return
+		"workspace_action":
+			var act_name: String = str(action.get("action", action.get("event", "")))
+			if act_name == "arrange":
+				arrange_spatial_workspace(str(action.get("mode", "arc")), action)
+			elif _object_controller != null:
+				manipulate_spatial_object(action)
+			else:
+				_on_workspace_action_requested(act_name, action)
+			return
+		"patch_live_json":
+			var patch_obj: Variant = action.get("patch", action)
+			patch_live_interaction_json(patch_obj, "ui", "spatial_ui:%s" % part_id)
+			return
+		"open_file":
+			preview_any_file(str(action.get("path", "")), action)
+			return
+		"open_url":
+			open_web_url(str(action.get("url", "")), str(action.get("title", "")))
+			return
+
+	var ev_name: String = str(action.get("event", "action"))
+	if renderer_node != null and is_instance_valid(renderer_node) and renderer_node.has_method("freeze_snapshot"):
+		renderer_node.call("freeze_snapshot", ev_name)
+	var pairs: Array[String] = []
+	for k in collected_values.keys():
+		pairs.append("%s: %s" % [str(k), str(collected_values[k])])
+	var summary_msg: String = ("Responded with: %s" % ", ".join(pairs)) if not pairs.is_empty() else ("Pressed: %s" % ev_name)
+	_status("🧩 %s -> %s" % [part_id, summary_msg])
+	var t2d: Node = _find_transcript_2d()
+	if t2d != null and t2d.has_method("get_gpt_live_client"):
+		var client: Variant = t2d.call("get_gpt_live_client")
+		if client != null and client.has_method("is_live_connected") and bool(client.call("is_live_connected")):
+			if client.has_method("send_text_turn"):
+				client.call("send_text_turn", "[UI %s] %s" % [part_id, summary_msg])
+
+
+func _on_spatial_ui_edit_requested(part_id: String, _prior_spec: Dictionary, renderer_node: Variant) -> void:
+	if renderer_node != null and is_instance_valid(renderer_node) and renderer_node.has_method("unfreeze"):
+		renderer_node.call("unfreeze")
+	_status("✎ Editando %s" % part_id)
+
+
+func _on_spatial_volume_callout_clicked(part_id: String, callout_id: String, payload: Dictionary) -> void:
+	var lbl: String = str(payload.get("label", callout_id))
+	_show_settings_toast("📍 %s · %s" % [part_id, lbl])
+
+
+func _on_spatial_volume_sub_action(part_id: String, action: Dictionary) -> void:
+	_on_spatial_ui_action_triggered(part_id, action, {}, null)
+
+
+func get_spatial_ui_parser() -> GDScript:
+	return SpatialUiParserScript
+
+
+func get_spatial_ui_renderer_script() -> GDScript:
+	return SpatialUiRenderer2DScript
+
+
+func get_spatial_volume_renderer_script() -> GDScript:
+	return SpatialVolumeRenderer3DScript
+
+
+func get_runtime_mesh_loader_script() -> GDScript:
+	return RuntimeMeshLoaderScript
+
+
+func get_spatial_map_diorama_script() -> GDScript:
+	return SpatialMapDioramaScript
 
 
 func get_orchestrator_hub_panel() -> Node3D:
@@ -1628,6 +3185,11 @@ func _on_bridge_task_completed_for_viewers(task: Dictionary) -> void:
 			String(task.get("role", "")),
 			String(task.get("stage", "OK")),
 		])
+	var ui_specs_v: Variant = task.get("spatial_ui_specs", [])
+	if ui_specs_v is Array:
+		for spec_item in (ui_specs_v as Array):
+			if spec_item is Dictionary and not (spec_item as Dictionary).is_empty():
+				render_spatial_part(spec_item)
 
 
 func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dictionary, transcript_panel: Node) -> void:
@@ -1676,6 +3238,27 @@ func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dicti
 			elif action_str == "toggle_panel":
 				_on_workspace_action_requested("toggle_panel", arguments)
 				tool_result = {"ok": true, "action": "toggle_panel"}
+			elif action_str == "scan_room_quick":
+				var scan_duration: float = -1.0
+				var scan_dur_raw: Variant = arguments.get("duration_sec", -1.0)
+				if scan_dur_raw is float or scan_dur_raw is int:
+					scan_duration = float(scan_dur_raw)
+				tool_result = start_quick_room_scan(scan_duration)
+				tool_result["action"] = "scan_room_quick"
+			elif action_str == "freeze_room_scan":
+				tool_result = freeze_room_scan()
+				tool_result["action"] = "freeze_room_scan"
+			elif action_str == "inspect_environment":
+				var inspect_prompt: String = String(arguments.get("query", arguments.get("prompt", "")))
+				var inspect_tier: String = String(arguments.get("tier", ""))
+				tool_result = inspect_environment_ai(inspect_prompt, inspect_tier)
+				tool_result["action"] = "inspect_environment"
+				_status("Inspección IA del entorno (%s)" % String(tool_result.get("tier", "")))
+			elif action_str == "query_room_objects":
+				var room_query: String = String(arguments.get("query", ""))
+				tool_result = query_room_objects(room_query)
+				tool_result["action"] = "query_room_objects"
+				_status("Consulta sala: %d objetos" % int(tool_result.get("count", 0)))
 		"adjust_settings":
 			var dedup_hit: Dictionary = _consume_voice_settings_dedup(arguments)
 			if not dedup_hit.is_empty():
@@ -1701,6 +3284,32 @@ func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dicti
 		"patch_live_interaction_json":
 			var patch_reason: String = str(arguments.get("reason", "Ajuste GPT Live"))
 			tool_result = patch_live_interaction_json(arguments, "model", patch_reason)
+		"get_spatial_scene":
+			var include_hidden: bool = bool(arguments.get("include_hidden", true))
+			tool_result = get_spatial_scene_snapshot(include_hidden)
+		"manipulate_spatial_object":
+			tool_result = manipulate_spatial_object(arguments)
+		"arrange_workspace":
+			var arrange_mode: String = str(arguments.get("mode", "arc"))
+			tool_result = arrange_spatial_workspace(arrange_mode, arguments)
+		"render_spatial_part":
+			var spec_input: Variant = arguments.get("spec", arguments.get("spec_json", arguments))
+			tool_result = render_spatial_part(spec_input, arguments)
+		"preview_file":
+			var path_arg: String = str(arguments.get("path_or_url", arguments.get("file_path", "")))
+			tool_result = preview_any_file(path_arg, arguments)
+		"show_map":
+			var map_query: String = str(arguments.get("query", ""))
+			tool_result = show_spatial_map(map_query, arguments)
+		"open_web_url":
+			var web_url: String = str(arguments.get("url", ""))
+			var web_title: String = str(arguments.get("title", ""))
+			var web_html: String = str(arguments.get("html", ""))
+			tool_result = open_web_url(web_url, web_title, web_html)
+		"compile_openscad":
+			var scad_code: String = str(arguments.get("scad_code", ""))
+			var scad_title: String = str(arguments.get("title", "OpenSCAD 3D"))
+			tool_result = compile_openscad_part(scad_code, scad_title)
 
 	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 		var client: Variant = transcript_panel.call("get_gpt_live_client")
@@ -1743,8 +3352,30 @@ func _apply_persisted_spatial_settings_startup() -> void:
 	var mgr: SpatialSettingsManagerScript = get_settings_manager()
 	if mgr == null:
 		return
+	_connect_settings_manager_signal(mgr)
 	_apply_all_spatial_settings(mgr.get_all_settings(), PackedStringArray())
 	_apply_live_rules_to_panels(mgr.get_all_rules())
+
+
+## Fallback wiring for the settings manager signal: XRManager already forwards
+## `settings_changed` as `spatial_settings_changed`, so connect only once and
+## only when that forwarding path is missing.
+func _connect_settings_manager_signal(mgr: SpatialSettingsManagerScript) -> void:
+	if mgr == null or not mgr.has_signal("settings_changed"):
+		return
+	if mgr.is_connected("settings_changed", _on_settings_manager_changed):
+		return
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	if xr_mgr != null and xr_mgr.has_signal("spatial_settings_changed"):
+		return
+	mgr.connect("settings_changed", _on_settings_manager_changed)
+
+
+func _on_settings_manager_changed(changed_keys: PackedStringArray, snapshot: Dictionary) -> void:
+	_apply_all_spatial_settings(snapshot, changed_keys)
+	var mgr: SpatialSettingsManagerScript = get_settings_manager()
+	if mgr != null:
+		_apply_live_rules_to_panels(mgr.get_all_rules())
 
 
 func _on_xr_spatial_settings_changed(changed_keys: PackedStringArray, snapshot: Dictionary) -> void:
@@ -1835,6 +3466,12 @@ func _sync_gauge_update_to_live_model(changed_keys: PackedStringArray, document:
 func _apply_live_rules_to_panels(rules: Dictionary) -> void:
 	if rules.is_empty():
 		return
+	_propagate_mesh_scan_rules(rules)
+	_propagate_spatial_ai_rules(rules)
+	if _quick_look != null and rules.has("openscad_sidecar_url"):
+		var sidecar_s: String = str(rules.get("openscad_sidecar_url", "")).strip_edges()
+		if not sidecar_s.is_empty():
+			_quick_look.set_sidecar_url(sidecar_s)
 	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub]:
 		var p3d := panel_node as Node3D
 		if p3d != null and is_instance_valid(p3d) and p3d.has_method("apply_interaction_rules"):
@@ -1843,10 +3480,28 @@ func _apply_live_rules_to_panels(rules: Dictionary) -> void:
 		var det_p3d := det_var as Node3D
 		if det_p3d != null and is_instance_valid(det_p3d) and det_p3d.has_method("apply_interaction_rules"):
 			det_p3d.call("apply_interaction_rules", rules)
+	for rec_v in _generative_parts.values():
+		if rec_v is Dictionary:
+			var gn_var: Variant = (rec_v as Dictionary).get("node", null)
+			if gn_var is Node3D and is_instance_valid(gn_var as Node3D) and (gn_var as Node3D).has_method("apply_interaction_rules"):
+				(gn_var as Node3D).call("apply_interaction_rules", rules)
 
 
 func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStringArray = PackedStringArray()) -> void:
 	SpatialAudioScript.apply_settings(settings)
+
+	var settings_mgr: SpatialSettingsManagerScript = get_settings_manager()
+	var all_rules: Dictionary = settings_mgr.get_all_rules() if settings_mgr != null else {}
+	var merged: Dictionary = all_rules.duplicate(true)
+	for key in settings.keys():
+		merged[key] = settings[key]
+	var xr_sync: XRManagerScript = _get_xr_manager()
+	if xr_sync != null and xr_sync.has_method("apply_spatial_settings"):
+		xr_sync.call("apply_spatial_settings", merged)
+	_propagate_mesh_scan_rules(all_rules)
+	var env_rules: Node3D = _get_spatial_environment()
+	if env_rules != null and env_rules.has_method("apply_spatial_ai_rules"):
+		env_rules.call("apply_spatial_ai_rules", all_rules)
 
 	if settings.has("reduced_motion"):
 		var rm: bool = bool(settings.get("reduced_motion", false))
@@ -1863,6 +3518,11 @@ func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStrin
 		var det_p3d := det_var as Node3D
 		if det_p3d != null and is_instance_valid(det_p3d) and det_p3d.has_method("apply_spatial_settings"):
 			det_p3d.call("apply_spatial_settings", settings)
+	for rec_v in _generative_parts.values():
+		if rec_v is Dictionary:
+			var gn_var: Variant = (rec_v as Dictionary).get("node", null)
+			if gn_var is Node3D and is_instance_valid(gn_var as Node3D) and (gn_var as Node3D).has_method("apply_spatial_settings"):
+				(gn_var as Node3D).call("apply_spatial_settings", settings)
 
 	var t2d: Node = _find_transcript_2d()
 	if t2d != null and t2d.has_method("get_audio_capture"):
@@ -1954,6 +3614,17 @@ func apply_structured_settings_tool(arguments: Dictionary) -> Dictionary:
 func _on_gpt_live_user_transcript(text: String, transcript_panel: Node) -> void:
 	var res: Dictionary = apply_voice_settings_command(text, "gpt_live_transcript")
 	if not bool(res.get("handled", false)):
+		if SpatialObjectControllerScript.looks_like_spatial_command(text):
+			var sp_res: Dictionary = manipulate_spatial_object({"utterance": text})
+			if bool(sp_res.get("ok", false)):
+				var sp_summary: String = str(sp_res.get("summary", ""))
+				if transcript_panel != null and transcript_panel.has_method("append_log") and not sp_summary.is_empty():
+					transcript_panel.call("append_log", "🪄 " + sp_summary)
+				if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
+					var sp_client: Variant = transcript_panel.call("get_gpt_live_client")
+					if sp_client != null and sp_client.has_method("get_protocol_mode_name") and str(sp_client.call("get_protocol_mode_name")) == "live_sessions":
+						if sp_client.has_method("send_tool_output"):
+							sp_client.call("send_tool_output", "", "Acción espacial ejecutada en el visor: %s." % sp_summary)
 		return
 	var summary: String = str(res.get("summary", ""))
 	_last_voice_settings_exec = {

@@ -51,3 +51,7 @@ openxr/extensions/spatial_entity/enable_spatial_anchors=false
 openxr/extensions/spatial_entity/enable_persistent_anchors=false
 openxr/extensions/spatial_entity/enable_builtin_anchor_detection=false
 shaders/enabled=true
+
+[physics]
+
+3d/physics_engine="Jolt Physics"

@@ -47,6 +47,8 @@ extends Node3D
 
 signal note_moved(note: Node3D)
 
+const FaceUserScript := preload("res://scripts/xr/spatial_face_user.gd")
+const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const NOTE_WIDTH := 0.24
 const NOTE_HEIGHT := 0.18
 const DIRECT_GRAB_RADIUS := 0.14
@@ -59,6 +61,13 @@ const LABEL_OUTLINE_SIZE := 6
 const LABEL_TEXT_COLOR := Color(0.13, 0.11, 0.07, 1.0)
 const LABEL_OUTLINE_COLOR := Color(1.0, 0.98, 0.9, 1.0)
 
+# Magnetic surface snap for notes: same dwell/hysteresis semantics as panels.
+const SNAP_CAPTURE_M := 0.10
+const SNAP_DETACH_M := 0.22
+const SNAP_DWELL_SEC := 0.15
+const SNAP_OFFSET_M := 0.018
+const SNAP_DETACH_ANGLE_DEG := 30.0
+
 @export var note_text: String = "":
 	set(value):
 		note_text = value
@@ -68,6 +77,9 @@ const LABEL_OUTLINE_COLOR := Color(1.0, 0.98, 0.9, 1.0)
 	set(value):
 		note_color = value
 		_refresh_material()
+
+const PINCH_DRAG_THRESHOLD_M := 0.022
+const SINGLE_DRAG_DEADZONE_M := 0.012
 
 var _card: MeshInstance3D
 var _card_material: StandardMaterial3D
@@ -83,6 +95,24 @@ var _drag_depth := 0.0
 var _drag_offset := Vector3.ZERO
 var _direct_grab := false
 var _drag_via_pinch := false
+var _pending_pinch_hand: int = -1
+var _pending_pinch_start := Vector3.ZERO
+var _pending_pinch_hit := {}
+var _pending_pinch_direct := false
+var _pending_pinch_depth := 0.0
+var _single_drag_unlocked := false
+var _single_drag_start_point := Vector3.ZERO
+var _face_orbit_timer := 0.0
+var _surface_locked := false
+var _snap_candidate := false
+var _snap_dwell_timer := 0.0
+var _snap_sound_armed := true
+var _snap_suppress_until_ms := 0
+var _locked_surface_pos := Vector3.ZERO
+var _locked_surface_normal := Vector3.UP
+var _locked_note_pos := Vector3.ZERO
+var _locked_yaw := 0.0
+var _locked_grab_dir := Vector3.ZERO
 
 
 func _ready() -> void:
@@ -103,6 +133,8 @@ func _notification(what: int) -> void:
 			_drag_hand = -1
 			_direct_grab = false
 			_drag_via_pinch = false
+			_pending_pinch_hand = -1
+			_single_drag_unlocked = false
 			_highlight_border(false)
 
 
@@ -129,28 +161,48 @@ func _setup_collider() -> void:
 
 
 func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return
+	# A note snapped to a wall or table pauses SpatialFaceUser: the surface
+	# owns its orientation now.
+	if not _dragging and not _surface_locked:
+		var cam := FaceUserScript.camera_for(self)
+		if cam != null:
+			FaceUserScript.smooth_yaw(self, cam, delta, FaceUserScript.DEFAULT_FOLLOW_SPEED)
+			_face_orbit_timer = FaceUserScript.keep_in_view(self, cam, delta, _face_orbit_timer, has_meta("face_orbit"))
 	var xr := _get_xr_manager()
 	if xr == null:
 		return
-	if not is_visible_in_tree():
-		return
 	if not _dragging:
-		for hand: int in [0, 1]:
-			var via_grip := bool(xr.call("can_claim_grip", hand, self))
-			var via_pinch := (not via_grip) and xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("can_claim_pinch") and bool(xr.call("can_claim_pinch", hand, self))
-			if via_grip or via_pinch:
-				var hit := _detect_grab_hit(xr, hand)
-				if not hit.is_empty():
-					var claimed := bool(xr.call("claim_pinch", hand, self)) if via_pinch else bool(xr.call("claim_grip", hand, self))
-					if claimed:
-						_dragging = true
-						_drag_hand = hand
-						_drag_via_pinch = via_pinch
-						_direct_grab = bool(hit.get("direct", false))
-						_drag_depth = float(hit.get("depth", 0.0))
-						var grab_pos: Vector3 = hit["position"]
-						_drag_offset = global_position - grab_pos
-						_highlight_border(true)
+		if _pending_pinch_hand >= 0:
+			var ph: int = _pending_pinch_hand
+			if not bool(xr.call("is_trigger_pressed", ph)):
+				_pending_pinch_hand = -1
+			else:
+				var cur_pt: Vector3 = _current_note_pinch_point(xr, ph, _pending_pinch_direct, _pending_pinch_depth)
+				var drag_thresh: float = PINCH_DRAG_THRESHOLD_M
+				if xr.has_method("get_pinch_drag_threshold_m"):
+					drag_thresh = float(xr.call("get_pinch_drag_threshold_m"))
+				if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and bool(xr.call("can_claim_pinch", ph, self)):
+					_begin_note_drag(xr, ph, _pending_pinch_hit, true)
+					_pending_pinch_hand = -1
+					return
+		else:
+			for hand: int in [0, 1]:
+				var via_grip: bool = xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))
+				if via_grip:
+					var grip_hit := _detect_grab_hit(xr, hand)
+					if not grip_hit.is_empty() and _begin_note_drag(xr, hand, grip_hit, false):
+						break
+				var can_pinch: bool = xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("can_claim_pinch_press") and bool(xr.call("can_claim_pinch_press", hand, self))
+				if can_pinch:
+					var pinch_hit := _detect_grab_hit(xr, hand)
+					if not pinch_hit.is_empty():
+						_pending_pinch_hand = hand
+						_pending_pinch_hit = pinch_hit
+						_pending_pinch_direct = bool(pinch_hit.get("direct", false))
+						_pending_pinch_depth = float(pinch_hit.get("depth", 0.0))
+						_pending_pinch_start = _current_note_pinch_point(xr, hand, _pending_pinch_direct, _pending_pinch_depth)
 						break
 		return
 
@@ -161,23 +213,48 @@ func _process(delta: float) -> void:
 		_drag_hand = -1
 		_direct_grab = false
 		_drag_via_pinch = false
+		_single_drag_unlocked = false
 		_highlight_border(false)
+		if _snap_candidate or _surface_locked:
+			_lock_note_surface()
+		else:
+			_surface_locked = false
+			set_meta("surface_locked", false)
+		set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
 		note_moved.emit(self)
 		return
 
 	var target_pos := global_position
+	var raw_point := Vector3.ZERO
 	if _direct_grab and xr.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = xr.call("get_hand_grab_point", _drag_hand)
 		if bool(grab_info.get("active", false)):
-			target_pos = (grab_info["position"] as Vector3) + _drag_offset
+			raw_point = grab_info["position"] as Vector3
+			target_pos = raw_point + _drag_offset
 	else:
 		var origin: Vector3 = xr.call("get_aim_origin", _drag_hand)
 		var dir: Vector3 = xr.call("get_aim_direction", _drag_hand)
 		if dir.length_squared() > 0.0001:
-			target_pos = origin + dir.normalized() * _drag_depth + _drag_offset
+			raw_point = origin + dir.normalized() * _drag_depth
+			target_pos = raw_point + _drag_offset
+
+	if not _surface_locked and not _single_drag_unlocked and raw_point != Vector3.ZERO:
+		if raw_point.distance_to(_single_drag_start_point) < SINGLE_DRAG_DEADZONE_M:
+			return
+		_single_drag_unlocked = true
+		_drag_offset = global_position - raw_point
+		target_pos = global_position
+
+	# A locked note stays welded until the drag leaves the detach cone.
+	if _surface_locked:
+		if not _should_detach_note(target_pos):
+			global_position = _locked_note_pos
+			rotation.y = _locked_yaw
+			return
+		_unlock_surface_internal()
 
 	var snapped := false
-	if get_world_3d() != null:
+	if get_world_3d() != null and Time.get_ticks_msec() >= _snap_suppress_until_ms:
 		var origin: Vector3 = xr.call("get_aim_origin", _drag_hand)
 		var dir: Vector3 = xr.call("get_aim_direction", _drag_hand)
 		if dir.length_squared() > 0.0001 and origin != Vector3.ZERO:
@@ -188,13 +265,35 @@ func _process(delta: float) -> void:
 			if not room_hit.is_empty():
 				var hp: Vector3 = room_hit["position"]
 				var hn: Vector3 = (room_hit["normal"] as Vector3).normalized()
-				if origin.distance_to(hp) <= origin.distance_to(target_pos) + 0.03:
-					target_pos = hp + hn * 0.02
-					if absf(hn.y) < 0.35 and (hn.x * hn.x + hn.z * hn.z) > 0.01:
-						rotation.y = lerp_angle(rotation.y, atan2(hn.x, hn.z), delta * 10.0)
-						snapped = true
+				var is_wall: bool = absf(hn.y) <= 0.5 and (hn.x * hn.x + hn.z * hn.z) > 0.01
+				var is_table: bool = hn.y >= 0.85
+				var plane_distance: float = absf((target_pos - hp).dot(hn))
+				if (is_wall or is_table) and plane_distance <= SNAP_CAPTURE_M:
+					_snap_dwell_timer += delta
+					if _snap_dwell_timer >= SNAP_DWELL_SEC:
+						_snap_candidate = true
+						_locked_surface_pos = hp
+						_locked_surface_normal = hn
+						target_pos = hp + hn * SNAP_OFFSET_M
+						if is_wall:
+							_locked_yaw = atan2(hn.x, hn.z)
+							rotation.y = _locked_yaw
+							snapped = true
+						else:
+							rotation.x = 0.0
+							rotation.z = 0.0
+						if _snap_sound_armed:
+							_snap_sound_armed = false
+							_play_snap_sound(target_pos)
+				else:
+					_reset_snap_candidate()
+			else:
+				_reset_snap_candidate()
 
 	global_position = target_pos
+	if _snap_candidate:
+		_locked_note_pos = global_position
+		_locked_yaw = rotation.y
 	if not snapped:
 		var cam := get_viewport().get_camera_3d()
 		if cam != null:
@@ -202,6 +301,75 @@ func _process(delta: float) -> void:
 			to_cam.y = 0.0
 			if to_cam.length_squared() > 0.02:
 				rotation.y = lerp_angle(rotation.y, atan2(to_cam.x, to_cam.z), delta * 8.0)
+
+
+## True once the dragged pose leaves the detach hysteresis of the anchored
+## surface (0.22 m off the plane or more than 30 degrees of rotation).
+func _should_detach_note(target_pos: Vector3) -> bool:
+	var dist_from_plane: float = absf((target_pos - _locked_surface_pos).dot(_locked_surface_normal))
+	if dist_from_plane > SNAP_DETACH_M:
+		return true
+	var dir_now: Vector3 = target_pos - _locked_note_pos
+	var start_flat: Vector3 = _locked_grab_dir - _locked_surface_normal * _locked_grab_dir.dot(_locked_surface_normal)
+	var now_flat: Vector3 = dir_now - _locked_surface_normal * dir_now.dot(_locked_surface_normal)
+	if start_flat.length_squared() > 0.0004 and now_flat.length_squared() > 0.0004:
+		var angle: float = start_flat.normalized().angle_to(now_flat.normalized())
+		if angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
+			return true
+	return false
+
+
+func _lock_note_surface() -> void:
+	_surface_locked = true
+	_snap_candidate = true
+	_locked_note_pos = global_position
+	if _locked_surface_normal.y >= 0.85:
+		rotation.x = 0.0
+		rotation.z = 0.0
+	_locked_yaw = rotation.y
+	set_meta("surface_locked", true)
+	set_meta("surface_locked_normal", _locked_surface_normal)
+	set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
+
+
+func _unlock_surface_internal() -> void:
+	_surface_locked = false
+	_snap_candidate = false
+	_snap_dwell_timer = 0.0
+	_snap_sound_armed = true
+	_snap_suppress_until_ms = Time.get_ticks_msec() + 400
+	set_meta("surface_locked", false)
+
+
+func _reset_snap_candidate() -> void:
+	_snap_dwell_timer = 0.0
+	_snap_candidate = false
+	_snap_sound_armed = true
+
+
+func _play_snap_sound(at_pos: Vector3) -> void:
+	var audio: Object = SpatialAudioScript.new()
+	if audio != null and audio.has_method("play_snap_lock"):
+		audio.call("play_snap_lock", get_tree(), at_pos)
+		if audio is Node:
+			(audio as Node).free()
+		return
+	if audio is Node:
+		(audio as Node).free()
+	SpatialAudioScript.play_grab(get_tree(), at_pos)
+
+
+## True while the note is welded to a wall or a table surface.
+func is_surface_locked() -> bool:
+	return _surface_locked
+
+
+## Releases the surface lock so idle facing resumes.
+func unlock_surface() -> void:
+	if not _surface_locked:
+		return
+	_unlock_surface_internal()
+	set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
 
 
 func is_dragging() -> bool:
@@ -217,6 +385,44 @@ func _get_xr_manager() -> Node:
 	return _xr_manager
 
 
+func _current_note_pinch_point(xr: Node, hand: int, direct: bool, depth: float) -> Vector3:
+	if direct and xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				return gp
+	var origin: Vector3 = xr.call("get_aim_origin", hand)
+	var dir: Vector3 = xr.call("get_aim_direction", hand)
+	if dir.length_squared() > 0.0001:
+		return origin + dir.normalized() * depth
+	return origin
+
+
+func _begin_note_drag(xr: Node, hand: int, hit: Dictionary, via_pinch: bool) -> bool:
+	var claimed := bool(xr.call("claim_pinch", hand, self)) if via_pinch else bool(xr.call("claim_grip", hand, self))
+	if not claimed:
+		return false
+	_dragging = true
+	_drag_hand = hand
+	_drag_via_pinch = via_pinch
+	_direct_grab = bool(hit.get("direct", false))
+	_drag_depth = float(hit.get("depth", 0.0))
+	var grab_pos: Vector3 = hit["position"]
+	_drag_offset = global_position - grab_pos
+	_single_drag_unlocked = _direct_grab or via_pinch or _surface_locked
+	_single_drag_start_point = _current_note_pinch_point(xr, hand, _direct_grab, _drag_depth)
+	if _single_drag_start_point == Vector3.ZERO:
+		_single_drag_start_point = grab_pos
+	_locked_grab_dir = grab_pos - global_position
+	_locked_note_pos = global_position
+	_snap_dwell_timer = 0.0
+	_snap_candidate = _surface_locked
+	_snap_sound_armed = true
+	_highlight_border(true)
+	return true
+
+
 func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
 	if xr.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
@@ -227,6 +433,8 @@ func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
 			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
 			if gp.distance_to(global_position) <= radius:
 				return {"position": gp, "direct": true, "depth": 0.0}
+	if xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("get_interaction_mode") and String(xr.call("get_interaction_mode", hand)) == "direct":
+		return {}
 	if _collider == null or get_world_3d() == null:
 		return {}
 	var origin: Vector3 = xr.call("get_aim_origin", hand)

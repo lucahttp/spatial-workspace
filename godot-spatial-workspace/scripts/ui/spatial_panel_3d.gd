@@ -24,11 +24,34 @@ extends Node3D
 signal close_requested()
 signal drag_ended()
 signal panel_focused(panel: Node3D)
+## Emitted when the panel moves between floating, dragging and surface-locked.
+## [param surface_meta] carries the anchor record for surface states and is
+## empty for the floating ones.
+signal placement_state_changed(state: String, surface_meta: Dictionary)
+
+## Placement state machine: a panel either floats facing the user, is being
+## dragged, is welded to a room surface, or fell back to a plain anchor.
+enum PlacementState { FLOATING_AUTO_FACE, DRAGGING, SURFACE_LOCKED, ANCHORED_FALLBACK }
 
 const GRIP_MIN_DISTANCE := 0.05
 const DIRECT_GRAB_MARGIN := 0.14
 const BAR_PINCH_RADIUS := 0.09
 const CORNER_HIT_RADIUS := 0.055
+
+# Magnetic surface snap: capture radius, detach hysteresis, dwell time and the
+# clearance left between the glass and the wall/table.
+const SNAP_CAPTURE_DEFAULT_M := 0.10
+const SNAP_DETACH_DEFAULT_M := 0.22
+const SNAP_DETACH_ANGLE_DEG := 30.0
+const SNAP_DWELL_SEC := 0.15
+const WALL_SNAP_OFFSET_M := 0.04
+const TABLE_SNAP_OFFSET_M := 0.015
+
+# Bimanual deadzones: the first millimetre/degree of a two-hand gesture is
+# noise, so scaling only unlocks after 1 cm (or 3%) and yaw after 3 degrees.
+const BIMANUAL_SCALE_DEADZONE_M := 0.01
+const BIMANUAL_SCALE_DEADZONE_RATIO := 0.03
+const BIMANUAL_ROTATE_DEADZONE_DEG := 3.0
 
 # Preloaded (not referenced by global class name) so the script also parses in
 # a headless run without the editor's class cache.
@@ -38,6 +61,8 @@ const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const VisionOSWindowControlsScript := preload("res://scripts/ui/window_controls.gd")
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
+const FaceUserScript := preload("res://scripts/xr/spatial_face_user.gd")
+const ManipulationMathScript := preload("res://scripts/ui/spatial_manipulation_math.gd")
 
 ## Accent shared by the buttons and the window traffic lights.
 const ACCENT_COLOR := Color("#0ea5e9")
@@ -69,6 +94,8 @@ const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 @export var content_solo_view := ""
 @export var snap_to_room_surfaces := true
 @export var auto_face_user := true
+@export var orbit_shell_drag: bool = true
+@export var dynamic_angular_scaling: bool = true
 
 var _surface: MeshInstance3D
 var _collider: Area3D
@@ -92,11 +119,43 @@ var _bimanual_scale_enabled: bool = true
 var _bimanual_rotate_enabled: bool = true
 var _thumbstick_depth_speed: float = 1.6
 var _panel_drag_yaw_follow_speed: float = 6.0
+var _wall_snapped := false
+var _face_orbit_timer := 0.0
 var _panel_wall_snap_offset_m: float = 0.045
 var _hover_elevation_m: float = HOVER_ELEVATION
 var _focus_dim_alpha: float = 0.82
 var _resize_base_scale := Vector3.ZERO
 var _visionos_ui_ready := false
+
+# Magnetic snap + persistent surface lock.
+var _placement_state: int = PlacementState.FLOATING_AUTO_FACE
+var _snap_capture_m: float = SNAP_CAPTURE_DEFAULT_M
+var _snap_detach_m: float = SNAP_DETACH_DEFAULT_M
+var _snap_dwell_timer := 0.0
+var _snap_sound_armed := true
+var _locked_candidate := false
+var _locked_surface_kind := ""
+var _locked_surface_pos := Vector3.ZERO
+var _locked_surface_normal := Vector3.UP
+var _locked_surface_yaw := 0.0
+var _locked_panel_pos := Vector3.ZERO
+var _locked_grab_dir := Vector3.ZERO
+var _locked_aim_dir := Vector3.ZERO
+var _detach_pop_tween: Tween = null
+var _snap_suppress_until_ms := 0
+var _snap_preview_mesh: MeshInstance3D = null
+var _snap_preview_active := false
+
+# Scale composition: manual user resize (corner / bimanual / traffic light) is
+# kept separate from the distance-driven dynamic angular multiplier so one
+# never erases the other.
+var _user_scale_mult: float = 1.0
+var _dynamic_scale_mult: float = 1.0
+var _detach_pop_mult: float = 1.0
+var _resize_start_user_mult: float = 1.0
+var _bimanual_start_user_mult: float = 1.0
+
+const SINGLE_DRAG_DEADZONE_M := 0.012
 
 var _dragging := false
 var _dragging_hand := -1
@@ -104,6 +163,8 @@ var _second_hand := -1
 var _direct_grab_mode := false
 var _pinch_bar_drag := false
 var _second_use_pinch := false
+var _single_drag_unlocked := false
+var _single_drag_start_point := Vector3.ZERO
 
 # Always-visible VisionOS bottom Grab Bar + Close Orb
 var _grab_bar_root: Node3D = null
@@ -145,6 +206,8 @@ var _bimanual_start_angle := 0.0
 var _bimanual_start_scale := Vector3.ONE
 var _bimanual_start_rotation := 0.0
 var _bimanual_mid_offset := Vector3.ZERO
+var _bimanual_scale_unlocked := false
+var _bimanual_rot_unlocked := false
 
 
 func _ready() -> void:
@@ -157,6 +220,7 @@ func _ready() -> void:
 		_apply_surface_size()
 		_bind_viewport_texture()
 		_setup_drop_shadow()
+		_setup_snap_preview()
 		_setup_corner_resizers()
 		_setup_grab_bar()
 	if _affordance != null:
@@ -246,11 +310,14 @@ func _bind_viewport_texture() -> void:
 
 
 func _process(delta: float) -> void:
-	if _xr_manager == null:
-		return
 	if not is_visible_in_tree():
-		if _dragging:
+		if _xr_manager != null and _dragging:
 			_end_drag()
+		return
+
+	_update_idle_facing(delta)
+
+	if _xr_manager == null:
 		return
 
 	_update_grab_bar_and_close()
@@ -263,8 +330,8 @@ func _process(delta: float) -> void:
 		for hand: int in [0, 1]:
 			if _try_start_corner_resize(hand):
 				return
-			var can_pinch_grab := _xr_manager.can_claim_pinch(hand, self)
-			var can_grip_grab := _xr_manager.can_claim_grip(hand, self)
+			var can_pinch_grab := _xr_manager.can_claim_pinch_press(hand, self)
+			var can_grip_grab := _xr_manager.can_claim_grip_press(hand, self)
 			if can_pinch_grab or can_grip_grab:
 				var bar_hit := _hit_on_grab_bar(hand)
 				if not bar_hit.is_empty():
@@ -279,10 +346,12 @@ func _process(delta: float) -> void:
 				if not near_hit.is_empty() and _xr_manager.claim_grip(hand, self):
 					_start_drag(hand, near_hit, true, false)
 					return
-				var ray_hit := _hit_on_panel(hand)
-				if not ray_hit.is_empty() and _xr_manager.claim_grip(hand, self):
-					_start_drag(hand, ray_hit, false, false)
-					return
+				var bare_hand: bool = _xr_manager.is_using_bare_hand(hand)
+				if not bare_hand:
+					var ray_hit := _hit_on_panel(hand)
+					if not ray_hit.is_empty() and _xr_manager.claim_grip(hand, self):
+						_start_drag(hand, ray_hit, false, false)
+						return
 		return
 
 	if _second_hand >= 0:
@@ -307,10 +376,12 @@ func _process(delta: float) -> void:
 	# Single-hand dragging
 	if not _is_hand_holding(_dragging_hand, _pinch_bar_drag):
 		var other_hand: int = 1 - _dragging_hand
-		if _xr_manager.can_claim_grip(other_hand, self):
-			var hit := _hit_on_panel(other_hand)
+		if _xr_manager.can_claim_grip_press(other_hand, self):
+			var hit := _near_hand_grab_hit(other_hand)
 			if hit.is_empty():
 				hit = _hit_on_grab_bar(other_hand)
+			if hit.is_empty() and not _xr_manager.is_using_bare_hand(other_hand):
+				hit = _hit_on_panel(other_hand)
 			if not hit.is_empty() and _xr_manager.claim_grip(other_hand, self):
 				_release_hand_claim(_dragging_hand, _pinch_bar_drag)
 				_start_drag(other_hand, hit, bool(hit.get("direct", false)), false)
@@ -318,28 +389,40 @@ func _process(delta: float) -> void:
 		_end_drag()
 		return
 
-	# Check if other hand joins for bimanual manipulation (grip OR bare-hand pinch)
+	# Check if other hand joins for bimanual manipulation (requires rising edge + hit on panel/bar)
 	var candidate_second: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip(candidate_second, self) and _xr_manager.claim_grip(candidate_second, self):
-		_second_hand = candidate_second
-		_second_use_pinch = false
-		_direct_grab_mode = false
-		_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-		if float(_depth[candidate_second]) <= 0.0:
-			_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-		_offset[candidate_second] = Vector3.ZERO
-		_begin_bimanual()
-		return
-	elif _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch(candidate_second, self) and _xr_manager.claim_pinch(candidate_second, self):
-		_second_hand = candidate_second
-		_second_use_pinch = true
-		_direct_grab_mode = false
-		_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-		if float(_depth[candidate_second]) <= 0.0:
-			_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-		_offset[candidate_second] = Vector3.ZERO
-		_begin_bimanual()
-		return
+	if _xr_manager.can_claim_grip_press(candidate_second, self):
+		var sec_grip_hit := _near_hand_grab_hit(candidate_second)
+		if sec_grip_hit.is_empty():
+			sec_grip_hit = _hit_on_grab_bar(candidate_second)
+		if sec_grip_hit.is_empty():
+			sec_grip_hit = _hit_on_panel(candidate_second)
+		if not sec_grip_hit.is_empty() and _xr_manager.claim_grip(candidate_second, self):
+			_second_hand = candidate_second
+			_second_use_pinch = false
+			_direct_grab_mode = false
+			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
+			if float(_depth[candidate_second]) <= 0.0:
+				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
+			_offset[candidate_second] = Vector3.ZERO
+			_begin_bimanual()
+			return
+	elif _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch_press(candidate_second, self):
+		var sec_pinch_hit := _near_hand_grab_hit(candidate_second)
+		if sec_pinch_hit.is_empty():
+			sec_pinch_hit = _hit_on_grab_bar(candidate_second)
+		if sec_pinch_hit.is_empty():
+			sec_pinch_hit = _hit_on_panel(candidate_second)
+		if not sec_pinch_hit.is_empty() and _xr_manager.claim_pinch(candidate_second, self):
+			_second_hand = candidate_second
+			_second_use_pinch = true
+			_direct_grab_mode = false
+			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
+			if float(_depth[candidate_second]) <= 0.0:
+				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
+			_offset[candidate_second] = Vector3.ZERO
+			_begin_bimanual()
+			return
 
 	_update_single(_dragging_hand, delta)
 
@@ -366,7 +449,25 @@ func _start_drag(hand: int, hit: Dictionary = {}, direct: bool = false, pinch_ba
 		hit = _hit_on_panel(hand)
 	if hit.is_empty():
 		return
-	# The grip/pinch owns the panel height while it is dragged.
+	_reset_detach_pop()
+	_dynamic_scale_mult = 1.0
+	_sync_user_scale_from_current()
+	_apply_total_scale()
+	_hide_snap_preview()
+	# The grip/pinch owns the panel height while it is dragged. A panel welded
+	# to a wall keeps its lock until the drag leaves the detach cone.
+	if _placement_state == PlacementState.SURFACE_LOCKED:
+		_locked_candidate = true
+		_locked_grab_dir = (hit["position"] as Vector3) - global_position
+		_locked_panel_pos = global_position
+		_locked_aim_dir = _xr_manager.get_aim_direction(hand) if _xr_manager != null else Vector3.ZERO
+		set_meta("surface_locked", true)
+	else:
+		_wall_snapped = false
+		_locked_candidate = false
+		_snap_dwell_timer = 0.0
+		_snap_sound_armed = true
+		_set_placement_state(PlacementState.DRAGGING)
 	_cancel_elevation()
 	var hit_position: Vector3 = hit["position"]
 	_dragging = true
@@ -377,6 +478,12 @@ func _start_drag(hand: int, hit: Dictionary = {}, direct: bool = false, pinch_ba
 	_pinch_bar_drag = pinch_bar
 	_depth[hand] = 0.0 if direct else maxf(_xr_manager.get_aim_origin(hand).distance_to(hit_position), 0.15)
 	_offset[hand] = global_position - hit_position
+	_single_drag_unlocked = direct or _placement_state == PlacementState.SURFACE_LOCKED
+	_single_drag_start_point = hit_position
+	if not _single_drag_unlocked:
+		var init_pt := _point_on_drag_plane(hand)
+		if not init_pt.is_empty():
+			_single_drag_start_point = init_pt.get("position", hit_position) as Vector3
 	_set_affordance_dragging(true)
 	_update_corner_visibility()
 	panel_focused.emit(self)
@@ -418,6 +525,8 @@ func _end_drag() -> void:
 	_second_use_pinch = false
 	_depth.clear()
 	_offset.clear()
+	_hide_snap_preview()
+	_restore_user_scale_after_drag()
 	_set_affordance_dragging(false)
 	_update_corner_visibility()
 	if _shadow_mesh != null:
@@ -425,6 +534,13 @@ func _end_drag() -> void:
 	if ended_hand >= 0 and _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 		_xr_manager.call("pulse_haptic", ended_hand, 110.0, 0.14, 0.028)
 	SpatialAudioScript.play_release(get_tree(), global_position)
+	if _locked_candidate or _wall_snapped:
+		_lock_current_surface()
+	else:
+		_set_placement_state(PlacementState.FLOATING_AUTO_FACE)
+	# A release always counts as explicit user intent: idle auto-face may be
+	# deferred by the workspace for a short grace window.
+	set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
 	# The pointer may still rest on a control: lift the panel again.
 	_update_elevation()
 	drag_ended.emit()
@@ -443,6 +559,21 @@ func face_user() -> void:
 		var tween := create_tween()
 		tween.tween_property(self, "basis", target_basis, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		SpatialAudioScript.play_chime(get_tree(), global_position)
+
+
+## Idle "aimbot": keeps the panel turned toward the headset and, for panels
+## spawned in the ambient arc, slides them back inside the field of view when
+## the user turns away for a moment.
+func _update_idle_facing(delta: float) -> void:
+	if not auto_face_user or _dragging or _wall_snapped:
+		return
+	if _placement_state == PlacementState.SURFACE_LOCKED or _placement_state == PlacementState.ANCHORED_FALLBACK:
+		return
+	var cam := FaceUserScript.camera_for(self)
+	if cam == null:
+		return
+	FaceUserScript.smooth_yaw(self, cam, delta, FaceUserScript.DEFAULT_FOLLOW_SPEED)
+	_face_orbit_timer = FaceUserScript.keep_in_view(self, cam, delta, _face_orbit_timer, has_meta("face_orbit"))
 
 
 ## Tells the affordance pill whether the panel is being held.
@@ -469,11 +600,48 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 		if plane_hit.is_empty():
 			return
 		point = plane_hit["position"] as Vector3
+	if not _single_drag_unlocked:
+		if point.distance_to(_single_drag_start_point) < SINGLE_DRAG_DEADZONE_M:
+			return
+		_single_drag_unlocked = true
+		_offset[hand] = global_position - point
 	var offset: Vector3 = _offset.get(hand, Vector3.ZERO)
 	var target_pos: Vector3 = point + offset
-	var snapped_to_wall := false
 
-	if snap_to_room_surfaces and _xr_manager != null:
+	# A locked panel stays welded until the requested pose leaves the detach
+	# cone (0.22 m off the plane or more than 30 degrees of rotation).
+	if _placement_state == PlacementState.SURFACE_LOCKED:
+		if not _should_detach_surface(target_pos):
+			global_position = _locked_panel_pos
+			rotation.y = _locked_surface_yaw
+			_wall_snapped = _locked_surface_kind == "wall"
+			_face_orbit_timer = 0.0
+			return
+		_detach_surface()
+
+	var snapped_to_wall := false
+	var shell_pose_applied := false
+	var shell_pose_yaw := 0.0
+
+	# Ergonomic spherical-shell orbit: free-dragged panels stay on a comfort
+	# shell around the head so they never slide into the near dead zone.
+	if orbit_shell_drag and not _direct_grab_mode and not _locked_candidate \
+			and _placement_state != PlacementState.SURFACE_LOCKED:
+		var shell_cam := FaceUserScript.camera_for(self)
+		if shell_cam == null and is_inside_tree():
+			shell_cam = get_viewport().get_camera_3d()
+		if shell_cam != null:
+			var head_pos: Vector3 = shell_cam.global_position
+			var shell_radius: float = head_pos.distance_to(target_pos)
+			var shell_pose: Dictionary = ManipulationMathScript.compute_spherical_orbit_pose(
+				head_pos, target_pos, shell_radius, 0.85, 3.2)
+			if shell_pose.has("position"):
+				var shell_position: Vector3 = shell_pose.get("position", target_pos) as Vector3
+				target_pos = shell_position
+				shell_pose_yaw = float(shell_pose.get("yaw", 0.0))
+				shell_pose_applied = true
+
+	if snap_to_room_surfaces and _xr_manager != null and Time.get_ticks_msec() >= _snap_suppress_until_ms:
 		var origin := _xr_manager.get_aim_origin(hand)
 		var dir := _xr_manager.get_aim_direction(hand)
 		if dir.length_squared() > 0.0001 and get_world_3d() != null:
@@ -484,24 +652,339 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			if not room_hit.is_empty():
 				var hit_pos: Vector3 = room_hit["position"]
 				var hit_normal: Vector3 = (room_hit["normal"] as Vector3).normalized()
-				if origin.distance_to(hit_pos) <= origin.distance_to(target_pos) + 0.04:
-					target_pos = hit_pos + hit_normal * _panel_wall_snap_offset_m
-					if absf(hit_normal.y) < 0.35 and (hit_normal.x * hit_normal.x + hit_normal.z * hit_normal.z) > 0.01:
-						var wall_yaw := atan2(hit_normal.x, hit_normal.z)
-						rotation.y = lerp_angle(rotation.y, wall_yaw, delta * 8.0)
-						snapped_to_wall = true
+				var is_wall := absf(hit_normal.y) <= 0.5 and (hit_normal.x * hit_normal.x + hit_normal.z * hit_normal.z) > 0.01
+				var is_table := hit_normal.y >= 0.85
+				var plane_distance: float = absf((target_pos - hit_pos).dot(hit_normal))
+				if (is_wall or is_table) and plane_distance <= _snap_capture_m:
+					_snap_dwell_timer += delta
+					var snap_offset: float = WALL_SNAP_OFFSET_M if is_wall else TABLE_SNAP_OFFSET_M
+					if _snap_dwell_timer >= SNAP_DWELL_SEC:
+						_hide_snap_preview()
+						_locked_candidate = true
+						_locked_surface_kind = "wall" if is_wall else "table"
+						_locked_surface_pos = hit_pos
+						_locked_surface_normal = hit_normal
+						target_pos = hit_pos + hit_normal * snap_offset
+						if is_wall:
+							_locked_surface_yaw = atan2(hit_normal.x, hit_normal.z)
+							rotation.y = _locked_surface_yaw
+							snapped_to_wall = true
+						else:
+							rotation.x = 0.0
+							rotation.z = 0.0
+						if _snap_sound_armed:
+							_snap_sound_armed = false
+							_play_snap_lock_sound(target_pos)
+					else:
+						var preview_pos: Vector3 = hit_pos + hit_normal * snap_offset
+						var preview_yaw: float = rotation.y
+						if is_wall:
+							preview_yaw = atan2(hit_normal.x, hit_normal.z)
+						_show_snap_preview(preview_pos, preview_yaw)
+				else:
+					_reset_snap_candidate()
+			else:
+				_reset_snap_candidate()
+
+	if shell_pose_applied and not snapped_to_wall and not _locked_candidate:
+		rotation.y = lerp_angle(rotation.y, shell_pose_yaw, clampf(delta * _panel_drag_yaw_follow_speed, 0.0, 1.0))
+		if dynamic_angular_scaling:
+			var scale_cam := FaceUserScript.camera_for(self)
+			if scale_cam == null and is_inside_tree():
+				scale_cam = get_viewport().get_camera_3d()
+			if scale_cam != null:
+				var view_distance: float = scale_cam.global_position.distance_to(target_pos)
+				_dynamic_scale_mult = ManipulationMathScript.compute_dynamic_angular_scale(
+					view_distance, 1.25, 0.68, 2.15)
+				_apply_total_scale()
 
 	global_position = target_pos
+	_wall_snapped = snapped_to_wall
+	_face_orbit_timer = 0.0
+	if _locked_candidate:
+		_locked_panel_pos = target_pos
+		_locked_surface_yaw = rotation.y
 
-	if not snapped_to_wall and auto_face_user:
+	if not snapped_to_wall and auto_face_user and not _wall_snapped:
 		# Natural arc: panel smoothly turns towards user as you move it around your space
-		var cam := get_viewport().get_camera_3d()
+		var cam := FaceUserScript.camera_for(self)
 		if cam != null:
 			var to_cam := cam.global_position - global_position
 			to_cam.y = 0.0
 			if to_cam.length_squared() > 0.04:
 				var target_yaw := atan2(to_cam.x, to_cam.z)
 				rotation.y = lerp_angle(rotation.y, target_yaw, clampf(delta * _panel_drag_yaw_follow_speed, 0.0, 1.0))
+
+
+## True once the dragged pose leaves the detach hysteresis of the locked
+## surface: more than [member _snap_detach_m] off the plane, or more than
+## [constant SNAP_DETACH_ANGLE_DEG] of rotation around it.
+func _should_detach_surface(target_pos: Vector3) -> bool:
+	var dist_from_plane: float = absf((target_pos - _locked_surface_pos).dot(_locked_surface_normal))
+	if dist_from_plane > _snap_detach_m:
+		return true
+	# Orientation: how far the aim ray has swung since the panel was grabbed.
+	if _xr_manager != null and _dragging_hand >= 0 and _locked_aim_dir.length_squared() > 0.0001:
+		var aim_now: Vector3 = _xr_manager.get_aim_direction(_dragging_hand)
+		if aim_now.length_squared() > 0.0001:
+			var aim_angle: float = _locked_aim_dir.normalized().angle_to(aim_now.normalized())
+			if aim_angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
+				return true
+	var dir_now: Vector3 = target_pos - _locked_panel_pos
+	var start_flat: Vector3 = _locked_grab_dir - _locked_surface_normal * _locked_grab_dir.dot(_locked_surface_normal)
+	var now_flat: Vector3 = dir_now - _locked_surface_normal * dir_now.dot(_locked_surface_normal)
+	if start_flat.length_squared() > 0.0004 and now_flat.length_squared() > 0.0004:
+		var angle: float = start_flat.normalized().angle_to(now_flat.normalized())
+		if angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
+			return true
+	return false
+
+
+## Leaves the anchored surface with a short micro-pop and resumes free dragging.
+func _detach_surface() -> void:
+	_wall_snapped = false
+	_locked_candidate = false
+	_locked_surface_kind = ""
+	_locked_aim_dir = Vector3.ZERO
+	_snap_dwell_timer = 0.0
+	_snap_sound_armed = true
+	_hide_snap_preview()
+	_snap_suppress_until_ms = Time.get_ticks_msec() + 400
+	set_meta("surface_locked", false)
+	_placement_state = PlacementState.DRAGGING
+	_play_detach_pop()
+	set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
+	placement_state_changed.emit(get_placement_state(), {})
+
+
+## 0.3 s spring-like pop when the panel is pulled off a surface.
+func _play_detach_pop() -> void:
+	if not is_inside_tree():
+		return
+	if _detach_pop_tween != null and _detach_pop_tween.is_valid():
+		_detach_pop_tween.kill()
+	_sync_user_scale_from_current()
+	_detach_pop_mult = 1.0
+	_apply_total_scale()
+	_detach_pop_tween = create_tween()
+	_detach_pop_tween.tween_method(_set_detach_pop_mult, 1.0, 1.03, 0.10).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_detach_pop_tween.tween_method(_set_detach_pop_mult, 1.03, 1.0, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+
+
+func _sync_user_scale_from_current() -> void:
+	var divisor: float = maxf(_dynamic_scale_mult * _detach_pop_mult, 0.001)
+	_user_scale_mult = clampf(scale.x / divisor, 0.05, 16.0)
+
+
+func _apply_total_scale() -> void:
+	var total: float = maxf(_user_scale_mult * _dynamic_scale_mult * _detach_pop_mult, 0.05)
+	scale = Vector3(total, total, total)
+
+
+func _set_detach_pop_mult(value: float) -> void:
+	_detach_pop_mult = value
+	_apply_total_scale()
+
+
+func _reset_detach_pop() -> void:
+	if _detach_pop_tween != null and _detach_pop_tween.is_valid():
+		_detach_pop_tween.kill()
+	_detach_pop_tween = null
+	_detach_pop_mult = 1.0
+
+
+func _restore_user_scale_after_drag() -> void:
+	var needs_apply: bool = not is_equal_approx(_dynamic_scale_mult, 1.0) \
+		or not is_equal_approx(_detach_pop_mult, 1.0)
+	_reset_detach_pop()
+	_dynamic_scale_mult = 1.0
+	if needs_apply:
+		_apply_total_scale()
+
+
+## Preview ghost at the candidate wall/table snap pose while the dwell timer
+## is filling. Plays the preview cue once per fresh candidate.
+func _show_snap_preview(at_pos: Vector3, yaw: float) -> void:
+	if _snap_preview_mesh == null:
+		_setup_snap_preview()
+	if _snap_preview_mesh == null:
+		return
+	var xform := Transform3D(Basis(Vector3.UP, yaw), at_pos)
+	if is_inside_tree():
+		_snap_preview_mesh.global_transform = xform
+	else:
+		_snap_preview_mesh.transform = xform
+	_snap_preview_mesh.visible = true
+	if not _snap_preview_active:
+		_snap_preview_active = true
+		_play_snap_preview_sound(at_pos)
+
+
+func _hide_snap_preview() -> void:
+	_snap_preview_active = false
+	if _snap_preview_mesh != null:
+		_snap_preview_mesh.visible = false
+
+
+func _play_snap_preview_sound(at_pos: Vector3) -> void:
+	if not is_inside_tree():
+		return
+	var audio: Object = SpatialAudioScript.new()
+	if audio != null and audio.has_method("play_snap_preview"):
+		audio.call("play_snap_preview", get_tree(), at_pos)
+		if audio is Node:
+			(audio as Node).free()
+		return
+	if audio is Node:
+		(audio as Node).free()
+
+
+func _setup_snap_preview() -> void:
+	if _snap_preview_mesh != null:
+		return
+	var ghost := MeshInstance3D.new()
+	ghost.name = "SnapPreviewGhost"
+	var quad := QuadMesh.new()
+	quad.size = panel_size + Vector2(0.025, 0.025)
+	ghost.mesh = quad
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.albedo_color = Color(0.30, 0.86, 1.0, 0.26)
+	ghost.material_override = mat
+	ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ghost.top_level = true
+	ghost.visible = false
+	add_child(ghost)
+	_snap_preview_mesh = ghost
+
+
+func _lock_current_surface() -> void:
+	_hide_snap_preview()
+	if _locked_surface_kind.is_empty():
+		_locked_surface_kind = "wall" if _wall_snapped else "table"
+	var offset: float = WALL_SNAP_OFFSET_M if _locked_surface_kind == "wall" else TABLE_SNAP_OFFSET_M
+	if _locked_surface_pos == Vector3.ZERO:
+		_locked_surface_pos = global_position - _locked_surface_normal * offset
+	_locked_panel_pos = global_position
+	_locked_surface_yaw = rotation.y
+	_wall_snapped = _locked_surface_kind == "wall"
+	set_meta("surface_locked", true)
+	set_meta("surface_locked_normal", _locked_surface_normal)
+	_placement_state = PlacementState.SURFACE_LOCKED
+	placement_state_changed.emit(get_placement_state(), get_surface_anchor_record())
+
+
+func _reset_snap_candidate() -> void:
+	_snap_dwell_timer = 0.0
+	_locked_candidate = false
+	_locked_surface_kind = ""
+	_snap_sound_armed = true
+	_hide_snap_preview()
+
+
+func _play_snap_lock_sound(at_pos: Vector3) -> void:
+	var audio: Object = SpatialAudioScript.new()
+	if audio != null and audio.has_method("play_snap_lock"):
+		audio.call("play_snap_lock", get_tree(), at_pos)
+		if audio is Node:
+			(audio as Node).free()
+		return
+	if audio is Node:
+		(audio as Node).free()
+	SpatialAudioScript.play_grab(get_tree(), at_pos)
+
+
+func _set_placement_state(state: int, surface_meta: Dictionary = {}) -> void:
+	var changed: bool = _placement_state != state
+	_placement_state = state
+	if changed:
+		placement_state_changed.emit(get_placement_state(), surface_meta)
+
+
+func get_placement_state() -> String:
+	match _placement_state:
+		PlacementState.DRAGGING:
+			return "dragging"
+		PlacementState.SURFACE_LOCKED:
+			return "surface_locked"
+		PlacementState.ANCHORED_FALLBACK:
+			return "anchored_fallback"
+		_:
+			return "floating_auto_face"
+
+
+## Releases a persistent surface lock so idle auto-facing resumes.
+func unlock_surface() -> void:
+	if _placement_state != PlacementState.SURFACE_LOCKED:
+		return
+	_wall_snapped = false
+	_locked_candidate = false
+	_locked_surface_kind = ""
+	_snap_dwell_timer = 0.0
+	_hide_snap_preview()
+	set_meta("surface_locked", false)
+	set_meta("last_explicit_intent_ms", Time.get_ticks_msec())
+	_set_placement_state(PlacementState.DRAGGING if _dragging else PlacementState.FLOATING_AUTO_FACE, {})
+
+
+## Persistent, serialisable description of the current surface anchor.
+func get_surface_anchor_record() -> Dictionary:
+	return {
+		"placement_state": get_placement_state(),
+		"surface_locked": _placement_state == PlacementState.SURFACE_LOCKED,
+		"kind": _locked_surface_kind,
+		"surface_position": _locked_surface_pos,
+		"surface_normal": _locked_surface_normal,
+		"panel_position": global_position,
+		"panel_rotation_y": rotation.y,
+		"offset_m": WALL_SNAP_OFFSET_M if _locked_surface_kind == "wall" else TABLE_SNAP_OFFSET_M,
+		"capture_m": _snap_capture_m,
+		"detach_m": _snap_detach_m,
+	}
+
+
+## Restores the pose and lock stored by [method get_surface_anchor_record].
+func apply_surface_anchor_record(rec: Dictionary) -> void:
+	if rec.is_empty():
+		return
+	var pos_value: Variant = rec.get("panel_position", null)
+	if pos_value is Vector3:
+		global_position = pos_value
+	var yaw_value: Variant = rec.get("panel_rotation_y", null)
+	if yaw_value is float or yaw_value is int:
+		rotation.y = float(yaw_value)
+	var normal_value: Variant = rec.get("surface_normal", null)
+	if normal_value is Vector3:
+		var normal: Vector3 = (normal_value as Vector3).normalized()
+		if normal.length_squared() > 0.5:
+			_locked_surface_normal = normal
+	var surface_value: Variant = rec.get("surface_position", null)
+	if surface_value is Vector3:
+		_locked_surface_pos = surface_value
+	var kind_value: Variant = rec.get("kind", null)
+	if kind_value is String:
+		_locked_surface_kind = kind_value
+	var state_name: String = String(rec.get("placement_state", get_placement_state()))
+	var locked: bool = bool(rec.get("surface_locked", state_name == "surface_locked"))
+	if locked or state_name == "surface_locked":
+		_locked_candidate = true
+		_locked_panel_pos = global_position
+		_locked_surface_yaw = rotation.y
+		_wall_snapped = _locked_surface_kind == "wall"
+		set_meta("surface_locked", true)
+		set_meta("surface_locked_normal", _locked_surface_normal)
+		_set_placement_state(PlacementState.SURFACE_LOCKED, get_surface_anchor_record())
+	elif state_name == "anchored_fallback":
+		_set_placement_state(PlacementState.ANCHORED_FALLBACK, get_surface_anchor_record())
+	else:
+		_wall_snapped = false
+		_locked_candidate = false
+		_locked_surface_kind = ""
+		set_meta("surface_locked", false)
+		_set_placement_state(PlacementState.FLOATING_AUTO_FACE, {})
 
 
 # --- Bimanual manipulation -------------------------------------------------
@@ -527,8 +1010,12 @@ func _begin_bimanual() -> void:
 	_bimanual_start_distance = maxf(pa.distance_to(pb), GRIP_MIN_DISTANCE)
 	_bimanual_start_angle = _yaw_between(pa, pb)
 	_bimanual_start_scale = scale
+	_bimanual_start_user_mult = _user_scale_mult
 	_bimanual_start_rotation = rotation.y
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
+	_bimanual_scale_unlocked = false
+	_bimanual_rot_unlocked = false
+	_reset_detach_pop()
 	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 		_xr_manager.call("pulse_haptic", _dragging_hand, 120.0, 0.22, 0.04)
 		_xr_manager.call("pulse_haptic", _second_hand, 120.0, 0.22, 0.04)
@@ -544,10 +1031,20 @@ func _update_bimanual() -> void:
 	if _bimanual_scale_enabled:
 		var distance := pa.distance_to(pb)
 		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
-		scale = _bimanual_start_scale * clampf(ratio, 0.45, 2.5)
+		if not _bimanual_scale_unlocked:
+			_bimanual_scale_unlocked = absf(distance - _bimanual_start_distance) >= BIMANUAL_SCALE_DEADZONE_M \
+				or absf(ratio - 1.0) >= BIMANUAL_SCALE_DEADZONE_RATIO
+		if _bimanual_scale_unlocked:
+			var clamped_ratio: float = clampf(ratio, 0.45, 2.5)
+			scale = _bimanual_start_scale * clamped_ratio
+			_user_scale_mult = maxf(_bimanual_start_user_mult * clamped_ratio, 0.05)
 	if _bimanual_rotate_enabled:
 		var angle := _yaw_between(pa, pb)
-		rotation.y = _bimanual_start_rotation + (angle - _bimanual_start_angle)
+		var angle_delta: float = wrapf(angle - _bimanual_start_angle, -PI, PI)
+		if not _bimanual_rot_unlocked:
+			_bimanual_rot_unlocked = absf(angle_delta) >= deg_to_rad(BIMANUAL_ROTATE_DEADZONE_DEG)
+		if _bimanual_rot_unlocked:
+			rotation.y = _bimanual_start_rotation + angle_delta
 	# The panel follows the midpoint of both grips seamlessly without popping.
 	global_position = ((pa + pb) * 0.5) + _bimanual_mid_offset
 
@@ -789,12 +1286,28 @@ func _on_control_focus_exited(button: Button) -> void:
 func _update_elevation() -> void:
 	if _dragging:
 		return
+	# A welded panel must not drift off its plane, and direct near-field (finger
+	# poke) interactions must not move the surface under the fingertip.
+	if _placement_state == PlacementState.SURFACE_LOCKED or _is_near_field_pointer_active():
+		if not is_zero_approx(_elevation_amount):
+			_set_elevation(0.0)
+		return
 	var target := 0.0
 	if not _hovered_buttons.is_empty() or not _focused_buttons.is_empty():
 		target = _hover_elevation_m
 	if is_equal_approx(target, _elevation_amount):
 		return
 	_set_elevation(target)
+
+
+## True while any hand is driving a direct near-field interaction on a panel.
+func _is_near_field_pointer_active() -> bool:
+	if _xr_manager == null or not _xr_manager.has_method("is_near_field_interaction"):
+		return false
+	for hand: int in [0, 1]:
+		if bool(_xr_manager.call("is_near_field_interaction", hand)):
+			return true
+	return false
 
 
 func _set_elevation(amount: float) -> void:
@@ -919,6 +1432,7 @@ func _set_surface_shown(value: bool) -> void:
 	if not value:
 		for h in _corner_handles:
 			h.visible = false
+		_hide_snap_preview()
 	_sync_colliders_enabled()
 
 
@@ -968,10 +1482,18 @@ func apply_interaction_rules(rules: Dictionary) -> void:
 		_panel_drag_yaw_follow_speed = clampf(float(rules.get("panel_drag_yaw_follow_speed", 6.0)), 1.0, 14.0)
 	if rules.has("panel_wall_snap_offset_cm"):
 		_panel_wall_snap_offset_m = clampf(float(rules.get("panel_wall_snap_offset_cm", 4.5)) * 0.01, 0.015, 0.12)
+	if rules.has("snap_capture_cm"):
+		_snap_capture_m = clampf(float(rules.get("snap_capture_cm", SNAP_CAPTURE_DEFAULT_M * 100.0)) * 0.01, 0.05, 0.18)
+	if rules.has("snap_detach_cm"):
+		_snap_detach_m = clampf(float(rules.get("snap_detach_cm", SNAP_DETACH_DEFAULT_M * 100.0)) * 0.01, 0.14, 0.35)
 	if rules.has("hover_elevation_mm"):
 		_hover_elevation_m = clampf(float(rules.get("hover_elevation_mm", 8.0)) * 0.001, 0.0, 0.020)
 	if rules.has("focus_dim_alpha"):
 		_focus_dim_alpha = clampf(float(rules.get("focus_dim_alpha", 0.82)), 0.45, 1.0)
+	if rules.has("orbit_shell_windows"):
+		orbit_shell_drag = bool(rules.get("orbit_shell_windows", true))
+	if rules.has("dynamic_angular_scaling"):
+		dynamic_angular_scaling = bool(rules.get("dynamic_angular_scaling", true))
 
 
 # --- VisionOS Glass Surface, SDF Shadow, Near-Field Grab & Corner Resize ---
@@ -1218,12 +1740,12 @@ func _update_grab_bar_and_close() -> void:
 		var on_close := _hit_on_close_orb(hand)
 		if on_close:
 			hovered_close = true
-			if _xr_manager.is_trigger_pressed(hand):
+			if _xr_manager.is_trigger_just_pressed(hand):
 				if not _close_trigger_consumed[hand]:
 					_close_trigger_consumed[hand] = true
 					request_close()
 					return
-			else:
+			elif not _xr_manager.is_trigger_pressed(hand):
 				_close_trigger_consumed[hand] = false
 		else:
 			if not _xr_manager.is_trigger_pressed(hand):
@@ -1347,8 +1869,8 @@ func _is_pinch_on_bottom_bar(hand: int) -> Dictionary:
 func _try_start_corner_resize(hand: int) -> bool:
 	if _corner_handles.is_empty():
 		return false
-	var use_grip := _xr_manager.can_claim_grip(hand, self)
-	var use_trigger := (not use_grip) and _xr_manager.has_method("is_using_bare_hand") and bool(_xr_manager.call("is_using_bare_hand", hand)) and _xr_manager.can_claim_pinch(hand, self)
+	var use_grip := _xr_manager.can_claim_grip_press(hand, self)
+	var use_trigger := (not use_grip) and _xr_manager.has_method("is_using_bare_hand") and bool(_xr_manager.call("is_using_bare_hand", hand)) and _xr_manager.can_claim_pinch_press(hand, self)
 	if not use_grip and not use_trigger:
 		return false
 
@@ -1387,6 +1909,8 @@ func _try_start_corner_resize(hand: int) -> bool:
 	var p_world := _resize_pointer_point(hand)
 	_resize_start_dist = maxf(global_position.distance_to(p_world), 0.12)
 	_resize_start_scale = scale
+	_sync_user_scale_from_current()
+	_resize_start_user_mult = _user_scale_mult
 	_update_corner_visibility()
 	panel_focused.emit(self)
 	SpatialAudioScript.play_grab(get_tree(), global_position)
@@ -1410,6 +1934,7 @@ func _update_corner_resize(_delta: float) -> void:
 	var cur_dist := maxf(global_position.distance_to(p_world), 0.12)
 	var ratio := clampf(cur_dist / _resize_start_dist, 0.55, 2.0)
 	scale = _resize_start_scale * ratio
+	_user_scale_mult = maxf(_resize_start_user_mult * ratio, 0.05)
 
 
 func _resize_pointer_point(hand: int) -> Vector3:

@@ -116,6 +116,8 @@ func _process(delta: float) -> void:
 			_beam.visible = false
 		if _reticle != null:
 			_reticle.visible = false
+		if _xr_manager != null:
+			_xr_manager.set_hovered_collider_node(hand, null, Vector3.ZERO, Vector3.UP)
 		return
 
 	visible = true
@@ -125,13 +127,6 @@ func _process(delta: float) -> void:
 		_beam_mesh.top_radius = 0.0008 if bare_hand_active else 0.0012
 		_beam_mesh.bottom_radius = 0.0014 if bare_hand_active else 0.0018
 
-	if _xr_manager != null and _xr_manager.is_near_field_interaction(hand):
-		if _beam != null:
-			_beam.visible = false
-		if _reticle != null:
-			_reticle.visible = false
-		return
-
 	var show_ray := true
 	var show_reticle := true
 	if _xr_manager != null:
@@ -140,8 +135,11 @@ func _process(delta: float) -> void:
 		if _xr_manager.has_method("is_reticle_visible"):
 			show_reticle = _xr_manager.is_reticle_visible()
 
-	if _beam != null:
-		_beam.visible = show_ray
+	var hide_for_direct: bool = _xr_manager != null and (_xr_manager.is_near_field_interaction(hand) or _xr_manager.get_interaction_mode(hand) == "direct" or _xr_manager.get_grip_owner(hand) != null)
+	if hide_for_direct:
+		show_ray = false
+		show_reticle = false
+
 	if _reticle != null:
 		_reticle.visible = show_reticle
 	if _reticle_ring != null and show_reticle:
@@ -185,6 +183,20 @@ func _process(delta: float) -> void:
 		hit = space.intersect_ray(room_query)
 		hit_room = not hit.is_empty()
 
+	# Bare-hand indirect aiming: keep the room uncluttered by hiding the
+	# always-on beam across empty space; show it only when pointing at UI or
+	# while triggering/gripping.
+	if _beam != null:
+		_beam.visible = show_ray and (not bare_hand_active or hit_ui or trigger_down or grip_down)
+
+	# Pinch readiness + aim latch feedback for the reticle.
+	var pinch_readiness: float = 0.0
+	var aim_latched: bool = false
+	if _xr_manager != null:
+		pinch_readiness = maxf(_xr_manager.get_hand_pre_pinch_factor(hand), _xr_manager.get_hand_pinch_strength(hand))
+		aim_latched = _xr_manager.is_aim_latched(hand)
+	pinch_readiness = clampf(pinch_readiness, 0.0, 1.0)
+
 	# Update materials based on state, pose & hit target
 	if grip_down:
 		_beam_material.albedo_color = Color(1.0, 0.72, 0.22, 0.82)
@@ -205,6 +217,9 @@ func _process(delta: float) -> void:
 		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, 0.28 if bare_hand_active else beam_color.a)
 		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.55 if bare_hand_active else reticle_color.a)
 
+	if aim_latched:
+		_reticle_material.albedo_color = Color(0.25, 0.95, 1.0, 1.0)
+
 	var hit_distance := max_length
 	var hit_normal := -forward
 
@@ -216,9 +231,13 @@ func _process(delta: float) -> void:
 		hit_distance = clampf(origin.distance_to(hit_pos), 0.05, max_length)
 		_reticle.global_position = hit_pos + hit_normal * 0.003
 		_reticle.global_basis = _basis_from_normal(hit_normal)
+		if _xr_manager != null and hit.has("collider"):
+			_xr_manager.set_hovered_collider_node(hand, hit["collider"], hit_pos, hit_normal)
 	else:
 		_reticle.global_position = target
 		_reticle.global_basis = _basis_from_normal(-forward)
+		if _xr_manager != null:
+			_xr_manager.set_hovered_collider_node(hand, null, Vector3.ZERO, Vector3.UP)
 
 	# Align world-space CylinderMesh along filtered forward vector
 	_beam_mesh.height = hit_distance
@@ -227,6 +246,7 @@ func _process(delta: float) -> void:
 
 	# Scale reticle slightly based on hit distance for consistent visual angular size
 	var reticle_scale := clampf(hit_distance * 0.8, 0.5, 2.5)
+	reticle_scale *= lerpf(1.0, 0.83, pinch_readiness)
 	_reticle.scale = Vector3.ONE * reticle_scale
 
 

@@ -11,9 +11,43 @@ const BORDER_SPECULAR := Color(1.0, 1.0, 1.0, 0.65)
 const BORDER_SUBTLE := Color(1.0, 1.0, 1.0, 0.22)
 const CONTENT_MARGIN := 8.0
 
+# --- Ergonomic constants (T5 gaze targets + P2 readability) -----------------
+## Minimum gaze/pinch target size: 3 degrees at 1.25 m of arm's-length UI.
+const GAZE_TARGET_MIN_PX := 66
+## Minimum gap between two interactive targets: >= 1 degree (>= 12 mm @ 1.25 m).
+const TARGET_SPACING_MIN_PX := 22
+## Body copy sizes for the three canonical reading distances.
+const BODY_FONT_MID_PX := 18
+const BODY_FONT_WALL_25M_PX := 26
+const BODY_FONT_FAR_32M_PX := 34
+
 ## Control class names that share the Button theme item namespace.
 const TOGGLE_TYPES: PackedStringArray = ["CheckBox", "CheckButton"]
 const SLIDER_TYPES: PackedStringArray = ["HSlider", "VSlider"]
+
+
+## Body font size that stays legible at the given viewing distance.
+static func recommended_font_px_for_distance(distance_m: float) -> int:
+	if distance_m <= 1.4:
+		return BODY_FONT_MID_PX
+	if distance_m <= 2.6:
+		return BODY_FONT_WALL_25M_PX
+	return BODY_FONT_FAR_32M_PX
+
+
+## Raises a button to the minimum gaze-target size and body font floor so it
+## can be hit comfortably with a direct poke or a short ray-pinch.
+static func enforce_button_ergonomics(btn: Button, min_px: int = GAZE_TARGET_MIN_PX) -> void:
+	if btn == null:
+		return
+	var target: float = float(maxi(min_px, 1))
+	btn.custom_minimum_size = Vector2(
+		maxf(btn.custom_minimum_size.x, target),
+		maxf(btn.custom_minimum_size.y, target)
+	)
+	if btn.get_theme_font_size("font_size") < BODY_FONT_MID_PX:
+		btn.add_theme_font_size_override("font_size", BODY_FONT_MID_PX)
+
 
 static func make_platter_style(color: Color, radius: int = 22) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
@@ -184,7 +218,9 @@ static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
 
 static func make_button_theme(accent: Color) -> Theme:
 	var theme := Theme.new()
-	var margin := Vector4(14.0, 10.0, 14.0, 10.0)
+	# Comfortable content margins: together with the body font this keeps every
+	# themed button at (or above) the 44-48 px ergonomic height floor.
+	var margin := Vector4(18.0, 14.0, 18.0, 14.0)
 
 	var normal := _flat_style(
 		Color(accent.r, accent.g, accent.b, 0.22),
@@ -241,7 +277,7 @@ static func make_button_theme(accent: Color) -> Theme:
 	theme.set_color("font_disabled_color", "Button", TEXT_DISABLED)
 	theme.set_color("font_outline_color", "Button", Color(0, 0, 0, 0))
 
-	theme.set_constant("h_separation", "Button", 8)
+	theme.set_constant("h_separation", "Button", 14)
 	theme.set_constant("icon_max_width", "Button", 0)
 	theme.set_constant("outline_size", "Button", 0)
 	theme.set_constant("align_to_largest_stylebox", "Button", 0)

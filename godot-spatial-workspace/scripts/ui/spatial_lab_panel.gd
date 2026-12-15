@@ -186,7 +186,14 @@ func _refresh_diagnostics() -> void:
 
 	_sync_demo_mode_from_env()
 
+	var scan_diag: Dictionary = {}
+	if _spatial_env != null and _spatial_env.has_method("get_scan_diagnostics"):
+		scan_diag = _spatial_env.call("get_scan_diagnostics")
+
+	var tracks_count := int(scan_diag.get("tracks_count", 0))
+	var ai_tier := String(scan_diag.get("spatial_ai_tier", "hybrid_lan"))
 	var mesh_summary := "Mesh: N/D"
+	var mesh_ai_included := false
 	if _mesh_mgr != null:
 		var m_sup := bool(_mesh_mgr.call("is_supported"))
 		var stats: Dictionary = _mesh_mgr.call("get_stats")
@@ -202,7 +209,26 @@ func _refresh_diagnostics() -> void:
 		]
 		if not m_err.is_empty():
 			mesh_summary += " (%s)" % m_err
+		var mesh_ms := float(stats.get("last_mesh_ms", 0.0))
+		var collision_ms := float(stats.get("last_collision_ms", 0.0))
+		var scan_state := String(stats.get("scan_state", "idle"))
+		var coverage := float(stats.get("coverage_ratio", 0.0))
+		var surfaces := int(scan_diag.get("semantic_surfaces", 0))
+		var planes := int(scan_diag.get("planes", 0))
+		mesh_summary += "\nFrame: mesh_ms=%.2f collision_ms=%.2f | scan_state=%s coverage=%.0f%% | surfaces=%d planes=%d tracks=%d tier=%s" % [
+			mesh_ms,
+			collision_ms,
+			scan_state,
+			coverage * 100.0,
+			surfaces,
+			planes,
+			tracks_count,
+			ai_tier,
+		]
+		mesh_ai_included = true
 		_btn_mesh_toggle.text = "Pausar Scan" if active else "Reanudar Scan"
+	if not mesh_ai_included:
+		mesh_summary += "\nIA espacial: tracks=%d tier=%s" % [tracks_count, ai_tier]
 
 	var ai_summary := "Cámara: -- | NPU: -- | Modelos: 0"
 	if _ai_mgr != null:

@@ -1,0 +1,11 @@
+{
+  "name": "openscad-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@lofcz/openscad-wasm": "^1.1.2"
+  }
+}
