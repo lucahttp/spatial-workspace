@@ -52,3 +52,6 @@ godot-spatial-workspace/addons/pico_openxr_spatial/src/*.os
 **/.sconsign.dblite
 **/__pycache__/
 *.pyc
+
+# MapAnything local outputs (capturas/modelos generados)
+tools/map-anything-camera/out/

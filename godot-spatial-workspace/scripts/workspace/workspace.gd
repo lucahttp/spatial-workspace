@@ -28,6 +28,7 @@ const SpatialWebPanel3DScript := preload("res://scripts/ui/spatial_web_panel_3d.
 const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
 const SpatialUiRenderer2DScript := preload("res://scripts/ui/spatial_ui_renderer_2d.gd")
 const SpatialVolumeRenderer3DScript := preload("res://scripts/ui/spatial_volume_renderer_3d.gd")
+const SensorLabPanelScript := preload("res://scripts/ui/sensor_lab_panel_3d.gd")
 
 const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
 
@@ -81,6 +82,7 @@ var _pads: Node3D
 var _transcript: Node3D
 var _spatial_lab: Node3D
 var _orchestrator_hub: Node3D
+var _sensor_lab_panel: Node3D = null
 var _debug_label: Label
 var _detached: Dictionary = {}
 var _initial_transforms: Dictionary = {}
@@ -1196,6 +1198,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_palm_menu_hotkey()
 			KEY_J:
 				_toggle_right_gauge_menu_hotkey()
+			KEY_F6:
+				toggle_sensor_lab()
 
 
 func _connect_palm_menu() -> void:
@@ -1217,6 +1221,59 @@ func _connect_right_hand_gauge_menu() -> void:
 		gmenu.connect("pin_toggled", _on_right_gauge_pinned_changed)
 	if gmenu.has_signal("preset_cycled") and not gmenu.is_connected("preset_cycled", _on_right_gauge_preset_cycled):
 		gmenu.connect("preset_cycled", _on_right_gauge_preset_cycled)
+	if gmenu.has_signal("sensor_lab_requested") and not gmenu.is_connected("sensor_lab_requested", _on_sensor_lab_requested):
+		gmenu.connect("sensor_lab_requested", _on_sensor_lab_requested)
+
+
+func _on_sensor_lab_requested() -> void:
+	toggle_sensor_lab()
+
+
+## Creates the Sensor Lab panel on first use and keeps it under the XR origin
+## so it travels with the play space like the other hand panels.
+func _ensure_sensor_lab_panel() -> Node3D:
+	if _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel):
+		return _sensor_lab_panel
+	var panel := SensorLabPanelScript.new() as Node3D
+	if panel == null:
+		return null
+	panel.name = "SensorLabPanel3D"
+	var origin := _find_xr_origin()
+	if origin != null:
+		origin.add_child(panel)
+	else:
+		add_child(panel)
+	if panel.has_signal("closed") and not panel.is_connected("closed", _on_sensor_lab_closed):
+		panel.connect("closed", _on_sensor_lab_closed)
+	_sensor_lab_panel = panel
+	return panel
+
+
+func get_sensor_lab_panel() -> Node3D:
+	return _ensure_sensor_lab_panel()
+
+
+func _on_sensor_lab_closed() -> void:
+	_status("Sensor Lab cerrado")
+
+
+## Opens or closes the Sensor Lab in front of the user (right-hand menu button
+## or F6 on desktop).
+func toggle_sensor_lab() -> void:
+	var panel := _ensure_sensor_lab_panel()
+	if panel == null:
+		return
+	if panel.has_method("is_panel_open") and bool(panel.call("is_panel_open")):
+		panel.call("set_open", false)
+		return
+	var cam := _find_xr_camera()
+	var xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 1.35, -0.9))
+	if cam != null:
+		xf.origin = cam.global_position - cam.global_basis.z * 0.82 - cam.global_basis.y * 0.02
+	if panel.has_method("set_open"):
+		panel.call("set_open", true, xf)
+		SpatialAudioScript.play_chime(get_tree(), xf.origin)
+		_status("Sensor Lab abierto · probá cada cámara/sensor en vivo")
 
 
 func _get_right_gauge_menu() -> Node3D:

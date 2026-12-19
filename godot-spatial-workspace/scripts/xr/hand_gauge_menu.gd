@@ -8,6 +8,7 @@ extends Node3D
 signal gauge_setting_changed(key: String, new_value: Variant)
 signal pin_toggled(pinned: bool)
 signal preset_cycled(preset_name: String)
+signal sensor_lab_requested()
 
 const ViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
 const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
@@ -86,6 +87,7 @@ var _page_prev_btn: Button = null
 var _page_label: Label = null
 var _page_next_btn: Button = null
 var _preset_btn: Button = null
+var _sensors_btn: Button = null
 var _pin_btn: Button = null
 var _close_btn: Button = null
 
@@ -222,6 +224,17 @@ func _build_menu_nodes() -> void:
 	_preset_btn.focus_mode = Control.FOCUS_NONE
 	_preset_btn.pressed.connect(cycle_preset)
 	header.add_child(_preset_btn)
+
+	# Opens the Sensor Lab: banco de pruebas de cámaras y sensores del visor.
+	_sensors_btn = Button.new()
+	_sensors_btn.name = "SensorLabButton"
+	_sensors_btn.text = "🔬 Sensores"
+	_sensors_btn.theme = btn_theme
+	_sensors_btn.custom_minimum_size = Vector2(112, TARGET_MIN_PX)
+	_sensors_btn.add_theme_font_size_override("font_size", 14)
+	_sensors_btn.focus_mode = Control.FOCUS_NONE
+	_sensors_btn.pressed.connect(_on_sensors_pressed)
+	header.add_child(_sensors_btn)
 
 	_pin_btn = Button.new()
 	_pin_btn.text = "📌"
@@ -681,6 +694,23 @@ func prev_page() -> void:
 	var total: int = maxi(1, int(ceil(float(_ensure_mgr().get_right_hand_gauges().size()) / float(PAGE_SIZE))))
 	_page_index = (_page_index - 1 + total) % total
 	_refresh_gauges()
+
+
+func _on_sensors_pressed() -> void:
+	_bump_grace()
+	SpatialAudioScript.play_click(get_tree(), global_position)
+	_animate_press_travel()
+	sensor_lab_requested.emit()
+
+
+## Public helper so tests/tools can trigger the same intent as tapping the
+## "🔬 Sensores" button without synthesizing pointer events.
+func request_sensor_lab() -> void:
+	_on_sensors_pressed()
+
+
+func get_sensor_lab_button() -> Button:
+	return _sensors_btn
 
 
 func cycle_preset() -> void:

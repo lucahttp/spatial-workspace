@@ -90,6 +90,10 @@ if (-not $InstallOnly -or -not (Test-Path $ApkPath)) {
             $ManifestText = $ManifestText -replace '<application', "    <uses-permission android:name=`"com.picovr.permission.SPATIAL_DATA`" />`n    <application"
             Set-Content -Path $ManifestPath -Value $ManifestText -Encoding UTF8 -NoNewline
         }
+        if ($ManifestText -notmatch "android\.permission\.CAMERA") {
+            $ManifestText = $ManifestText -replace '<application', "    <uses-permission android:name=`"android.permission.CAMERA`" />`n    <application"
+            Set-Content -Path $ManifestPath -Value $ManifestText -Encoding UTF8 -NoNewline
+        }
     }
     & $GodotExe --headless --xr-mode off --verbose --path $PSScriptRoot --export-debug "PICO 4 Ultra" $ApkPath
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ApkPath)) {

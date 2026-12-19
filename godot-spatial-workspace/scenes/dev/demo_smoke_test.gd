@@ -676,6 +676,36 @@ func _run_checks() -> void:
 			gmenu.call("set_menu_open", false, Transform3D.IDENTITY, true)
 			_assert(not bool(gmenu.call("is_menu_open")) and g_col.collision_layer == 0, "Force-closed HandGaugeMenu3D must close and disable collider")
 
+			# Sensor Lab access from the right-hand menu (HandGaugeMenu3D)
+			var sensor_btn: Button = gmenu.call("get_sensor_lab_button") as Button
+			_assert(sensor_btn != null and sensor_btn.text.contains("Sensores"), "HandGaugeMenu3D must expose the 🔬 Sensores button")
+			var lab_panel: Node3D = coord.call("get_sensor_lab_panel") as Node3D
+			_assert(lab_panel != null and is_instance_valid(lab_panel), "Workspace must create SensorLabPanel3D on demand")
+			if lab_panel != null:
+				var lab_col: Area3D = lab_panel.get_node_or_null("SensorLabCollider") as Area3D
+				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must have collision_layer=0")
+				gmenu.call("request_sensor_lab")
+				await process_frame
+				_assert(bool(lab_panel.call("is_panel_open")), "HandGaugeMenu3D Sensors button must open Sensor Lab")
+				_assert(lab_col != null and lab_col.collision_layer == 2, "Open Sensor Lab collider must have collision_layer=2")
+				var test_ids: Array = lab_panel.call("get_test_ids")
+				_assert(test_ids.size() == 10, "Sensor Lab must expose 10 tests including stereo (got %d)" % test_ids.size())
+				_assert(test_ids.has("stereo"), "Sensor Lab tests must include stereo L+R")
+				_assert(test_ids.has("body"), "Sensor Lab tests must include body tracking")
+				for tid in test_ids:
+					lab_panel.call("select_test", String(tid))
+					await process_frame
+					if String(tid) == "stereo":
+						# Let the demo stereo pair emit both tagged frames and exercise
+						# the side-by-side preview + quality metrics path.
+						await create_timer(1.15).timeout
+						await process_frame
+				_assert(String(lab_panel.call("get_selected_test")) == "anchors", "Sensor Lab select_test should switch the active test")
+				lab_panel.call("set_open", false)
+				await process_frame
+				_assert(not bool(lab_panel.call("is_panel_open")), "Sensor Lab must close with set_open(false)")
+				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must return collision_layer=0")
+
 	# Rule propagation to SpatialPanel3D & XRManager + GPT Live Live-JSON tools/delegation
 	coord.call("patch_live_interaction_json", {
 		"interaction_rules": {
