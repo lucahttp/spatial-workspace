@@ -207,6 +207,15 @@ func _ready() -> void:
 	if xr_mgr != null:
 		if xr_mgr.has_signal("voice_trigger_pressed"):
 			xr_mgr.connect("voice_trigger_pressed", _on_controller_voice_pressed)
+		if xr_mgr.has_signal("controller_menu_toggled"):
+			xr_mgr.connect("controller_menu_toggled", func(hand_idx: int) -> void:
+				if hand_idx == 0:
+					_toggle_palm_menu_hotkey()
+				else:
+					_toggle_right_gauge_menu_hotkey()
+			)
+		if xr_mgr.has_signal("controller_recenter_requested"):
+			xr_mgr.connect("controller_recenter_requested", recenter)
 		if xr_mgr.has_signal("passthrough_changed"):
 			xr_mgr.connect("passthrough_changed", _on_xr_passthrough_signal)
 		if xr_mgr.has_signal("passthrough_backend_changed"):
@@ -347,6 +356,17 @@ func _connect_transcript_content() -> void:
 
 func _on_voice_command_submitted(utterance: String) -> void:
 	_status("Voz: %s" % utterance)
+	var low := utterance.strip_edges().to_lower()
+	if low.contains("escaneo"):
+		start_quick_room_scan()
+	elif low.contains("sensores"):
+		toggle_sensor_lab()
+	elif low.contains("galería") or low.contains("galeria"):
+		if _carousel != null and is_instance_valid(_carousel):
+			_carousel.visible = true
+			_status("Galería abierta")
+	elif low.contains("ordenar arco"):
+		arrange_spatial_workspace("arc")
 	if _orb != null and _orb.has_method("set_state"):
 		_orb.set_state(_orb.State.LISTENING)
 		SpatialAudioScript.play_listening_start(get_tree(), _orb.global_position)
@@ -362,7 +382,7 @@ func _on_voice_command_submitted(utterance: String) -> void:
 
 
 func _on_model_configured(provider_name: String, model_name: String, voice_id: String) -> void:
-	_status("Modelo Live configurado: %s (%s) con voz %s" % [provider_name, model_name, voice_id])
+	_status("Live: %s/%s · voz %s" % [provider_name, model_name, voice_id])
 	if _orb != null:
 		SpatialAudioScript.play_chime(get_tree(), _orb.global_position)
 
@@ -442,19 +462,19 @@ func _on_controller_voice_pressed() -> void:
 				for child in host.get_children():
 					if child.has_method("trigger_voice_session"):
 						child.call("trigger_voice_session")
-						_status("Voz: Sesión GPT Live / Orbe activada")
+						_status("Voz: GPT Live activado")
 						return
 					if child.has_method("get_orchestrator"):
 						var orch: Object = child.get_orchestrator()
 						if orch != null:
 							orch.trigger_start_button()
-							_status("Voz: Activado vía mando / dock")
+							_status("Voz: activada")
 
 
 func _on_studio_closed() -> void:
 	if _studio != null:
 		_studio.visible = false
-	_status("Estudio de código cerrado")
+	_status("Estudio cerrado")
 
 
 func _on_preview_closed() -> void:
@@ -501,7 +521,7 @@ func add_reference_card(title: String, badge: String, summary: String) -> void:
 	if _carousel == null or not _carousel.has_method("add_card"):
 		return
 	var card_id: String = _carousel.add_card(title, badge, summary)
-	_status("Tarjeta %s anclada" % title)
+	_status("Tarjeta: %s" % title)
 
 
 func _on_add_card_requested() -> void:
@@ -510,7 +530,7 @@ func _on_add_card_requested() -> void:
 
 ## Handles code execution triggered from wZed CodeStudio.
 func _on_run_requested(file_name: String) -> void:
-	_status("Ejecutando %s..." % file_name)
+	_status("Ejecutando %s…" % file_name)
 	SpatialAudioScript.play_chime(get_tree(), _studio.global_position if _studio else Vector3.ZERO)
 
 	if _orb != null and _orb.has_method("set_state"):
@@ -534,7 +554,7 @@ func _on_run_requested(file_name: String) -> void:
 
 ## Handles card selection from DocumentCarousel: routes data to WebPreview.
 func _on_card_selected(id: String, title: String, _badge: String, summary: String) -> void:
-	_status("Tarjeta seleccionada: %s" % title)
+	_status("Tarjeta: %s" % title)
 	if _orb != null and _orb.has_method("set_state"):
 		_orb.set_state(_orb.State.WORKING)
 		get_tree().create_timer(2.0).timeout.connect(func() -> void:
@@ -554,7 +574,7 @@ func _on_card_selected(id: String, title: String, _badge: String, summary: Strin
 
 
 func _on_graph_source_selected(_id: String, title: String, url: String) -> void:
-	_status("Fuente del mapa: %s" % title)
+	_status("Fuente: %s" % title)
 	if _preview != null:
 		_preview.visible = true
 		var preview_viewport := _preview.get_node_or_null("PanelViewport") as SubViewport
@@ -567,11 +587,11 @@ func _on_graph_source_selected(_id: String, title: String, url: String) -> void:
 
 
 func _on_card_archived(card_data: Dictionary) -> void:
-	_status("Archivado: %s -> Tejiendo mapa" % card_data.get("title", ""))
+	_status("Archivado: %s" % card_data.get("title", ""))
 
 
 func _on_card_discarded(card_data: Dictionary) -> void:
-	_status("Descartado a la basura: %s" % card_data.get("title", ""))
+	_status("Descartado: %s" % card_data.get("title", ""))
 
 
 ## Handles bottom dock buttons.
@@ -631,16 +651,9 @@ func _on_xr_backend_changed(_backend: String, _chroma_hex: String) -> void:
 
 
 ## Hand interaction mode changed between direct touch ("direct") and ray-based
-## ("indirect") targeting. Plays a subtle cue and reports it in the status line.
-func _on_xr_interaction_mode_changed(hand: int, mode: String) -> void:
-	var hand_label: String = "izquierda" if hand == 0 else "derecha"
-	var hand_pos: Vector3 = _hand_reference_position(hand)
-	if hand_pos != Vector3.ZERO:
-		SpatialAudioScript.play_mode_switch(get_tree(), hand_pos)
-	else:
-		SpatialAudioScript.play_mode_switch(get_tree())
-	var mode_label: String = "directa" if mode == "direct" else "indirecta (rayo)"
-	_status("Mano %s: interacción %s" % [hand_label, mode_label])
+## ("indirect") targeting. Silent so lowering hands near panels never bloops.
+func _on_xr_interaction_mode_changed(_hand: int, _mode: String) -> void:
+	pass
 
 
 ## Best known world position of a hand, for spatialized feedback.
@@ -664,25 +677,27 @@ func _hand_reference_position(hand: int) -> Vector3:
 
 func _on_xr_microgesture_triggered(hand: int, event_name: String, world_pos: Vector3) -> void:
 	var tree: SceneTree = get_tree()
+	var acted: bool = false
 	var is_swipe: bool = event_name.begins_with("thumb_swipe")
-	if is_swipe:
-		SpatialAudioScript.play_microgesture_swipe(tree, world_pos)
-	else:
-		SpatialAudioScript.play_microgesture_tap(tree, world_pos)
 	match event_name:
 		"thumb_tap":
-			_handle_microgesture_tap(hand, world_pos)
+			acted = _handle_microgesture_tap(hand, world_pos)
 		"thumb_double_tap":
-			_handle_microgesture_double_tap(hand)
+			acted = _handle_microgesture_double_tap(hand)
 		"thumb_swipe_left":
-			_step_carousel_card(-1)
+			acted = _step_carousel_card(-1)
 		"thumb_swipe_right":
-			_step_carousel_card(1)
+			acted = _step_carousel_card(1)
 		_:
-			_status("Microgesto: %s" % event_name)
+			acted = false
+	if acted:
+		if is_swipe:
+			SpatialAudioScript.play_microgesture_swipe(tree, world_pos)
+		else:
+			SpatialAudioScript.play_microgesture_tap(tree, world_pos)
 
 
-func _handle_microgesture_tap(hand: int, world_pos: Vector3) -> void:
+func _handle_microgesture_tap(hand: int, _world_pos: Vector3) -> bool:
 	var xr_mgr: XRManagerScript = _get_xr_manager()
 	var hovered_obj: Object = null
 	if xr_mgr != null and xr_mgr.has_method("get_hovered_collider_node"):
@@ -692,61 +707,38 @@ func _handle_microgesture_tap(hand: int, world_pos: Vector3) -> void:
 	var hovered_node: Node = hovered_obj as Node
 	var volume: Node3D = _find_ancestor_spatial_volume(hovered_node)
 	if volume != null:
-		var aim_origin: Vector3 = world_pos
-		var aim_dir: Vector3 = Vector3.ZERO
-		if xr_mgr != null:
-			if xr_mgr.has_method("get_aim_origin"):
-				var origin_var: Variant = xr_mgr.call("get_aim_origin", hand)
-				if origin_var is Vector3 and (origin_var as Vector3) != Vector3.ZERO:
-					aim_origin = origin_var as Vector3
-			if xr_mgr.has_method("get_aim_direction"):
-				var dir_var: Variant = xr_mgr.call("get_aim_direction", hand)
-				if dir_var is Vector3:
-					aim_dir = dir_var as Vector3
-		if aim_dir.length_squared() < 0.000001:
-			var to_volume: Vector3 = volume.global_position - aim_origin
-			if to_volume.length_squared() > 0.000001:
-				aim_dir = to_volume.normalized()
-		var pull_dist: float = aim_origin.distance_to(volume.global_position)
-		if pull_dist > 0.75 and volume.has_method("force_pull_to_hand"):
-			volume.call("force_pull_to_hand", aim_origin, aim_dir)
-			SpatialAudioScript.play_force_pull(get_tree(), volume.global_position)
-			_status("🧲 Force Pull: volumen %s atraído a la mano" % String(volume.name))
-			return
 		if volume.has_signal("volume_focused"):
 			volume.emit_signal("volume_focused", volume)
-		_status("Volumen enfocado: %s" % String(volume.name))
-		return
+		_status("Volumen: %s" % String(volume.name))
+		return true
 	var panel: Node3D = _find_ancestor_spatial_panel(hovered_node)
 	if panel != null:
 		if panel.has_signal("panel_focused"):
 			panel.emit_signal("panel_focused", panel)
 		_on_panel_focused(panel)
-		_status("Panel enfocado: %s" % String(panel.name))
-		return
-	_status("Toque: sin objetivo bajo la mano %s" % ("izquierda" if hand == 0 else "derecha"))
+		_status("Panel: %s" % String(panel.name))
+		return true
+	return false
 
 
-func _handle_microgesture_double_tap(hand: int) -> void:
+func _handle_microgesture_double_tap(_hand: int) -> bool:
 	if not _spatial_engines_initialized:
 		_init_spatial_ai_engines()
 	if _object_controller != null and _object_controller.get_undo_depth() > 0:
 		var res: Dictionary = _object_controller.undo()
 		var summary: String = str(res.get("summary", "Acción deshecha"))
-		_show_settings_toast("↩️ " + summary)
-		return
-	_status("Sin acciones para deshacer (mano %s) · recentrando" % ("izquierda" if hand == 0 else "derecha"))
-	recenter()
+		_show_settings_toast("Deshecho: " + summary)
+		return true
+	return false
 
 
-func _step_carousel_card(offset_delta: int) -> void:
-	if _carousel == null or not is_instance_valid(_carousel):
-		_status("Carrusel no disponible")
-		return
+func _step_carousel_card(offset_delta: int) -> bool:
+	if _carousel == null or not is_instance_valid(_carousel) or not _carousel.visible:
+		return false
 	if _carousel.has_method("step_card"):
 		_carousel.call("step_card", offset_delta)
-		_status("Carrusel: tarjeta %s" % ("anterior" if offset_delta > 0 else "siguiente"))
-		return
+		_status("Carrusel: %s" % ("anterior" if offset_delta > 0 else "siguiente"))
+		return true
 	var card_count: int = 0
 	if _carousel.has_method("get_card_count"):
 		var count_var: Variant = _carousel.call("get_card_count")
@@ -754,14 +746,13 @@ func _step_carousel_card(offset_delta: int) -> void:
 			card_count = int(count_var)
 	var target_var: Variant = _carousel.get("_target_offset")
 	if not (target_var is float or target_var is int):
-		_status("Carrusel: navegación no disponible")
-		return
+		return false
 	var target: float = float(target_var)
 	var max_offset: float = float(maxi(card_count - 1, 0)) if card_count > 0 else 8.0
 	target = clampf(target + float(offset_delta), -max_offset, max_offset)
 	_carousel.set("_target_offset", target)
-	_carousel.visible = true
-	_status("Carrusel: tarjeta %s" % ("anterior" if offset_delta > 0 else "siguiente"))
+	_status("Carrusel: %s" % ("anterior" if offset_delta > 0 else "siguiente"))
+	return true
 
 
 func _on_xr_microgesture_scroll(hand: int, scroll_rate: Vector2) -> void:
@@ -868,7 +859,7 @@ func _find_ancestor_spatial_panel(node: Node) -> Node3D:
 
 func _on_passthrough_changed(mode: int) -> void:
 	if mode != 0:
-		_status("Modo XR: VR Espacio")
+		_status("XR: VR")
 		return
 	var backend := ""
 	var chroma_hex := ""
@@ -878,16 +869,16 @@ func _on_passthrough_changed(mode: int) -> void:
 		if _xr_manager.has_method("get_pcvr_chroma_hex"):
 			chroma_hex = String(_xr_manager.call("get_pcvr_chroma_hex"))
 	if backend == "pcvr_chroma":
-		_status("Modo XR: MR Passthrough (PCVR Chroma %s · F8 color)" % chroma_hex)
+		_status("XR: passthrough PCVR (%s)" % chroma_hex)
 	elif not backend.is_empty() and backend != "off":
-		_status("Modo XR: MR Passthrough (%s)" % backend)
+		_status("XR: passthrough MR (%s)" % backend)
 	else:
-		_status("Modo XR cambiado: MR Passthrough")
+		_status("XR: passthrough MR")
 
 
 func _on_settings_pressed() -> void:
 	SpatialAudioScript.play_click(get_tree())
-	_status("Ajustes: Configuración de Manos, XR y Voz")
+	_status("Ajustes abiertos")
 	_open_transcript_settings("xr")
 
 
@@ -908,7 +899,7 @@ func recenter() -> void:
 	if XRServer.primary_interface != null:
 		XRServer.center_on_hmd(XRServer.RESET_BUT_KEEP_TILT, true)
 	SpatialAudioScript.play_chime(get_tree())
-	_status("Workspace recentrado frente a tu vista")
+	_status("Espacio recentrado")
 
 
 ## Resets all panels and entities back to their initial ergonomic positions.
@@ -1020,7 +1011,7 @@ func reset_xr_layout() -> void:
 	if _spatial_lab != null:
 		_spatial_lab.visible = true
 	if _orb != null:
-		_orb.position = Vector3(0.0, 1.86, -1.08)
+		_orb.position = Vector3(0.0, 1.56, -0.96)
 		_orb.rotation = Vector3.ZERO
 		_orb.scale = Vector3.ONE
 	SpatialAudioScript.play_chime(get_tree())
@@ -1031,7 +1022,7 @@ func _process(delta: float) -> void:
 	if _object_controller != null and _object_controller.get_deferred_count() > 0:
 		var applied_deferred: Array[Dictionary] = _object_controller.process_deferred_queue(_active_spatial_camera())
 		if not applied_deferred.is_empty():
-			_status("🪄 %d acciones espaciales diferidas aplicadas" % applied_deferred.size())
+			_status("Acciones diferidas: %d" % applied_deferred.size())
 	if _xr_manager == null or _debug_label == null:
 		return
 	if not _xr_manager.is_session_active():
@@ -1245,6 +1236,14 @@ func _ensure_sensor_lab_panel() -> Node3D:
 		add_child(panel)
 	if panel.has_signal("closed") and not panel.is_connected("closed", _on_sensor_lab_closed):
 		panel.connect("closed", _on_sensor_lab_closed)
+	if panel.has_signal("panel_focused") and not panel.is_connected("panel_focused", _on_panel_focused):
+		panel.connect("panel_focused", _on_panel_focused)
+	var smgr: SpatialSettingsManagerScript = get_settings_manager()
+	if smgr != null:
+		if panel.has_method("apply_spatial_settings"):
+			panel.call("apply_spatial_settings", smgr.get_all_settings())
+		if panel.has_method("apply_interaction_rules"):
+			panel.call("apply_interaction_rules", smgr.get_all_rules())
 	_sensor_lab_panel = panel
 	return panel
 
@@ -1273,7 +1272,7 @@ func toggle_sensor_lab() -> void:
 	if panel.has_method("set_open"):
 		panel.call("set_open", true, xf)
 		SpatialAudioScript.play_chime(get_tree(), xf.origin)
-		_status("Sensor Lab abierto · probá cada cámara/sensor en vivo")
+		_status("Sensor Lab abierto")
 
 
 func _get_right_gauge_menu() -> Node3D:
@@ -1289,11 +1288,11 @@ func _get_right_gauge_menu() -> Node3D:
 
 
 func _on_right_gauge_pinned_changed(pinned: bool) -> void:
-	_show_settings_toast("📌 Gauges mano derecha fijados en el espacio" if pinned else "✋ Gauges vinculados de nuevo a la palma derecha")
+	_show_settings_toast("Gauges fijados" if pinned else "Gauges en la palma")
 
 
 func _on_right_gauge_preset_cycled(preset_name: String) -> void:
-	_show_settings_toast("🎯 Preset (mano derecha): %s" % preset_name.capitalize())
+	_show_settings_toast("Preset: %s" % preset_name.capitalize())
 
 
 func _toggle_right_gauge_menu_hotkey() -> void:
@@ -1332,11 +1331,14 @@ func _on_palm_menu_action(action_id: String) -> void:
 func _on_bimanual_gesture(gesture_name: String) -> void:
 	if gesture_name == "bimanual_recenter" and allow_bimanual_auto_recenter:
 		recenter()
-		_status("Gesto bimanual: Espacio recentrado")
+		_status("Espacio recentrado")
 
 
 func _on_panel_focused(active_panel: Node3D) -> void:
-	for panel_node in _xr_layout_panels().values():
+	var focus_panels: Array = _xr_layout_panels().values()
+	if _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel):
+		focus_panels.append(_sensor_lab_panel)
+	for panel_node in focus_panels:
 		var p3d := panel_node as Node3D
 		if p3d != null and p3d.visible and p3d.has_method("set_focus_dim"):
 			p3d.call("set_focus_dim", p3d != active_panel)
@@ -1384,7 +1386,7 @@ func _cycle_pcvr_chroma_hotkey() -> void:
 	var preset: String = _xr_manager.cycle_pcvr_chroma_preset()
 	if _xr_manager.get_passthrough_backend() != "pcvr_chroma":
 		_xr_manager.apply_pcvr_chroma_passthrough(true)
-	_status("PCVR MR Chroma: %s (%s)" % [preset, _xr_manager.get_pcvr_chroma_hex()])
+	_status("Chroma PCVR: %s (%s)" % [preset, _xr_manager.get_pcvr_chroma_hex()])
 
 
 # --- Spatial Notes and Demo Showcase --------------------------------------
@@ -1425,7 +1427,7 @@ func clear_spatial_notes() -> void:
 ## visual modes, NIM analysis, PLY export, a spatial note and back to normal.
 func run_full_demo_showcase() -> void:
 	if _demo_tour_running:
-		_status("Demo Tour ya está en marcha")
+		_status("Demo Tour en curso")
 		return
 	if not is_inside_tree() or _demo_tour_timer == null:
 		return
@@ -1434,7 +1436,7 @@ func run_full_demo_showcase() -> void:
 	_demo_tour_running = true
 	_demo_tour_step = 0
 	_demo_tour_timer.start()
-	_status("Demo Tour: 8 pasos en marcha (F9)")
+	_status("Demo Tour iniciado (F9)")
 
 
 ## One step of the demo showcase, driven by the tour timer.
@@ -1476,9 +1478,9 @@ func _tour_finish() -> void:
 		if raw is Vector2i:
 			counts = raw
 	if counts.y > 0:
-		_status("Demo Tour completado · %d/%d capacidades probadas" % [counts.x, counts.y])
+		_status("Demo completado: %d/%d" % [counts.x, counts.y])
 	else:
-		_status("Demo Tour completado")
+		_status("Demo completado")
 
 
 # --- Spatial Orchestrator Services (Revolver + Agent Bridge + MCP 3D) ------
@@ -1640,9 +1642,9 @@ func start_quick_room_scan(duration_sec: float = -1.0) -> Dictionary:
 		scan_state = str(mesh.call("get_scan_state"))
 	var scan_ok: bool = scan_state != "degraded"
 	if scan_ok:
-		_status("Escaneo rápido de habitación: %.0f s (%s)" % [duration, scan_state])
+		_status("Escaneo: %.0f s (%s)" % [duration, scan_state])
 	else:
-		_status("Escaneo rápido no disponible (PICO Spatial Mesh sin extensión)")
+		_status("Escaneo no disponible")
 	return {"ok": scan_ok, "duration_sec": duration, "scan_state": scan_state}
 
 
@@ -1662,7 +1664,7 @@ func freeze_room_scan() -> Dictionary:
 			coverage = float(cov_raw)
 	var frozen_ok: bool = scan_state != "degraded"
 	if frozen_ok:
-		_status("Escaneo congelado: %s · cobertura %.0f%%" % [scan_state, coverage * 100.0])
+		_status("Escaneo congelado: %s · %.0f%%" % [scan_state, coverage * 100.0])
 	return {"ok": frozen_ok, "scan_state": scan_state, "coverage_ratio": coverage}
 
 
@@ -1865,7 +1867,7 @@ func _propagate_spatial_ai_rules(rules: Dictionary) -> void:
 
 func _on_quick_look_spawned(record: Dictionary) -> void:
 	var title: String = str(record.get("title", record.get("source", "Preview")))
-	_status("QuickLook abierto: %s" % title)
+	_status("QuickLook: %s" % title)
 	var node_v: Variant = record.get("node", null)
 	if not (node_v is Node3D) or not is_instance_valid(node_v as Node3D):
 		return
@@ -1889,7 +1891,7 @@ func _on_quick_look_closed(preview_id: String) -> void:
 
 func _on_quick_look_pop_out(file_info: Dictionary) -> void:
 	var path_str: String = str(file_info.get("path", file_info.get("source", "")))
-	_status("Pop-out solicitado: %s" % path_str)
+	_status("Pop-out: %s" % path_str)
 	if not path_str.is_empty() and _studio != null:
 		_studio.visible = true
 		var studio_2d := _find_code_studio_panel()
@@ -2130,7 +2132,7 @@ func manipulate_spatial_object(params: Dictionary) -> Dictionary:
 		res = _object_controller.manipulate(clean_params, cam, true)
 	var sum: String = str(res.get("summary", ""))
 	if bool(res.get("ok", false)) and not sum.is_empty():
-		_show_settings_toast("🪄 " + sum)
+		_show_settings_toast(sum)
 	return res
 
 
@@ -2140,7 +2142,7 @@ func arrange_spatial_workspace(mode: String, params: Dictionary = {}) -> Diction
 	var clean_mode: String = mode.strip_edges().to_lower()
 	if clean_mode == "clear_generative":
 		var removed: int = clear_generative_parts()
-		_show_settings_toast("🧹 %d partes generativas cerradas" % removed)
+		_show_settings_toast("Partes cerradas: %d" % removed)
 		return {"ok": true, "mode": clean_mode, "cleared": removed, "summary": "Partes generativas limpiadas (%d)" % removed}
 	if _object_controller == null:
 		return {"ok": false, "summary": "Controlador espacial no inicializado"}
@@ -2148,7 +2150,7 @@ func arrange_spatial_workspace(mode: String, params: Dictionary = {}) -> Diction
 	var res: Dictionary = _object_controller.arrange_workspace(clean_mode, params, cam)
 	var sum: String = str(res.get("summary", ""))
 	if bool(res.get("ok", false)) and not sum.is_empty():
-		_show_settings_toast("📐 " + sum)
+		_show_settings_toast(sum)
 	return res
 
 
@@ -2239,7 +2241,7 @@ func render_spatial_part(spec_or_text: Variant, options: Dictionary = {}) -> Dic
 			vol.snap_to_tabletop_surface()
 		_apply_settings_to_generative_node(vol)
 		_track_generative_part(part_id, vol, "volume", title, [part_id, title, "volumen"], {"container": "volume", "rendered_nodes": renderer_3d.get_rendered_node_count()})
-		_show_settings_toast("🧊 Volumen 3D: %s" % title)
+		_show_settings_toast("Volumen: %s" % title)
 		return {
 			"ok": built_ok,
 			"part_id": part_id,
@@ -2282,7 +2284,7 @@ func render_spatial_part(spec_or_text: Variant, options: Dictionary = {}) -> Dic
 		renderer_2d.edit_requested.connect(_on_spatial_ui_edit_requested.bind(renderer_2d))
 	_apply_settings_to_generative_node(panel)
 	_track_generative_part(part_id, panel, "window", title, [part_id, title, "panel"], {"container": "window", "renderer_2d": renderer_2d})
-	_show_settings_toast("🪟 UI generativa: %s" % title)
+	_show_settings_toast("UI: %s" % title)
 	return {
 		"ok": ok_2d,
 		"part_id": part_id,
@@ -2353,7 +2355,7 @@ func show_spatial_map(query: String, options: Dictionary = {}) -> Dictionary:
 		vol.snap_to_tabletop_surface()
 	_apply_settings_to_generative_node(vol)
 	_track_generative_part(part_id, vol, "volume", title, [part_id, title, clean_query, "mapa", "map"], {"query": clean_query})
-	_show_settings_toast("🗺️ Mapa 3D: %s" % title)
+	_show_settings_toast("Mapa: %s" % title)
 	return {
 		"ok": true,
 		"part_id": part_id,
@@ -2392,7 +2394,7 @@ func open_web_url(url: String, title: String = "", html: String = "") -> Diction
 
 	_apply_settings_to_generative_node(panel)
 	_track_generative_part(part_id, panel, "web", resolved_title, [part_id, resolved_title, "web", "navegador"], {"url": clean_url})
-	_show_settings_toast("🌐 Panel Web: %s" % resolved_title)
+	_show_settings_toast("Web: %s" % resolved_title)
 	return {
 		"ok": true,
 		"part_id": part_id,
@@ -2438,14 +2440,14 @@ func compile_openscad_part(scad_code: String, title: String = "OpenSCAD 3D") -> 
 			var n_var: Variant = res.get("node", null)
 			if bool(res.get("ok", false)) and n_var is Node3D:
 				vol.set_content_node(n_var as Node3D, true)
-				_status("🧱 OpenSCAD compilado: %s" % resolved_title)
+				_status("OpenSCAD: %s" % resolved_title)
 			else:
-				_status("⚠ Error OpenSCAD: %s" % str(res.get("error", "")))
+				_status("Error OpenSCAD: %s" % str(res.get("error", "")))
 		)
 
 	_apply_settings_to_generative_node(vol)
 	_track_generative_part(part_id, vol, "volume", resolved_title, [part_id, resolved_title, "openscad", "cad"], {"sidecar_url": sidecar_url})
-	_show_settings_toast("🧱 OpenSCAD: %s" % resolved_title)
+	_show_settings_toast("OpenSCAD: %s" % resolved_title)
 	return {
 		"ok": true,
 		"part_id": part_id,
@@ -2648,7 +2650,7 @@ func _on_spatial_ui_action_triggered(part_id: String, action: Dictionary, collec
 	for k in collected_values.keys():
 		pairs.append("%s: %s" % [str(k), str(collected_values[k])])
 	var summary_msg: String = ("Responded with: %s" % ", ".join(pairs)) if not pairs.is_empty() else ("Pressed: %s" % ev_name)
-	_status("🧩 %s -> %s" % [part_id, summary_msg])
+	_status("%s -> %s" % [part_id, summary_msg])
 	var t2d: Node = _find_transcript_2d()
 	if t2d != null and t2d.has_method("get_gpt_live_client"):
 		var client: Variant = t2d.call("get_gpt_live_client")
@@ -2660,12 +2662,12 @@ func _on_spatial_ui_action_triggered(part_id: String, action: Dictionary, collec
 func _on_spatial_ui_edit_requested(part_id: String, _prior_spec: Dictionary, renderer_node: Variant) -> void:
 	if renderer_node != null and is_instance_valid(renderer_node) and renderer_node.has_method("unfreeze"):
 		renderer_node.call("unfreeze")
-	_status("✎ Editando %s" % part_id)
+	_status("Editando %s" % part_id)
 
 
 func _on_spatial_volume_callout_clicked(part_id: String, callout_id: String, payload: Dictionary) -> void:
 	var lbl: String = str(payload.get("label", callout_id))
-	_show_settings_toast("📍 %s · %s" % [part_id, lbl])
+	_show_settings_toast("%s · %s" % [part_id, lbl])
 
 
 func _on_spatial_volume_sub_action(part_id: String, action: Dictionary) -> void:
@@ -2749,33 +2751,33 @@ func _on_orchestrator_showcase_tick() -> void:
 				_provider_revolver.set_budget_cap(1.00, true)
 			if env != null and env.has_method("enable_demo_mode"):
 				env.call("enable_demo_mode", true)
-			_status("Showcase 1/7 · Free Tier Revolver + Room Twin Demo activos")
+			_status("Showcase 1/7 · Revolver + Room Twin")
 		1:
 			trigger_voice_demo_command("Hey Buddy, simula un limite 429 en el free revolver")
-			_status("Showcase 2/7 · HTTP 429 Failover automático -> Cost Telemetry 3D")
+			_status("Showcase 2/7 · Failover 429")
 		2:
 			if _agent_bridge != null:
 				_agent_bridge.dispatch_expert_task("opencode", "spatial_coder", "Optimizar SpatialPanel3D & OpenXR shaders", _provider_revolver)
-			_status("Showcase 3/7 · OpenCode Coder Expert -> PR Board 3D")
+			_status("Showcase 3/7 · OpenCode -> PR Board")
 		3:
 			if _agent_bridge != null:
 				_agent_bridge.dispatch_expert_task("t3code", "mcp_researcher", "Mapear MCP Apps y Spatial Artifacts 3D", _provider_revolver)
-			_status("Showcase 4/7 · T3Code Research Expert -> Grafo + Carrusel")
+			_status("Showcase 4/7 · T3Code -> Mapa + Carrusel")
 		4:
 			if _agent_bridge != null:
 				_agent_bridge.dispatch_expert_task("orca", "scene_architect", "Construir Room Twin 3D con SpatialLM", _provider_revolver)
 			spawn_spatial_note("MCP Spatial Artifact + Nota 3D activos", Color("#e0f2fe"))
-			_status("Showcase 5/7 · Orca Scene Architect -> Room Twin 3D + Nota")
+			_status("Showcase 5/7 · Orca -> Room Twin + Nota")
 		5:
 			if _agent_bridge != null:
 				_agent_bridge.dispatch_expert_task("orca", "cost_analyst", "Verificar ahorro Free Tier & Budget Cap", _provider_revolver)
-			_status("Showcase 6/7 · Cost Control Audit ($0.00 tier gratuito)")
+			_status("Showcase 6/7 · Auditoría de costos")
 		6:
 			_showcase_running = false
 			if _showcase_timer != null:
 				_showcase_timer.stop()
 			if _mcp_registry != null:
-				_status("Showcase 7/7 completado · %d Spatial Artifacts 3D activos" % _mcp_registry.get_artifacts_count())
+				_status("Showcase 7/7 · %d artifacts 3D" % _mcp_registry.get_artifacts_count())
 			else:
 				_status("Showcase 7/7 completado")
 			return
@@ -2801,21 +2803,21 @@ func _tour_step_demo_mode() -> void:
 				var mgr := env.call("get_pico_mesh_manager") as Node3D
 				if mgr != null and mgr.has_method("set_demo_mode"):
 					mgr.call("set_demo_mode", true)
-	_status("Demo Tour 1/8 · Modo Demo activado")
+	_status("Demo 1/8 · Modo demo")
 
 
 ## Step 2: asks the environment for a refined room layout (SpatialLM).
 func _tour_step_refinement() -> void:
 	var env := _find_spatial_environment()
 	if env == null:
-		_status("Demo Tour 2/8 · SpatialEnvironment no disponible")
+		_status("Demo 2/8 · Sin entorno")
 		return
 	if env.has_method("trigger_demo_room_refinement"):
 		env.call("trigger_demo_room_refinement")
 		_tour_mark_capability("Layout")
-		_status("Demo Tour 2/8 · Refinado de layout (SpatialLM)")
+		_status("Demo 2/8 · Layout refinado")
 		return
-	_status("Demo Tour 2/8 · Refinado de layout no disponible")
+	_status("Demo 2/8 · Refinado no disponible")
 
 
 ## Steps 3, 4 and 8: switches the layout visual mode and mirrors it in the panel.
@@ -2829,45 +2831,45 @@ func _tour_step_layout_mode(mode: int) -> void:
 	var label := "Oclusión MR"
 	if mode >= 0 and mode < names.size():
 		label = names[mode]
-	_status("Demo Tour · Layout visual: %s" % label)
+	_status("Demo · Layout: %s" % label)
 
 
 ## Step 5: runs the NIM VLM analysis of the current view.
 func _tour_step_nim() -> void:
 	var env := _find_spatial_environment()
 	if env == null:
-		_status("Demo Tour 5/8 · NIM VLM no disponible")
+		_status("Demo 5/8 · No disponible")
 		return
 	if env.has_method("trigger_demo_nim_analysis"):
 		env.call("trigger_demo_nim_analysis")
 		_tour_mark_capability("NIM")
-		_status("Demo Tour 5/8 · NIM VLM analizando la vista")
+		_status("Demo 5/8 · NIM VLM")
 		return
-	_status("Demo Tour 5/8 · NIM VLM no disponible")
+	_status("Demo 5/8 · No disponible")
 
 
 ## Step 6: exports the local room mesh as PLY.
 func _tour_step_ply() -> void:
 	var env := _find_spatial_environment()
 	if env == null or not env.has_method("export_local_room_ply"):
-		_status("Demo Tour 6/8 · Export PLY no disponible")
+		_status("Demo 6/8 · PLY no disponible")
 		return
 	var result: Dictionary = env.call("export_local_room_ply", "room_scan.ply")
 	if bool(result.get("ok", false)):
 		_tour_mark_capability("PLY")
-		_status("Demo Tour 6/8 · PLY exportado (%d bytes)" % int(result.get("bytes", 0)))
+		_status("Demo 6/8 · PLY (%d bytes)" % int(result.get("bytes", 0)))
 	else:
-		_status("Demo Tour 6/8 · PLY: %s" % String(result.get("error", "sin mesh local")))
+		_status("Demo 6/8 · PLY: %s" % String(result.get("error", "sin mesh local")))
 
 
 ## Step 7: anchors a spatial note in the room.
 func _tour_step_note() -> void:
 	var note := spawn_spatial_note()
 	if note == null:
-		_status("Demo Tour 7/8 · No se pudo crear la nota 3D")
+		_status("Demo 7/8 · Sin nota")
 		return
 	_tour_mark_capability("Nota3D")
-	_status("Demo Tour 7/8 · Nota 3D anclada en el espacio")
+	_status("Demo 7/8 · Nota anclada")
 
 
 ## Applies a layout visual mode on the environment or on the layout builder.
@@ -2967,19 +2969,19 @@ func apply_device_profile(profile: int, animated: bool = true) -> void:
 	match profile:
 		DeviceProfile.MR_XR_VR:
 			_apply_xr_layout(tween)
-			_status("Layout: MR/XR/VR 6DoF Espacial")
+			_status("Layout: XR 6DoF")
 		DeviceProfile.DESKTOP:
 			_apply_desktop_layout(tween)
-			_status("Layout: Desktop Widescreen 3 Paneles")
+			_status("Layout: Desktop")
 		DeviceProfile.TABLET:
 			_apply_tablet_layout(tween)
-			_status("Layout: Tablet Foco Adaptativo")
+			_status("Layout: Tablet")
 		DeviceProfile.MOBILE:
 			_apply_mobile_layout(tween)
-			_status("Layout: Mobile Vertical Compacto")
+			_status("Layout: Mobile")
 		DeviceProfile.TV:
 			_apply_tv_layout(tween)
-			_status("Layout: TV Panorámica 10-Foot 4K")
+			_status("Layout: TV")
 
 
 func _apply_desktop_layout(tween: Tween) -> void:
@@ -3191,13 +3193,13 @@ func open_provider_file_viewer(backend: String = "auto") -> void:
 		_studio.visible = true
 	if _agent_bridge != null and _agent_bridge.has_method("fetch_remote_files"):
 		_agent_bridge.call("fetch_remote_files", backend, "")
-	_status("Visor de Archivos abierto (%s)" % backend.to_upper())
+	_status("Visor de archivos (%s)" % backend.to_upper())
 
 
 func open_provider_preview() -> void:
 	if _preview != null:
 		_preview.visible = true
-	_status("Preview de proveedor visible")
+	_status("Vista previa visible")
 
 
 func _on_remote_file_requested(backend: String, file_path: String) -> void:
@@ -3217,7 +3219,7 @@ func _on_provider_file_content_received(backend: String, file_path: String, cont
 	var studio_2d := _find_code_studio_panel()
 	if studio_2d != null and studio_2d.has_method("open_remote_file"):
 		studio_2d.call("open_remote_file", file_path, content, diff_text, backend)
-	_status("Archivo abierto (%s): %s" % [backend, file_path.get_file()])
+	_status("Archivo: %s (%s)" % [file_path.get_file(), backend])
 
 
 func _on_provider_preview_received(payload: Dictionary) -> void:
@@ -3310,12 +3312,12 @@ func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dicti
 				var inspect_tier: String = String(arguments.get("tier", ""))
 				tool_result = inspect_environment_ai(inspect_prompt, inspect_tier)
 				tool_result["action"] = "inspect_environment"
-				_status("Inspección IA del entorno (%s)" % String(tool_result.get("tier", "")))
+				_status("Inspección IA (%s)" % String(tool_result.get("tier", "")))
 			elif action_str == "query_room_objects":
 				var room_query: String = String(arguments.get("query", ""))
 				tool_result = query_room_objects(room_query)
 				tool_result["action"] = "query_room_objects"
-				_status("Consulta sala: %d objetos" % int(tool_result.get("count", 0)))
+				_status("Sala: %d objetos" % int(tool_result.get("count", 0)))
 		"adjust_settings":
 			var dedup_hit: Dictionary = _consume_voice_settings_dedup(arguments)
 			if not dedup_hit.is_empty():
@@ -3401,7 +3403,7 @@ func patch_live_interaction_json(patch: Variant, actor: String = "model", reason
 	var res: Dictionary = mgr.apply_live_json_patch(patch, true, actor, reason)
 	var summary: String = str(res.get("summary", ""))
 	if bool(res.get("ok", false)) and not summary.is_empty():
-		_show_settings_toast("🎛️ " + summary)
+		_show_settings_toast(summary)
 	return res
 
 
@@ -3451,12 +3453,12 @@ func _on_live_json_updated(changed_keys: PackedStringArray, document: Dictionary
 		_apply_live_rules_to_panels(rules_var as Dictionary)
 
 	if actor == "live_json_file":
-		_show_settings_toast("📄 Perfil Live JSON recargado (%d cambios)" % changed_keys.size())
+		_show_settings_toast("Live JSON recargado (%d)" % changed_keys.size())
 	elif actor == "right_hand_gauge" and not changed_keys.is_empty():
 		var mgr: SpatialSettingsManagerScript = get_settings_manager()
 		var last_key: String = str(changed_keys[changed_keys.size() - 1])
 		var val_text: String = mgr.format_value(last_key) if mgr != null else ""
-		_status("✋ Gauge derecha: %s = %s" % [last_key, val_text])
+		_status("Gauge: %s = %s" % [last_key, val_text])
 		_sync_gauge_update_to_live_model(changed_keys, document)
 
 
@@ -3529,7 +3531,7 @@ func _apply_live_rules_to_panels(rules: Dictionary) -> void:
 		var sidecar_s: String = str(rules.get("openscad_sidecar_url", "")).strip_edges()
 		if not sidecar_s.is_empty():
 			_quick_look.set_sidecar_url(sidecar_s)
-	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub]:
+	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub, _sensor_lab_panel]:
 		var p3d := panel_node as Node3D
 		if p3d != null and is_instance_valid(p3d) and p3d.has_method("apply_interaction_rules"):
 			p3d.call("apply_interaction_rules", rules)
@@ -3567,7 +3569,7 @@ func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStrin
 	if settings.has("bimanual_auto_recenter"):
 		allow_bimanual_auto_recenter = bool(settings.get("bimanual_auto_recenter", false))
 
-	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub]:
+	for panel_node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub, _sensor_lab_panel]:
 		var p3d := panel_node as Node3D
 		if p3d != null and is_instance_valid(p3d) and p3d.has_method("apply_spatial_settings"):
 			p3d.call("apply_spatial_settings", settings)
@@ -3653,7 +3655,7 @@ func apply_voice_settings_command(utterance: String, _source: String = "voice") 
 		_set_right_hand_gauges_ui(ui_action)
 	var summary: String = str(res.get("summary", ""))
 	if not summary.is_empty():
-		_show_settings_toast("🎛️ " + summary)
+		_show_settings_toast(summary)
 	return res
 
 
@@ -3664,7 +3666,7 @@ func apply_structured_settings_tool(arguments: Dictionary) -> Dictionary:
 	var res: Dictionary = mgr.apply_structured_tool_call(arguments, true)
 	var summary: String = str(res.get("summary", ""))
 	if bool(res.get("ok", false)) and not summary.is_empty():
-		_show_settings_toast("🎛️ " + summary)
+		_show_settings_toast(summary)
 	return res
 
 

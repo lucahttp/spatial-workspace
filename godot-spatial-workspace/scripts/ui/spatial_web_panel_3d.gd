@@ -42,7 +42,7 @@ const WEB_SCROLL_STEP_PX := 280
 var _content_mode: ContentMode = ContentMode.IDLE
 var _target_url: String = ""
 var _target_html: String = ""
-var _current_title: String = "Web / HTML Espacial"
+var _current_title: String = "Web"
 var _video_url: String = ""
 var _video_playing: bool = false
 var _pdf_id: String = ""
@@ -170,7 +170,7 @@ func _build_panel_nodes() -> void:
 func _build_fallback_ui(parent: Control) -> void:
 	var frame := PanelContainer.new()
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	frame.add_theme_stylebox_override("panel", ThemeHelperScript.make_glass_style(Color(0.06, 0.11, 0.22, 0.90), 0.90, 26))
+	frame.add_theme_stylebox_override("panel", ThemeHelperScript.make_glass_style(Color(0.14, 0.15, 0.18, 1.0), 0.78, 26))
 	parent.add_child(frame)
 
 	var margin := MarginContainer.new()
@@ -188,7 +188,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	toolbar.add_theme_constant_override("separation", 8)
 	vbox.add_child(toolbar)
 
-	var btn_theme: Theme = ThemeHelperScript.make_button_theme(Color(0.24, 0.84, 1.0, 1.0))
+	var btn_theme: Theme = ThemeHelperScript.make_button_theme(Color(0.86, 0.90, 0.96, 1.0))
 
 	var back_btn := Button.new()
 	back_btn.text = "◀"
@@ -237,7 +237,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	_mode_badge_lbl = Label.new()
 	_mode_badge_lbl.text = "WEB"
 	_mode_badge_lbl.add_theme_font_size_override("font_size", 13)
-	_mode_badge_lbl.add_theme_color_override("font_color", Color(0.32, 0.92, 1.0, 1.0))
+	_mode_badge_lbl.add_theme_color_override("font_color", Color(0.88, 0.91, 0.96, 0.95))
 	toolbar.add_child(_mode_badge_lbl)
 
 	_header_title_lbl = Label.new()
@@ -249,7 +249,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	toolbar.add_child(_header_title_lbl)
 
 	_pin_btn = Button.new()
-	_pin_btn.text = "📌 Pin"
+	_pin_btn.text = "Fijar"
 	_pin_btn.theme = btn_theme
 	_pin_btn.custom_minimum_size = Vector2(96, TOOLBAR_BUTTON_MIN_H)
 	_pin_btn.focus_mode = Control.FOCUS_NONE
@@ -268,7 +268,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	_pdf_controls_row.visible = false
 	_pdf_controls_row.add_theme_constant_override("separation", 8)
 	var pdf_prev := Button.new()
-	pdf_prev.text = "◀ Pág Anterior"
+	pdf_prev.text = "◀"
 	pdf_prev.theme = btn_theme
 	pdf_prev.custom_minimum_size = Vector2(0, TOOLBAR_BUTTON_MIN_H)
 	pdf_prev.focus_mode = Control.FOCUS_NONE
@@ -282,7 +282,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	_pdf_page_lbl.text = "Página 1 / 1"
 	_pdf_controls_row.add_child(_pdf_page_lbl)
 	var pdf_next := Button.new()
-	pdf_next.text = "Pág Siguiente ▶"
+	pdf_next.text = "▶"
 	pdf_next.theme = btn_theme
 	pdf_next.custom_minimum_size = Vector2(0, TOOLBAR_BUTTON_MIN_H)
 	pdf_next.focus_mode = Control.FOCUS_NONE
@@ -294,21 +294,21 @@ func _build_fallback_ui(parent: Control) -> void:
 	_video_controls_row.visible = false
 	_video_controls_row.add_theme_constant_override("separation", 8)
 	var play_btn := Button.new()
-	play_btn.text = "▶ Reproducir"
+	play_btn.text = "▶"
 	play_btn.theme = btn_theme
 	play_btn.custom_minimum_size = Vector2(0, TOOLBAR_BUTTON_MIN_H)
 	play_btn.focus_mode = Control.FOCUS_NONE
 	play_btn.pressed.connect(resume_video)
 	_video_controls_row.add_child(play_btn)
 	var pause_btn := Button.new()
-	pause_btn.text = "⏸ Pausa"
+	pause_btn.text = "⏸"
 	pause_btn.theme = btn_theme
 	pause_btn.custom_minimum_size = Vector2(0, TOOLBAR_BUTTON_MIN_H)
 	pause_btn.focus_mode = Control.FOCUS_NONE
 	pause_btn.pressed.connect(pause_video)
 	_video_controls_row.add_child(pause_btn)
 	var stop_btn := Button.new()
-	stop_btn.text = "⏹ Detener"
+	stop_btn.text = "⏹"
 	stop_btn.theme = btn_theme
 	stop_btn.custom_minimum_size = Vector2(0, TOOLBAR_BUTTON_MIN_H)
 	stop_btn.focus_mode = Control.FOCUS_NONE
@@ -328,7 +328,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	_status_body_lbl.bbcode_enabled = true
 	_status_body_lbl.selection_enabled = true
 	_status_body_lbl.add_theme_font_size_override("normal_font_size", 16)
-	_status_body_lbl.text = "Listo para abrir URLs, HTML interactivo, video o PDF."
+	_status_body_lbl.text = "Sin contenido"
 	vbox.add_child(_status_body_lbl)
 
 
@@ -528,6 +528,13 @@ func _process_native_pointers() -> void:
 	if _xr_manager == null:
 		return
 	for hand: int in [0, 1]:
+		# Bare hands only interact with the web layer through the armed pointer.
+		if _xr_manager.is_using_bare_hand(hand) and _xr_manager.has_method("is_hand_pointer_armed") and not bool(_xr_manager.call("is_hand_pointer_armed", hand)):
+			if _pointer_pressed[hand]:
+				_pointer_pressed[hand] = false
+				var rel_uv: Vector2 = _last_uvs[hand]
+				_dispatch_pointer(rel_uv.x, rel_uv.y, 1)
+			continue
 		var owned_pinch: bool = _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null
 		var trigger: bool = (not owned_pinch) and _xr_manager.is_trigger_pressed(hand)
 		var trigger_just: bool = (not owned_pinch) and (_xr_manager.is_trigger_just_pressed(hand) if _xr_manager.has_method("is_trigger_just_pressed") else trigger)
@@ -636,7 +643,7 @@ func load_url(url: String, title: String = "") -> void:
 	_current_title = title if not title.is_empty() else url
 	if _nav_history.is_empty() or _nav_history[_nav_history.size() - 1] != url:
 		_nav_history.append(url)
-	_update_toolbar_ui("WEB", _current_title, "[color=#67e8f9]URL:[/color] %s\n\n%s" % [
+	_update_toolbar_ui("WEB", _current_title, "[color=#e2e8f0]URL:[/color] %s\n\n%s" % [
 		url,
 		"Renderizado nativo OpenXR WebView activo." if _native_attached else "Vista previa desktop / fallback lista.",
 	])
@@ -655,7 +662,7 @@ func load_html(html: String, title: String = "HTML Preview", base_url: String = 
 	_target_html = html
 	_current_title = title
 	var snippet: String = html.strip_edges().substr(0, 600).replace("[", "(").replace("]", ")")
-	_update_toolbar_ui("HTML", title, "[color=#34d399]HTML / WebGL interactivo[/color]\n[color=#94a3b8]%s[/color]\n\n[code]%s[/code]" % [base_url, snippet])
+	_update_toolbar_ui("HTML", title, "[color=#e2e8f0]HTML / WebGL interactivo[/color]\n[color=#a7b0bf]%s[/color]\n\n[code]%s[/code]" % [base_url, snippet])
 	if _native_attached and _bridge != null:
 		_bridge.call("loadHtml", _surface_id, html, base_url)
 
@@ -666,7 +673,7 @@ func play_video(url_or_path: String, title: String = "Video") -> void:
 	_video_url = url_or_path
 	_video_playing = true
 	_current_title = title if not title.is_empty() else url_or_path.get_file()
-	_update_toolbar_ui("VIDEO", _current_title, "[color=#fbbf24]Reproduciendo video:[/color] %s" % url_or_path)
+	_update_toolbar_ui("VIDEO", _current_title, "[color=#e2e8f0]Reproduciendo video:[/color] %s" % url_or_path)
 	if _bridge != null and _android_surface != null:
 		_bridge.call("playVideo", _surface_id, _android_surface, url_or_path)
 	else:
@@ -722,7 +729,7 @@ func open_pdf(file_path: String, title: String = "PDF") -> bool:
 	_pdf_page_count = 1
 	if _pdf_page_lbl != null:
 		_pdf_page_lbl.text = "Página 1 / 1"
-	_update_toolbar_ui("PDF", _current_title, "[color=#a78bfa]Documento PDF:[/color] %s\n(Renderizado nativo PdfRenderer disponible en PICO/Android)" % file_path)
+	_update_toolbar_ui("PDF", _current_title, "[color=#e2e8f0]Documento PDF:[/color] %s\n(Renderizado nativo PdfRenderer disponible en PICO/Android)" % file_path)
 	return true
 
 
@@ -836,7 +843,7 @@ func set_pinned(pinned: bool) -> void:
 	_pinned = pinned
 	set_meta("pinned", pinned)
 	if _pin_btn != null:
-		_pin_btn.text = "📌 Fijado" if pinned else "📌 Pin"
+		_pin_btn.text = "Fijado" if pinned else "Fijar"
 	pin_toggled.emit(pinned)
 
 

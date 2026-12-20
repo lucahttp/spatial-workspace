@@ -153,9 +153,12 @@ var _user_scale_mult: float = 1.0
 var _dynamic_scale_mult: float = 1.0
 var _detach_pop_mult: float = 1.0
 var _resize_start_user_mult: float = 1.0
+var _drag_start_hand_dist: float = 0.0
+var _reel_start_depth: float = 1.2
+var _bimanual_rebaseline_needed: bool = false
 var _bimanual_start_user_mult: float = 1.0
 
-const SINGLE_DRAG_DEADZONE_M := 0.012
+const SINGLE_DRAG_DEADZONE_M := 0.024
 
 var _dragging := false
 var _dragging_hand := -1
@@ -223,6 +226,8 @@ func _ready() -> void:
 		_setup_snap_preview()
 		_setup_corner_resizers()
 		_setup_grab_bar()
+	if _bottom_bar != null and _grab_bar_root != null:
+		_bottom_bar.visible = false
 	if _affordance != null:
 		_affordance.position.y = minf(_affordance.position.y, -panel_size.y * 0.5 - 0.092)
 		_affordance.position.z = maxf(_affordance.position.z, 0.024)
@@ -341,16 +346,11 @@ func _process(delta: float) -> void:
 					elif can_grip_grab and _xr_manager.claim_grip(hand, self):
 						_start_drag(hand, bar_hit, bool(bar_hit.get("direct", false)), false)
 						return
-			if can_grip_grab:
-				var near_hit := _near_hand_grab_hit(hand)
-				if not near_hit.is_empty() and _xr_manager.claim_grip(hand, self):
-					_start_drag(hand, near_hit, true, false)
-					return
-				var bare_hand: bool = _xr_manager.is_using_bare_hand(hand)
-				if not bare_hand:
-					var ray_hit := _hit_on_panel(hand)
-					if not ray_hit.is_empty() and _xr_manager.claim_grip(hand, self):
-						_start_drag(hand, ray_hit, false, false)
+				# Physical PICO/XR controllers can also squeeze GRIP while aiming at the panel body.
+				if can_grip_grab and _xr_manager.is_physical_controller_active(hand):
+					var panel_hit := _hit_on_panel(hand)
+					if not panel_hit.is_empty() and _xr_manager.claim_grip(hand, self):
+						_start_drag(hand, panel_hit, false, false)
 						return
 		return
 
@@ -370,61 +370,58 @@ func _process(delta: float) -> void:
 			_update_single(_dragging_hand, delta)
 			return
 		else:
-			_update_bimanual()
+			_update_bimanual(delta)
 			return
 
 	# Single-hand dragging
 	if not _is_hand_holding(_dragging_hand, _pinch_bar_drag):
 		var other_hand: int = 1 - _dragging_hand
 		if _xr_manager.can_claim_grip_press(other_hand, self):
-			var hit := _near_hand_grab_hit(other_hand)
-			if hit.is_empty():
-				hit = _hit_on_grab_bar(other_hand)
-			if hit.is_empty() and not _xr_manager.is_using_bare_hand(other_hand):
+			var hit := _hit_on_grab_bar(other_hand)
+			if hit.is_empty() and _xr_manager.is_physical_controller_active(other_hand):
 				hit = _hit_on_panel(other_hand)
 			if not hit.is_empty() and _xr_manager.claim_grip(other_hand, self):
 				_release_hand_claim(_dragging_hand, _pinch_bar_drag)
 				_start_drag(other_hand, hit, bool(hit.get("direct", false)), false)
 				return
 		_end_drag()
+		# Handoff only via the grab bar or a corner handle, never the panel body.
+		if _try_start_corner_resize(other_hand):
+			return
 		return
 
-	# Check if other hand joins for bimanual manipulation (requires rising edge + hit on panel/bar)
+	# Second hand joins for bimanual manipulation. Level-based (not rising-edge:
+	# the second pinch may have started before or on the same frame as the first
+	# grab) and allowed on the grab bar or the panel body.
 	var candidate_second: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip_press(candidate_second, self):
-		var sec_grip_hit := _near_hand_grab_hit(candidate_second)
-		if sec_grip_hit.is_empty():
-			sec_grip_hit = _hit_on_grab_bar(candidate_second)
+	if _xr_manager.can_claim_grip(candidate_second, self):
+		var sec_grip_hit := _hit_on_grab_bar(candidate_second)
 		if sec_grip_hit.is_empty():
 			sec_grip_hit = _hit_on_panel(candidate_second)
 		if not sec_grip_hit.is_empty() and _xr_manager.claim_grip(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = false
-			_direct_grab_mode = false
-			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-			if float(_depth[candidate_second]) <= 0.0:
-				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, false, sec_grip_hit)
 			return
-	elif _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch_press(candidate_second, self):
-		var sec_pinch_hit := _near_hand_grab_hit(candidate_second)
-		if sec_pinch_hit.is_empty():
-			sec_pinch_hit = _hit_on_grab_bar(candidate_second)
+	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch(candidate_second, self):
+		var sec_pinch_hit := _hit_on_grab_bar(candidate_second)
 		if sec_pinch_hit.is_empty():
 			sec_pinch_hit = _hit_on_panel(candidate_second)
 		if not sec_pinch_hit.is_empty() and _xr_manager.claim_pinch(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = true
-			_direct_grab_mode = false
-			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-			if float(_depth[candidate_second]) <= 0.0:
-				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, true, sec_pinch_hit)
 			return
 
 	_update_single(_dragging_hand, delta)
+
+
+## Links the second hand to the current drag and starts bimanual tracking.
+func _attach_second_hand(second_hand: int, use_pinch: bool, hit: Dictionary) -> void:
+	_second_hand = second_hand
+	_second_use_pinch = use_pinch
+	_direct_grab_mode = false
+	var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
+	var sec_depth: float = _xr_manager.get_aim_origin(second_hand).distance_to(hit_pos)
+	_depth[second_hand] = maxf(sec_depth, 0.2)
+	_offset[second_hand] = Vector3.ZERO
+	_begin_bimanual()
 
 
 # --- Dragging --------------------------------------------------------------
@@ -477,6 +474,13 @@ func _start_drag(hand: int, hit: Dictionary = {}, direct: bool = false, pinch_ba
 	_direct_grab_mode = direct
 	_pinch_bar_drag = pinch_bar
 	_depth[hand] = 0.0 if direct else maxf(_xr_manager.get_aim_origin(hand).distance_to(hit_position), 0.15)
+	_reel_start_depth = float(_depth[hand])
+	_drag_start_hand_dist = 0.0
+	if not direct:
+		var start_cam := FaceUserScript.camera_for(self)
+		if start_cam != null:
+			_drag_start_hand_dist = start_cam.global_position.distance_to(_xr_manager.get_aim_origin(hand))
+	_bimanual_rebaseline_needed = false
 	_offset[hand] = global_position - hit_position
 	_single_drag_unlocked = direct or _placement_state == PlacementState.SURFACE_LOCKED
 	_single_drag_start_point = hit_position
@@ -589,6 +593,12 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 		var stick: Vector2 = _xr_manager.call("get_thumbstick", hand)
 		if absf(stick.y) > 0.2:
 			_depth[hand] = clampf(float(_depth.get(hand, 1.2)) + stick.y * delta * _thumbstick_depth_speed, 0.42, 3.6)
+			_reel_start_depth = float(_depth[hand])
+	if not _direct_grab_mode and _xr_manager != null and _xr_manager.is_using_bare_hand(hand) and _drag_start_hand_dist > 0.0:
+		var reel_cam := FaceUserScript.camera_for(self)
+		if reel_cam != null:
+			var cur_hand_dist: float = reel_cam.global_position.distance_to(_xr_manager.get_aim_origin(hand))
+			_depth[hand] = ManipulationMathScript.compute_nonlinear_reel_depth(_reel_start_depth, cur_hand_dist - _drag_start_hand_dist, 0.58, 3.2, 1.8)
 
 	var point := Vector3.ZERO
 	if _direct_grab_mode and _xr_manager != null and _xr_manager.has_method("get_hand_grab_point"):
@@ -698,7 +708,12 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 					view_distance, 1.25, 0.68, 2.15)
 				_apply_total_scale()
 
-	global_position = target_pos
+	var step_dist: float = global_position.distance_to(target_pos)
+	if _locked_candidate or snapped_to_wall or step_dist > 0.6:
+		global_position = target_pos
+	else:
+		var follow_rate: float = lerpf(12.0, 28.0, clampf(step_dist / 0.08, 0.0, 1.0))
+		global_position = global_position.lerp(target_pos, clampf(1.0 - exp(-follow_rate * delta), 0.0, 1.0))
 	_wall_snapped = snapped_to_wall
 	_face_orbit_timer = 0.0
 	if _locked_candidate:
@@ -852,7 +867,7 @@ func _setup_snap_preview() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	mat.albedo_color = Color(0.30, 0.86, 1.0, 0.26)
+	mat.albedo_color = Color(0.92, 0.96, 1.0, 0.24)
 	ghost.material_override = mat
 	ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ghost.top_level = true
@@ -1015,21 +1030,32 @@ func _begin_bimanual() -> void:
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
 	_bimanual_scale_unlocked = false
 	_bimanual_rot_unlocked = false
+	_bimanual_rebaseline_needed = false
 	_reset_detach_pop()
 	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 		_xr_manager.call("pulse_haptic", _dragging_hand, 120.0, 0.22, 0.04)
 		_xr_manager.call("pulse_haptic", _second_hand, 120.0, 0.22, 0.04)
 
 
-func _update_bimanual() -> void:
+func _update_bimanual(delta: float = 0.016) -> void:
 	var a := _bimanual_point(_dragging_hand)
 	var b := _bimanual_point(_second_hand)
 	if a.is_empty() or b.is_empty():
 		return
 	var pa: Vector3 = a["position"]
 	var pb: Vector3 = b["position"]
+	var span_m: float = pa.distance_to(pb)
+	if span_m < 0.13:
+		_bimanual_rebaseline_needed = true
+		return
+	if _bimanual_rebaseline_needed:
+		if span_m < 0.15:
+			return
+		_bimanual_rebaseline_needed = false
+		_begin_bimanual()
+		return
 	if _bimanual_scale_enabled:
-		var distance := pa.distance_to(pb)
+		var distance := span_m
 		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
 		if not _bimanual_scale_unlocked:
 			_bimanual_scale_unlocked = absf(distance - _bimanual_start_distance) >= BIMANUAL_SCALE_DEADZONE_M \
@@ -1045,8 +1071,9 @@ func _update_bimanual() -> void:
 			_bimanual_rot_unlocked = absf(angle_delta) >= deg_to_rad(BIMANUAL_ROTATE_DEADZONE_DEG)
 		if _bimanual_rot_unlocked:
 			rotation.y = _bimanual_start_rotation + angle_delta
-	# The panel follows the midpoint of both grips seamlessly without popping.
-	global_position = ((pa + pb) * 0.5) + _bimanual_mid_offset
+	# The panel follows the midpoint of both grips smoothly without popping.
+	var mid_target: Vector3 = ((pa + pb) * 0.5) + _bimanual_mid_offset
+	global_position = global_position.lerp(mid_target, clampf(1.0 - exp(-18.0 * delta), 0.0, 1.0))
 
 
 ## Signed yaw angle of the vector between two grip points.
@@ -1102,18 +1129,25 @@ func set_bottom_bar_visible(value: bool) -> void:
 	if _bottom_bar == null:
 		return
 	_bottom_bar_visible = value
+	if _grab_bar_root != null:
+		_bottom_bar.visible = false
+		_sync_colliders_enabled()
+		return
 	if value:
 		_bottom_bar.visible = true
 		if _bar_root != null:
 			_bar_root.visible = true
 			VisionOSMotionScript.fade_in(_bar_root)
+		_sync_colliders_enabled()
 		return
 	if _bar_root == null:
 		_bottom_bar.visible = false
+		_sync_colliders_enabled()
 		return
 	var tween := VisionOSMotionScript.fade_out(_bar_root)
 	if tween == null:
 		_bottom_bar.visible = false
+		_sync_colliders_enabled()
 		return
 	tween.finished.connect(_on_bottom_bar_fade_out_finished)
 
@@ -1123,6 +1157,7 @@ func _on_bottom_bar_fade_out_finished() -> void:
 		return
 	if _bottom_bar != null:
 		_bottom_bar.visible = false
+	_sync_colliders_enabled()
 
 
 ## Emits close_requested; the workspace decides what to do with it.
@@ -1446,9 +1481,18 @@ func _set_area_enabled(area: Area3D, active: bool) -> void:
 func _sync_colliders_enabled() -> void:
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
 	var active: bool = vis and _panel_visible
+	if _grab_bar_root != null and _bottom_bar != null:
+		_bottom_bar.visible = false
 	_set_area_enabled(_collider, active)
 	_set_area_enabled(_grab_bar_area, active and _grab_bar_enabled)
 	_set_area_enabled(_close_orb_area, active and _grab_bar_enabled)
+	var bottom_bar_collider: Area3D = null
+	if _bottom_bar != null:
+		bottom_bar_collider = _bottom_bar.get_node_or_null("BarCollider") as Area3D
+		if bottom_bar_collider == null:
+			bottom_bar_collider = _bottom_bar.find_child("BarCollider", true, false) as Area3D
+	var bottom_bar_active: bool = active and _bottom_bar != null and _bottom_bar.visible and _bottom_bar_visible
+	_set_area_enabled(bottom_bar_collider, bottom_bar_active)
 	var corners_active := active and (_panel_hovered or _resizing_corner) and not _dragging
 	for area: Area3D in _corner_areas:
 		_set_area_enabled(area, corners_active)
@@ -1669,7 +1713,7 @@ func _setup_grab_bar() -> void:
 	_grab_bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_grab_bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_grab_bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_grab_bar_mat.albedo_color = Color(0.88, 0.94, 1.0, 0.68)
+	_grab_bar_mat.albedo_color = Color(0.95, 0.96, 0.98, 0.56)
 	_grab_bar_mesh.material_override = _grab_bar_mat
 	_grab_bar_root.add_child(_grab_bar_mesh)
 
@@ -1680,8 +1724,9 @@ func _setup_grab_bar() -> void:
 	_grab_bar_area.monitorable = true
 	var bar_shape := CollisionShape3D.new()
 	var bar_box := BoxShape3D.new()
-	bar_box.size = Vector3(clampf(panel_size.x * 0.48, 0.28, 0.46), 0.072, 0.048)
+	bar_box.size = Vector3(maxf(bar_w + 0.06, clampf(panel_size.x * 0.50, 0.28, 0.48)), 0.076, 0.055)
 	bar_shape.shape = bar_box
+	_grab_bar_area.position = Vector3(0.0, -0.008, 0.0)
 	_grab_bar_area.add_child(bar_shape)
 	_grab_bar_root.add_child(_grab_bar_area)
 
@@ -1700,7 +1745,7 @@ func _setup_grab_bar() -> void:
 	_close_orb_mat = StandardMaterial3D.new()
 	_close_orb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_close_orb_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
+	_close_orb_mat.albedo_color = Color(0.92, 0.94, 0.98, 0.34)
 	_close_orb_mesh.material_override = _close_orb_mat
 	_grab_bar_root.add_child(_close_orb_mesh)
 
@@ -1738,9 +1783,12 @@ func _update_grab_bar_and_close() -> void:
 		if not hovered_bar and not _hit_on_grab_bar(hand).is_empty():
 			hovered_bar = true
 		var on_close := _hit_on_close_orb(hand)
+		var close_pointer_ok := true
+		if _xr_manager.is_using_bare_hand(hand) and _xr_manager.has_method("is_hand_pointer_armed"):
+			close_pointer_ok = bool(_xr_manager.call("is_hand_pointer_armed", hand))
 		if on_close:
 			hovered_close = true
-			if _xr_manager.is_trigger_just_pressed(hand):
+			if close_pointer_ok and _xr_manager.is_trigger_just_pressed(hand):
 				if not _close_trigger_consumed[hand]:
 					_close_trigger_consumed[hand] = true
 					request_close()
@@ -1755,66 +1803,66 @@ func _update_grab_bar_and_close() -> void:
 	_close_orb_hovered = hovered_close
 
 	if _grab_bar_mat != null and _grab_bar_mesh != null:
-		if _dragging and _pinch_bar_drag:
-			_grab_bar_mat.albedo_color = Color(0.30, 1.0, 0.65, 1.0)
-			_grab_bar_mesh.scale = Vector3(1.10, 1.15, 1.15)
-		elif _dragging:
-			_grab_bar_mat.albedo_color = Color(1.0, 0.78, 0.25, 1.0)
-			_grab_bar_mesh.scale = Vector3(1.10, 1.15, 1.15)
+		if _dragging:
+			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
+			_grab_bar_mesh.scale = Vector3(1.08, 1.15, 1.15)
 		elif _grab_bar_hovered:
-			_grab_bar_mat.albedo_color = Color(0.45, 0.96, 1.0, 0.98)
-			_grab_bar_mesh.scale = Vector3(1.08, 1.12, 1.12)
+			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.88)
+			_grab_bar_mesh.scale = Vector3(1.06, 1.12, 1.12)
 		else:
-			_grab_bar_mat.albedo_color = Color(0.88, 0.94, 1.0, 0.68)
+			_grab_bar_mat.albedo_color = Color(0.95, 0.96, 0.98, 0.56)
 			_grab_bar_mesh.scale = Vector3.ONE
 
 	if _close_orb_mat != null and _close_orb_mesh != null:
 		if _close_orb_hovered:
-			_close_orb_mat.albedo_color = Color(1.0, 0.36, 0.38, 0.98)
+			_close_orb_mat.albedo_color = Color(0.96, 0.42, 0.44, 0.88)
 			_close_orb_mesh.scale = Vector3(1.18, 1.18, 0.42)
 		else:
-			_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
+			_close_orb_mat.albedo_color = Color(0.92, 0.94, 0.98, 0.34)
 			_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
 
 
 func _hit_on_grab_bar(hand: int) -> Dictionary:
-	if _grab_bar_root != null:
-		if _xr_manager.has_method("get_hand_index_tip_position"):
-			var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-			if bool(tip_info.get("active", false)):
-				var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-				var local_tip := _grab_bar_root.to_local(tip_pos)
-				if absf(local_tip.x) <= _grab_bar_half_w and absf(local_tip.y) <= 0.048 and absf(local_tip.z) <= 0.065:
-					return {"position": tip_pos, "direct": true}
-		if _xr_manager.has_method("get_hand_grab_point"):
-			var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
-			if bool(grab_info.get("active", false)):
-				var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-				var local_g := _grab_bar_root.to_local(g_pos)
-				if absf(local_g.x) <= _grab_bar_half_w and absf(local_g.y) <= 0.055 and absf(local_g.z) <= 0.075:
-					return {"position": g_pos, "direct": true}
-		if _grab_bar_area != null and get_world_3d() != null:
-			var origin := _xr_manager.get_aim_origin(hand)
-			var dir := _xr_manager.get_aim_direction(hand)
-			if dir.length_squared() > 0.0001:
-				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
-				q.collide_with_areas = true
-				q.collide_with_bodies = false
-				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-				if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
-					return {"position": hit["position"] as Vector3, "direct": false}
-	return _is_pinch_on_bottom_bar(hand)
+	if _grab_bar_root == null:
+		return {}
+	if _xr_manager.has_method("has_valid_aim") and not bool(_xr_manager.call("has_valid_aim", hand)):
+		return {}
+	var bridge := get_node_or_null("Bridge")
+	if bridge != null and bridge.has_method("is_poking") and bool(bridge.call("is_poking")):
+		return {}
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			var local_tip := _grab_bar_root.to_local(tip_pos)
+			if absf(local_tip.x) <= _grab_bar_half_w + 0.012 and absf(local_tip.y) <= 0.032 and absf(local_tip.z) <= 0.042:
+				return {"position": tip_pos, "direct": true}
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			var local_g := _grab_bar_root.to_local(g_pos)
+			if absf(local_g.x) <= _grab_bar_half_w + 0.012 and absf(local_g.y) <= 0.032 and absf(local_g.z) <= 0.042:
+				return {"position": g_pos, "direct": true}
+	if _grab_bar_area != null and get_world_3d() != null:
+		var origin := _xr_manager.get_aim_origin(hand)
+		var dir := _xr_manager.get_aim_direction(hand)
+		if dir.length_squared() > 0.0001:
+			var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+			q.collide_with_areas = true
+			q.collide_with_bodies = false
+			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+			if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
+				return {"position": hit["position"] as Vector3, "direct": false}
+	return {}
 
 
 func _hit_on_close_orb(hand: int) -> bool:
 	if _close_orb_mesh == null or _xr_manager == null:
 		return false
-	if _xr_manager.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			if tip_pos.distance_to(_close_orb_mesh.global_position) <= 0.038:
-				return true
+	if _xr_manager.has_method("has_valid_aim") and not bool(_xr_manager.call("has_valid_aim", hand)):
+		return false
+	# Only the ray can target the close orb (no finger-proximity clicks).
 	if _close_orb_area != null and get_world_3d() != null:
 		var origin := _xr_manager.get_aim_origin(hand)
 		var dir := _xr_manager.get_aim_direction(hand)
@@ -1846,23 +1894,7 @@ func _near_hand_grab_hit(hand: int) -> Dictionary:
 	return {}
 
 
-func _is_pinch_on_bottom_bar(hand: int) -> Dictionary:
-	if _affordance == null or not is_instance_valid(_affordance):
-		return {}
-	if _xr_manager.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			if tip_pos.distance_to(_affordance.global_position) <= BAR_PINCH_RADIUS:
-				return {"position": tip_pos, "direct": true}
-	var origin := _xr_manager.get_aim_origin(hand)
-	var dir := _xr_manager.get_aim_direction(hand)
-	if dir.length_squared() > 0.0001:
-		var bar_pos := _affordance.global_position
-		var dist := origin.distance_to(bar_pos)
-		var closest := origin + dir.normalized() * dist
-		if closest.distance_to(bar_pos) <= BAR_PINCH_RADIUS:
-			return {"position": bar_pos, "direct": false}
+func _is_pinch_on_bottom_bar(_hand: int) -> Dictionary:
 	return {}
 
 

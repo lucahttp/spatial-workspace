@@ -36,7 +36,7 @@ theme_override_constants/separation = 8
 [node name="TitleLabel" type="Label" parent="Margin/Column/HeaderRow"]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "SPATIAL LAB · PICO 4 ULTRA (100% LOCAL)"
+text = "Spatial Lab"
 
 [node name="RightSpacer" type="Control" parent="Margin/Column/HeaderRow"]
 custom_minimum_size = Vector2(190, 44)
@@ -50,29 +50,29 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Modo Demo: OFF"
+text = "Demo: OFF"
 
 [node name="BtnDemoTour" type="Button" parent="Margin/Column/DemoBar"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Demo Tour (F9)"
+text = "Demo Tour"
 
 [node name="BtnSpawnNote" type="Button" parent="Margin/Column/DemoBar"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Nota 3D (N)"
+text = "Nota 3D"
 
 [node name="DiagLabel" type="Label" parent="Margin/Column"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "Mesh: esperando sesión · Cámara: -- · SecureMR NPU: -- · Modelos: 0"
+text = "Listo"
 autowrap_mode = 3
 
 [node name="MeshSectionLabel" type="Label" parent="Margin/Column"]
 layout_mode = 2
-text = "1. Scene Mesh en Vivo (XR_BD_spatial_mesh — sin modelos externos)"
+text = "Escaneo"
 
 [node name="MeshModeRow" type="HBoxContainer" parent="Margin/Column"]
 layout_mode = 2
@@ -82,37 +82,37 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Semántico (Ver)"
+text = "Semántico"
 
 [node name="BtnModeOcclusion" type="Button" parent="Margin/Column/MeshModeRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Oclusión MR"
+text = "Oclusión"
 
 [node name="BtnModeReskin" type="Button" parent="Margin/Column/MeshModeRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Reskin Neón"
+text = "Cristal"
 
 [node name="BtnLodCoarse" type="Button" parent="Margin/Column/MeshModeRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(78, 0)
 layout_mode = 2
-text = "Coarse"
+text = "Bajo"
 
 [node name="BtnLodMedium" type="Button" parent="Margin/Column/MeshModeRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(64, 0)
 layout_mode = 2
-text = "Med"
+text = "Medio"
 
 [node name="BtnLodFine" type="Button" parent="Margin/Column/MeshModeRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(64, 0)
 layout_mode = 2
-text = "Fine"
+text = "Alto"
 
 [node name="MeshActionRow" type="HBoxContainer" parent="Margin/Column"]
 layout_mode = 2
@@ -122,7 +122,7 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Pausar Scan"
+text = "Pausar"
 
 [node name="BtnMeshClear" type="Button" parent="Margin/Column/MeshActionRow"]
 unique_name_in_owner = true
@@ -134,22 +134,22 @@ text = "Limpiar"
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Room Capture OS"
+text = "Captura"
 
 [node name="BtnExportPly" type="Button" parent="Margin/Column/MeshActionRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Exportar PLY"
+text = "PLY"
 
 [node name="LegendLabel" type="Label" parent="Margin/Column"]
 layout_mode = 2
-text = "Leyenda: Verde=Piso · Azul=Pared/Techo · Naranja=Mesa · Violeta=Silla/Sofá · Cian=Pantallas · Amarillo=Puerta/Ventana"
+text = "Leyenda: piso · pared · muebles"
 autowrap_mode = 3
 
 [node name="AiSectionLabel" type="Label" parent="Margin/Column"]
 layout_mode = 2
-text = "2. Cámara & IA On-Device NPU (XR_BD_camera_image + SecureMR)"
+text = "Cámara e IA"
 
 [node name="AiButtonsRow" type="HBoxContainer" parent="Margin/Column"]
 layout_mode = 2
@@ -159,25 +159,25 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Cámara ON"
+text = "Cámara"
 
 [node name="BtnDepthNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Depth NPU"
+text = "Depth"
 
 [node name="BtnYoloNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "YOLO 3D NPU"
+text = "YOLO"
 
 [node name="BtnStopNpu" type="Button" parent="Margin/Column/AiButtonsRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(105, 0)
 layout_mode = 2
-text = "Parar NPU"
+text = "Parar"
 
 [node name="BtnScanModels" type="Button" parent="Margin/Column/AiButtonsRow"]
 unique_name_in_owner = true
@@ -193,13 +193,13 @@ theme_override_constants/separation = 6
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Layout Demo"
+text = "Layout"
 
 [node name="BtnLayoutMode" type="Button" parent="Margin/Column/LayoutRow"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Modo Layout"
+text = "Modo layout"
 
 [node name="BtnNimDemo" type="Button" parent="Margin/Column/LayoutRow"]
 unique_name_in_owner = true
@@ -220,7 +220,7 @@ theme_override_constants/separation = 4
 [node name="PreviewTitle" type="Label" parent="Margin/Column/PreviewSplit/PreviewCol"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "Vista previa (Cámara / Depth)"
+text = "Vista previa"
 
 [node name="PreviewTexture" type="TextureRect" parent="Margin/Column/PreviewSplit/PreviewCol"]
 unique_name_in_owner = true
@@ -238,15 +238,14 @@ theme_override_constants/separation = 4
 [node name="LogTitle" type="Label" parent="Margin/Column/PreviewSplit/LogCol"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "Detecciones 3D & Diagnóstico"
+text = "Log"
 
 [node name="LogText" type="RichTextLabel" parent="Margin/Column/PreviewSplit/LogCol"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
 bbcode_enabled = true
-text = "Esperando sesión PICO OpenXR...
-Tip: 'Semántico (Ver)' muestra tu habitación al instante sin modelos externos."
+text = "Listo"
 scroll_following = true
 
 [node name="FooterRow" type="HBoxContainer" parent="Margin/Column"]
@@ -257,17 +256,17 @@ theme_override_constants/separation = 8
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Listo en modo 100% local."
+text = "Listo"
 clip_text = true
 
 [node name="CapabilityLabel" type="Label" parent="Margin/Column/FooterRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(120, 0)
 layout_mode = 2
-text = "Probadas: 0/9"
+text = "0/9"
 clip_text = true
 
 [node name="BtnCloudRefine" type="Button" parent="Margin/Column/FooterRow"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "Refinar Cloud (Fase 2)"
+text = "Cloud"

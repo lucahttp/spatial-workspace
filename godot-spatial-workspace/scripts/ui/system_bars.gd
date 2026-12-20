@@ -3,7 +3,7 @@ extends Node3D
 ##
 ## Top bar
 ## -------
-## Three primary buttons: "Passthrough MR / VR" (switches the XR session
+## Three primary buttons: "MR / VR" (switches the XR session
 ## between mixed reality and virtual reality), "Demo" (runs the full Spatial
 ## Lab showcase) and "Ajustes".
 ##
@@ -13,14 +13,18 @@ extends Node3D
 ## build had (Inicio, wZed, Preview, Fuentes, Voz).
 ##
 ## Both bars are spatial panels: each one is a QuadMesh textured with a
-## SubViewport, so the vaporwave theme applies to every button.
+## SubViewport, styled as smoked charcoal frosted-glass visionOS pills.
 
 signal passthrough_mode_changed(mode: int)
 signal settings_pressed()
 signal dock_item_pressed(id: String)
 
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
-const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
+
+const GLASS_BG := Color(0.11, 0.12, 0.15, 0.80)
+const GLASS_BORDER := Color(1.0, 1.0, 1.0, 0.24)
+const GLASS_TEXT := Color(0.96, 0.97, 0.99, 1.0)
+const GLASS_TEXT_DIM := Color(0.68, 0.72, 0.78, 1.0)
 
 const DOCK_ITEMS := [
 	{"id": "all", "label": "Inicio"},
@@ -86,13 +90,14 @@ func _build_top_bar() -> void:
 	if root == null:
 		return
 	root.theme = _shared_button_theme
+	_add_bar_backdrop(root, 50)
 
 	var row := root.get_node_or_null("Row") as HBoxContainer
 	if row == null:
 		return
 
 	_passthrough_button = Button.new()
-	_passthrough_button.text = "Passthrough MR / VR"
+	_passthrough_button.text = "MR / VR"
 	_passthrough_button.pressed.connect(_on_passthrough_pressed)
 	_style_visionos_button(_passthrough_button, "top")
 	row.add_child(_passthrough_button)
@@ -113,23 +118,24 @@ func _build_top_bar() -> void:
 	status_pill.name = "InputStatusPill"
 	status_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var pill_sb := StyleBoxFlat.new()
-	pill_sb.bg_color = Color(0.07, 0.12, 0.22, 0.85)
-	pill_sb.border_color = Color(0.32, 0.76, 0.98, 0.45)
+	pill_sb.bg_color = Color(0.16, 0.17, 0.21, 0.64)
+	pill_sb.border_color = GLASS_BORDER
 	pill_sb.set_border_width_all(1)
 	pill_sb.set_corner_radius_all(18)
-	pill_sb.content_margin_left = 14
-	pill_sb.content_margin_right = 14
+	pill_sb.content_margin_left = 16
+	pill_sb.content_margin_right = 16
 	pill_sb.content_margin_top = 6
 	pill_sb.content_margin_bottom = 6
+	pill_sb.set_anti_aliased(true)
 	status_pill.add_theme_stylebox_override("panel", pill_sb)
 
 	_input_status_label = Label.new()
 	_input_status_label.name = "InputStatusLabel"
-	_input_status_label.text = "XR · Listo"
+	_input_status_label.text = "Listo"
 	_input_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_input_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_input_status_label.add_theme_font_size_override("font_size", 16)
-	_input_status_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0, 0.96))
+	_input_status_label.add_theme_color_override("font_color", GLASS_TEXT)
 	status_pill.add_child(_input_status_label)
 	row.add_child(status_pill)
 
@@ -139,7 +145,7 @@ func show_status_toast(message: String, duration_sec: float = 4.0) -> void:
 	_toast_timer = maxf(duration_sec, 0.5)
 	if _input_status_label != null:
 		_input_status_label.text = message
-		_input_status_label.add_theme_color_override("font_color", Color(0.28, 0.98, 0.72, 1.0))
+		_input_status_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 
 
 func _process(delta: float) -> void:
@@ -150,7 +156,7 @@ func _process(delta: float) -> void:
 		_input_status_label.text = _toast_text
 		if _toast_timer <= 0.0:
 			_toast_text = ""
-			_input_status_label.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0, 0.96))
+			_input_status_label.add_theme_color_override("font_color", GLASS_TEXT)
 		else:
 			return
 	_status_refresh_timer += delta
@@ -160,7 +166,7 @@ func _process(delta: float) -> void:
 	if _xr.is_session_active() and _xr.has_method("get_hand_debug_summary"):
 		_input_status_label.text = String(_xr.call("get_hand_debug_summary"))
 	else:
-		_input_status_label.text = "Escritorio · Mouse"
+		_input_status_label.text = "Escritorio"
 
 
 func _build_dock() -> void:
@@ -175,6 +181,7 @@ func _build_dock() -> void:
 	if root == null:
 		return
 	root.theme = _shared_button_theme
+	_add_bar_backdrop(root, 45)
 
 	var row := root.get_node_or_null("Row") as HBoxContainer
 	if row == null:
@@ -203,8 +210,77 @@ func _bind_texture(surface: MeshInstance3D, viewport: SubViewport) -> void:
 	material.albedo_texture = viewport.get_texture()
 
 
+func _add_bar_backdrop(root: Control, radius: int) -> void:
+	if root == null or root.has_node("GlassPill"):
+		return
+	var backdrop := Panel.new()
+	backdrop.name = "GlassPill"
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = GLASS_BG
+	sb.border_color = GLASS_BORDER
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.set_anti_aliased(true)
+	sb.set_corner_detail(12)
+	backdrop.add_theme_stylebox_override("panel", sb)
+	root.add_child(backdrop)
+	root.move_child(backdrop, 0)
+
+
+func _make_glass_button_style(bg: Color, border: Color, radius: int, margin: Vector4) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = margin.x
+	sb.content_margin_top = margin.y
+	sb.content_margin_right = margin.z
+	sb.content_margin_bottom = margin.w
+	sb.set_anti_aliased(true)
+	sb.set_corner_detail(6)
+	return sb
+
+
 func _make_shared_button_theme() -> Theme:
-	var theme := VisionOSThemeScript.make_button_theme(Color("#0ea5e9"))
+	var theme := Theme.new()
+	var margin := Vector4(18.0, 12.0, 18.0, 12.0)
+	var radius := 26
+	var normal := _make_glass_button_style(Color(0.20, 0.21, 0.25, 0.58), Color(1.0, 1.0, 1.0, 0.22), radius, margin)
+	var hover := _make_glass_button_style(Color(0.28, 0.29, 0.34, 0.74), Color(1.0, 1.0, 1.0, 0.42), radius, margin)
+	var pressed := _make_glass_button_style(Color(0.34, 0.35, 0.40, 0.88), Color(1.0, 1.0, 1.0, 0.55), radius, margin)
+	var disabled := _make_glass_button_style(Color(0.18, 0.18, 0.20, 0.35), Color(1.0, 1.0, 1.0, 0.10), radius, margin)
+	var focus := StyleBoxFlat.new()
+	focus.set_bg_color(Color(0, 0, 0, 0))
+	focus.set_draw_center(false)
+	focus.set_border_width_all(2)
+	focus.set_border_color(Color(1.0, 1.0, 1.0, 0.55))
+	focus.set_corner_radius_all(radius)
+	focus.set_expand_margin_all(3.0)
+	focus.set_anti_aliased(true)
+	theme.set_stylebox("normal", "Button", normal)
+	theme.set_stylebox("hover", "Button", hover)
+	theme.set_stylebox("pressed", "Button", pressed)
+	theme.set_stylebox("hover_pressed", "Button", pressed)
+	theme.set_stylebox("disabled", "Button", disabled)
+	theme.set_stylebox("focus", "Button", focus)
+	theme.set_stylebox("normal_mirrored", "Button", normal)
+	theme.set_stylebox("hover_mirrored", "Button", hover)
+	theme.set_stylebox("pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("hover_pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("disabled_mirrored", "Button", disabled)
+	theme.set_stylebox("focus_mirrored", "Button", focus)
+	theme.set_color("font_color", "Button", GLASS_TEXT)
+	theme.set_color("font_hover_color", "Button", GLASS_TEXT)
+	theme.set_color("font_pressed_color", "Button", GLASS_TEXT)
+	theme.set_color("font_hover_pressed_color", "Button", GLASS_TEXT)
+	theme.set_color("font_focus_color", "Button", GLASS_TEXT)
+	theme.set_color("font_disabled_color", "Button", GLASS_TEXT_DIM)
+	theme.set_color("font_outline_color", "Button", Color(0, 0, 0, 0))
+	theme.set_constant("h_separation", "Button", 10)
+	theme.set_constant("outline_size", "Button", 0)
 	theme.set_font_size("font_size", "Button", 20)
 	return theme
 
@@ -254,7 +330,7 @@ func _update_passthrough_label(enabled: bool) -> void:
 	var backend := ""
 	if _xr != null and _xr.has_method("get_passthrough_backend"):
 		backend = String(_xr.call("get_passthrough_backend"))
-	_passthrough_button.text = "MR Chroma" if backend == "pcvr_chroma" else "Passthrough MR"
+	_passthrough_button.text = "MR Chroma" if backend == "pcvr_chroma" else "MR"
 
 
 func _on_dock_pressed(id: String) -> void:

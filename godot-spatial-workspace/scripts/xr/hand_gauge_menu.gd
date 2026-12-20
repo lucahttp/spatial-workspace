@@ -1,9 +1,9 @@
 class_name HandGaugeMenu3D
 extends Node3D
-## Right-hand floating radial gauges bar ("Live JSON Gauges") inspired by visionOS.
-## Lifts automatically over the user's open right palm (or pins into mid-air with 📌)
-## and lets the user scrub or step sensitivity, smoothing, and XR interaction settings
-## via left-hand direct finger poke OR ray pinch. Syncs bidirectionally with the Live JSON.
+## Right-hand floating radial gauges bar inspired by visionOS dark frosted glass.
+## Lifts automatically over the user's open right palm, or pins into mid-air where
+## it can be dragged with its bottom GrabBar and closed with its CloseOrb.
+## Syncs bidirectionally with the Live JSON.
 
 signal gauge_setting_changed(key: String, new_value: Variant)
 signal pin_toggled(pinned: bool)
@@ -21,6 +21,7 @@ const PIXEL_SIZE := Vector2i(760, 290)
 const PAGE_SIZE := 4
 const GRACE_HOLD_SEC := 0.35
 const PRESET_ORDER: Array[String] = ["balanceado", "preciso", "rapido", "minimalista", "accesible"]
+const GRAB_BAR_BG := Color(0.88, 0.93, 0.98, 0.68)
 
 ## Ergonomics: PANEL_SIZE.x / PIXEL_SIZE.x = 0.5 mm per pixel. Every interactive
 ## target is at least 44 px (22 mm) tall and gaps grow to >= 16 px (8 mm) so
@@ -93,6 +94,27 @@ var _close_btn: Button = null
 
 var _slots: Array[Dictionary] = []
 
+# Pinned-menu bottom GrabBar + CloseOrb.
+var _grab_bar_root: Node3D = null
+var _grab_bar_mesh: MeshInstance3D = null
+var _grab_bar_mat: StandardMaterial3D = null
+var _grab_bar_area: Area3D = null
+var _grab_bar_half_w: float = 0.10
+var _grab_bar_hovered: bool = false
+var _close_orb_mesh: MeshInstance3D = null
+var _close_orb_mat: StandardMaterial3D = null
+var _close_orb_area: Area3D = null
+var _close_orb_hovered: bool = false
+var _close_trigger_consumed: Array[bool] = [false, false]
+
+# Drag state for a pinned menu grabbed by its GrabBar.
+var _dragging: bool = false
+var _drag_hand: int = -1
+var _drag_use_pinch: bool = false
+var _drag_direct: bool = false
+var _drag_depth: float = 0.0
+var _drag_offset: Vector3 = Vector3.ZERO
+
 
 func _ready() -> void:
 	_xr_manager = get_tree().get_first_node_in_group("xr_manager")
@@ -103,6 +125,7 @@ func _ready() -> void:
 		_collider.visible = false
 		_collider.collision_layer = 0
 		_collider.monitorable = false
+	_sync_grab_bar()
 	if _settings_mgr == null and _xr_manager != null and _xr_manager.has_method("get_settings_manager"):
 		var mgr_v: Variant = _xr_manager.call("get_settings_manager")
 		if mgr_v is RefCounted:
@@ -162,7 +185,7 @@ func _build_menu_nodes() -> void:
 
 	var root_panel := PanelContainer.new()
 	root_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color("#0c1528"), 0.88, 26))
+	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.11, 0.12, 0.15), 0.84, 26))
 	_viewport.add_child(root_panel)
 
 	var margin := MarginContainer.new()
@@ -176,7 +199,7 @@ func _build_menu_nodes() -> void:
 	outer_col.add_theme_constant_override("separation", 8)
 	margin.add_child(outer_col)
 
-	var btn_theme: Theme = VisionOSThemeScript.make_button_theme(Color("#38bdf8"))
+	var btn_theme: Theme = _make_glass_button_theme()
 
 	# Header Row
 	var header := HBoxContainer.new()
@@ -184,12 +207,12 @@ func _build_menu_nodes() -> void:
 	outer_col.add_child(header)
 
 	_status_badge = Label.new()
-	_status_badge.text = "● LIVE JSON · BALANCEADO"
+	_status_badge.text = "Balanceado"
 	_status_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_status_badge.clip_text = true
 	_status_badge.add_theme_font_size_override("font_size", 15)
-	_status_badge.add_theme_color_override("font_color", Color(0.55, 0.92, 1.0, 0.96))
+	_status_badge.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99, 0.96))
 	header.add_child(_status_badge)
 
 	_page_prev_btn = Button.new()
@@ -217,7 +240,7 @@ func _build_menu_nodes() -> void:
 	header.add_child(_page_next_btn)
 
 	_preset_btn = Button.new()
-	_preset_btn.text = "🎯 Preset"
+	_preset_btn.text = "Preset"
 	_preset_btn.theme = btn_theme
 	_preset_btn.custom_minimum_size = Vector2(104, TARGET_MIN_PX)
 	_preset_btn.add_theme_font_size_override("font_size", 14)
@@ -225,10 +248,10 @@ func _build_menu_nodes() -> void:
 	_preset_btn.pressed.connect(cycle_preset)
 	header.add_child(_preset_btn)
 
-	# Opens the Sensor Lab: banco de pruebas de cámaras y sensores del visor.
+	# Opens the Sensor Lab.
 	_sensors_btn = Button.new()
 	_sensors_btn.name = "SensorLabButton"
-	_sensors_btn.text = "🔬 Sensores"
+	_sensors_btn.text = "Sensores"
 	_sensors_btn.theme = btn_theme
 	_sensors_btn.custom_minimum_size = Vector2(112, TARGET_MIN_PX)
 	_sensors_btn.add_theme_font_size_override("font_size", 14)
@@ -237,7 +260,7 @@ func _build_menu_nodes() -> void:
 	header.add_child(_sensors_btn)
 
 	_pin_btn = Button.new()
-	_pin_btn.text = "📌"
+	_pin_btn.text = "Pin"
 	_pin_btn.theme = btn_theme
 	_pin_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_pin_btn.focus_mode = Control.FOCUS_NONE
@@ -250,7 +273,7 @@ func _build_menu_nodes() -> void:
 	header.add_child(_pin_btn)
 
 	_close_btn = Button.new()
-	_close_btn.text = "✕"
+	_close_btn.text = "×"
 	_close_btn.theme = btn_theme
 	_close_btn.custom_minimum_size = Vector2(TARGET_MIN_PX, TARGET_MIN_PX)
 	_close_btn.focus_mode = Control.FOCUS_NONE
@@ -272,7 +295,7 @@ func _build_menu_nodes() -> void:
 		var card := PanelContainer.new()
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		card.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.08, 0.14, 0.26, 0.85), 0.88, 16))
+		card.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.15, 0.16, 0.19), 0.72, 16))
 		cards_row.add_child(card)
 
 		var c_margin := MarginContainer.new()
@@ -304,7 +327,7 @@ func _build_menu_nodes() -> void:
 		val_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		val_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		val_lbl.add_theme_font_size_override("font_size", 19)
-		val_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 1.0))
+		val_lbl.add_theme_color_override("font_color", Color(0.96, 0.97, 0.99, 1.0))
 		dial.add_child(val_lbl)
 
 		var title_lbl := Label.new()
@@ -317,7 +340,7 @@ func _build_menu_nodes() -> void:
 		title_lbl.clip_text = true
 		title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		title_lbl.add_theme_font_size_override("font_size", 13)
-		title_lbl.add_theme_color_override("font_color", Color(0.68, 0.84, 0.98, 0.92))
+		title_lbl.add_theme_color_override("font_color", Color(0.80, 0.84, 0.90, 0.92))
 		dial.add_child(title_lbl)
 
 		var btn_row := HBoxContainer.new()
@@ -364,7 +387,7 @@ func _build_menu_nodes() -> void:
 			"key": "",
 			"norm": 0.5,
 			"default_norm": 0.5,
-			"accent": Color(0.22, 0.84, 1.0, 1.0),
+			"accent": Color(0.86, 0.92, 1.0, 1.0),
 			"scrubbing": false,
 		})
 
@@ -386,6 +409,368 @@ func _build_menu_nodes() -> void:
 	_bridge.set("surface_path", NodePath("../Surface"))
 	_bridge.set("collider_path", NodePath("../MenuCollider"))
 	add_child(_bridge)
+
+	_setup_grab_bar()
+
+
+func _make_glass_button_theme() -> Theme:
+	var theme := Theme.new()
+	var margin := Vector4(10.0, 8.0, 10.0, 8.0)
+	var normal := _glass_button_style(Color(1.0, 1.0, 1.0, 0.08), Color(1.0, 1.0, 1.0, 0.20), 14, margin)
+	var hover := _glass_button_style(Color(1.0, 1.0, 1.0, 0.16), Color(1.0, 1.0, 1.0, 0.38), 14, margin)
+	var pressed := _glass_button_style(Color(1.0, 1.0, 1.0, 0.24), Color(1.0, 1.0, 1.0, 0.55), 14, margin)
+	var disabled := _glass_button_style(Color(1.0, 1.0, 1.0, 0.03), Color(1.0, 1.0, 1.0, 0.10), 14, margin)
+	var focus := StyleBoxFlat.new()
+	focus.set_bg_color(Color(0, 0, 0, 0))
+	focus.set_draw_center(false)
+	focus.set_border_width_all(2)
+	focus.set_border_color(Color(1.0, 1.0, 1.0, 0.55))
+	focus.set_corner_radius_all(14)
+	focus.set_expand_margin_all(2.0)
+	focus.set_anti_aliased(true)
+	theme.set_stylebox("normal", "Button", normal)
+	theme.set_stylebox("hover", "Button", hover)
+	theme.set_stylebox("pressed", "Button", pressed)
+	theme.set_stylebox("hover_pressed", "Button", pressed)
+	theme.set_stylebox("disabled", "Button", disabled)
+	theme.set_stylebox("focus", "Button", focus)
+	theme.set_stylebox("normal_mirrored", "Button", normal)
+	theme.set_stylebox("hover_mirrored", "Button", hover)
+	theme.set_stylebox("pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("hover_pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("disabled_mirrored", "Button", disabled)
+	theme.set_stylebox("focus_mirrored", "Button", focus)
+	var white := Color(0.96, 0.97, 0.99, 1.0)
+	theme.set_color("font_color", "Button", white)
+	theme.set_color("font_hover_color", "Button", white)
+	theme.set_color("font_pressed_color", "Button", white)
+	theme.set_color("font_hover_pressed_color", "Button", white)
+	theme.set_color("font_focus_color", "Button", white)
+	theme.set_color("font_disabled_color", "Button", Color(0.68, 0.72, 0.78, 1.0))
+	theme.set_color("font_outline_color", "Button", Color(0, 0, 0, 0))
+	theme.set_constant("outline_size", "Button", 0)
+	return theme
+
+
+func _glass_button_style(bg: Color, border: Color, radius: int, margin: Vector4) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = margin.x
+	sb.content_margin_top = margin.y
+	sb.content_margin_right = margin.z
+	sb.content_margin_bottom = margin.w
+	sb.set_anti_aliased(true)
+	sb.set_corner_detail(4)
+	return sb
+
+
+func _setup_grab_bar() -> void:
+	if _grab_bar_root != null:
+		return
+	var bar_w: float = clampf(PANEL_SIZE.x * 0.34, 0.12, 0.22)
+	_grab_bar_half_w = clampf(PANEL_SIZE.x * 0.24, 0.085, 0.16)
+
+	_grab_bar_root = Node3D.new()
+	_grab_bar_root.name = "GrabBar"
+	_grab_bar_root.position = Vector3(0.0, -PANEL_SIZE.y * 0.5 - 0.044, 0.016)
+	_grab_bar_root.visible = false
+	add_child(_grab_bar_root)
+
+	_grab_bar_mesh = MeshInstance3D.new()
+	_grab_bar_mesh.name = "GrabBarPill"
+	var pill := CapsuleMesh.new()
+	pill.radius = 0.0075
+	pill.height = bar_w
+	pill.radial_segments = 12
+	pill.rings = 4
+	_grab_bar_mesh.mesh = pill
+	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	_grab_bar_mat = StandardMaterial3D.new()
+	_grab_bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_grab_bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_grab_bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_grab_bar_mat.albedo_color = GRAB_BAR_BG
+	_grab_bar_mesh.material_override = _grab_bar_mat
+	_grab_bar_root.add_child(_grab_bar_mesh)
+
+	_grab_bar_area = Area3D.new()
+	_grab_bar_area.name = "GrabBarCollider"
+	_grab_bar_area.collision_layer = 0
+	_grab_bar_area.collision_mask = 0
+	_grab_bar_area.monitorable = false
+	var bar_shape := CollisionShape3D.new()
+	var bar_box := BoxShape3D.new()
+	bar_box.size = Vector3(clampf(PANEL_SIZE.x * 0.48, 0.17, 0.24), 0.072, 0.048)
+	bar_shape.shape = bar_box
+	_grab_bar_area.add_child(bar_shape)
+	_grab_bar_root.add_child(_grab_bar_area)
+
+	_close_orb_mesh = MeshInstance3D.new()
+	_close_orb_mesh.name = "CloseOrb"
+	var orb_sp := SphereMesh.new()
+	orb_sp.radius = 0.014
+	orb_sp.height = 0.028
+	orb_sp.radial_segments = 16
+	orb_sp.rings = 8
+	_close_orb_mesh.mesh = orb_sp
+	_close_orb_mesh.position = Vector3(-bar_w * 0.5 - 0.038, 0.0, 0.0)
+	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
+	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	_close_orb_mat = StandardMaterial3D.new()
+	_close_orb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_close_orb_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
+	_close_orb_mesh.material_override = _close_orb_mat
+	_grab_bar_root.add_child(_close_orb_mesh)
+
+	var x_lbl := Label3D.new()
+	x_lbl.name = "CloseGlyph"
+	x_lbl.text = "x"
+	x_lbl.font_size = 28
+	x_lbl.pixel_size = 0.0005
+	x_lbl.position = Vector3(-bar_w * 0.5 - 0.038, 0.0, 0.008)
+	x_lbl.modulate = Color(0.96, 0.98, 1.0, 0.94)
+	x_lbl.outline_size = 0
+	x_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_grab_bar_root.add_child(x_lbl)
+
+	_close_orb_area = Area3D.new()
+	_close_orb_area.name = "CloseOrbCollider"
+	_close_orb_area.collision_layer = 0
+	_close_orb_area.collision_mask = 0
+	_close_orb_area.monitorable = false
+	var orb_shape := CollisionShape3D.new()
+	var orb_box := BoxShape3D.new()
+	orb_box.size = Vector3(0.055, 0.055, 0.04)
+	orb_shape.shape = orb_box
+	_close_orb_area.add_child(orb_shape)
+	_close_orb_area.position = Vector3(-bar_w * 0.5 - 0.038, 0.0, 0.0)
+	_grab_bar_root.add_child(_close_orb_area)
+
+
+func _sync_grab_bar() -> void:
+	var active: bool = _menu_open and _pinned
+	if _grab_bar_root != null:
+		_grab_bar_root.visible = active
+	if _grab_bar_area != null:
+		_grab_bar_area.collision_layer = 2 if active else 0
+		_grab_bar_area.monitorable = active
+	if _close_orb_area != null:
+		_close_orb_area.collision_layer = 2 if active else 0
+		_close_orb_area.monitorable = active
+	if not active:
+		_end_drag()
+
+
+func _update_grab_bar_and_close() -> void:
+	if _grab_bar_root == null or _xr_manager == null:
+		return
+	var active: bool = _menu_open and _pinned
+	if not active:
+		_end_drag()
+		return
+	var hovered_bar := false
+	var hovered_close := false
+	for hand: int in [0, 1]:
+		if not hovered_bar and not _hit_on_grab_bar(hand).is_empty():
+			hovered_bar = true
+		if _hit_on_close_orb(hand):
+			hovered_close = true
+			if bool(_xr_manager.call("is_trigger_just_pressed", hand)):
+				if not _close_trigger_consumed[hand]:
+					_close_trigger_consumed[hand] = true
+					_end_drag()
+					set_pinned(false)
+					set_menu_open(false, Transform3D.IDENTITY, true)
+					return
+			elif not bool(_xr_manager.call("is_trigger_pressed", hand)):
+				_close_trigger_consumed[hand] = false
+		else:
+			if not bool(_xr_manager.call("is_trigger_pressed", hand)):
+				_close_trigger_consumed[hand] = false
+
+	_grab_bar_hovered = hovered_bar
+	_close_orb_hovered = hovered_close
+
+	if not _dragging:
+		for hand: int in [0, 1]:
+			var can_grip: bool = bool(_xr_manager.call("can_claim_grip_press", hand, self))
+			var can_pinch: bool = bool(_xr_manager.call("can_claim_pinch_press", hand, self))
+			if not can_grip and not can_pinch:
+				continue
+			var hit: Dictionary = _hit_on_grab_bar(hand)
+			if hit.is_empty():
+				continue
+			if can_grip and bool(_xr_manager.call("claim_grip", hand, self)):
+				_start_drag(hand, hit, false)
+				break
+			if can_pinch and bool(hit.get("direct", false)) and bool(_xr_manager.call("claim_pinch", hand, self)):
+				_start_drag(hand, hit, true)
+				break
+
+	if _grab_bar_mat != null and _grab_bar_mesh != null:
+		if _dragging:
+			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.96)
+			_grab_bar_mesh.scale = Vector3(1.10, 1.15, 1.15)
+		elif _grab_bar_hovered:
+			_grab_bar_mat.albedo_color = Color(0.96, 0.98, 1.0, 0.92)
+			_grab_bar_mesh.scale = Vector3(1.08, 1.12, 1.12)
+		else:
+			_grab_bar_mat.albedo_color = GRAB_BAR_BG
+			_grab_bar_mesh.scale = Vector3.ONE
+
+	if _close_orb_mat != null and _close_orb_mesh != null:
+		if _close_orb_hovered:
+			_close_orb_mat.albedo_color = Color(1.0, 0.36, 0.38, 0.98)
+			_close_orb_mesh.scale = Vector3(1.18, 1.18, 0.42)
+		else:
+			_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
+			_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
+
+
+func _hit_on_grab_bar(hand: int) -> Dictionary:
+	if _grab_bar_root == null or _xr_manager == null:
+		return {}
+	if not (_menu_open and _pinned):
+		return {}
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			var local_tip: Vector3 = _grab_bar_root.to_local(tip_pos)
+			if absf(local_tip.x) <= _grab_bar_half_w and absf(local_tip.y) <= 0.048 and absf(local_tip.z) <= 0.065:
+				return {"position": tip_pos, "direct": true}
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			var local_g: Vector3 = _grab_bar_root.to_local(g_pos)
+			if absf(local_g.x) <= _grab_bar_half_w and absf(local_g.y) <= 0.055 and absf(local_g.z) <= 0.075:
+				return {"position": g_pos, "direct": true}
+	if _grab_bar_area != null and get_world_3d() != null:
+		var origin_var: Variant = _xr_manager.call("get_aim_origin", hand)
+		var dir_var: Variant = _xr_manager.call("get_aim_direction", hand)
+		if origin_var is Vector3 and dir_var is Vector3:
+			var origin: Vector3 = origin_var
+			var dir: Vector3 = dir_var
+			if dir.length_squared() > 0.0001:
+				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+				q.collide_with_areas = true
+				q.collide_with_bodies = false
+				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+				if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
+					return {"position": hit["position"] as Vector3, "direct": false}
+	return {}
+
+
+func _hit_on_close_orb(hand: int) -> bool:
+	if _close_orb_mesh == null or _xr_manager == null:
+		return false
+	if not (_menu_open and _pinned):
+		return false
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			if tip_pos.distance_to(_close_orb_mesh.global_position) <= 0.038:
+				return true
+	if _close_orb_area != null and get_world_3d() != null:
+		var origin_var: Variant = _xr_manager.call("get_aim_origin", hand)
+		var dir_var: Variant = _xr_manager.call("get_aim_direction", hand)
+		if origin_var is Vector3 and dir_var is Vector3:
+			var origin: Vector3 = origin_var
+			var dir: Vector3 = dir_var
+			if dir.length_squared() > 0.0001:
+				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+				q.collide_with_areas = true
+				q.collide_with_bodies = false
+				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+				if not hit.is_empty() and hit.get("collider") == _close_orb_area:
+					return true
+	return false
+
+
+func _start_drag(hand: int, hit: Dictionary, use_pinch: bool) -> void:
+	if hit.is_empty() or _xr_manager == null:
+		return
+	_dragging = true
+	_drag_hand = hand
+	_drag_use_pinch = use_pinch
+	_drag_direct = bool(hit.get("direct", false))
+	var hit_pos: Vector3 = hit["position"]
+	_drag_offset = global_position - hit_pos
+	if _drag_direct:
+		_drag_depth = 0.0
+	else:
+		var origin_var: Variant = _xr_manager.call("get_aim_origin", hand)
+		if origin_var is Vector3:
+			var origin: Vector3 = origin_var
+			_drag_depth = maxf(origin.distance_to(hit_pos), 0.15)
+		else:
+			_drag_depth = 0.15
+	_bump_grace()
+	SpatialAudioScript.play_grab(get_tree(), global_position)
+	if _xr_manager.has_method("pulse_haptic"):
+		_xr_manager.call("pulse_haptic", hand, 110.0, 0.24, 0.04)
+
+
+func _update_drag() -> void:
+	if not _dragging or _xr_manager == null:
+		return
+	if _drag_hand < 0 or _drag_hand > 1:
+		_end_drag()
+		return
+	var holding: bool = bool(_xr_manager.call("is_trigger_pressed", _drag_hand)) if _drag_use_pinch else bool(_xr_manager.call("is_grip_pressed", _drag_hand))
+	if not holding:
+		_end_drag()
+		return
+	var point := Vector3.ZERO
+	var have_point := false
+	if _drag_direct and _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", _drag_hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				point = gp
+				have_point = true
+	if not have_point:
+		var origin_var: Variant = _xr_manager.call("get_aim_origin", _drag_hand)
+		var dir_var: Variant = _xr_manager.call("get_aim_direction", _drag_hand)
+		if origin_var is Vector3 and dir_var is Vector3:
+			var origin: Vector3 = origin_var
+			var dir: Vector3 = dir_var
+			if dir.length_squared() > 0.0001:
+				point = origin + dir.normalized() * maxf(_drag_depth, 0.15)
+				have_point = true
+	if not have_point:
+		return
+	global_position = point + _drag_offset
+	_anchor_xf.origin = global_position
+
+
+func _end_drag() -> void:
+	if not _dragging:
+		return
+	var hand: int = _drag_hand
+	var use_pinch: bool = _drag_use_pinch
+	_dragging = false
+	_drag_hand = -1
+	_drag_use_pinch = false
+	_drag_direct = false
+	if _xr_manager != null and hand >= 0:
+		if use_pinch:
+			_xr_manager.call("release_pinch", hand, self)
+		else:
+			_xr_manager.call("release_grip", hand, self)
+		if _xr_manager.has_method("pulse_haptic"):
+			_xr_manager.call("pulse_haptic", hand, 110.0, 0.12, 0.03)
+	SpatialAudioScript.play_release(get_tree(), global_position)
 
 
 func _on_mgr_settings_changed(_keys: PackedStringArray, _snap: Dictionary) -> void:
@@ -417,22 +802,22 @@ func _on_dial_draw(slot_idx: int) -> void:
 	var def_t: float = clampf(float(slot.get("default_norm", 0.5)), 0.0, 1.0)
 	var cur_a: float = lerpf(start_a, end_a, norm_t)
 	var def_a: float = lerpf(start_a, end_a, def_t)
-	var accent: Color = slot.get("accent", Color(0.22, 0.84, 1.0, 1.0)) as Color
+	var accent: Color = slot.get("accent", Color(0.86, 0.92, 1.0, 1.0)) as Color
 
 	# Outer dark track
-	dial.draw_arc(center, radius, start_a, end_a, 32, Color(0.16, 0.24, 0.38, 0.85), 9.0, true)
+	dial.draw_arc(center, radius, start_a, end_a, 32, Color(0.22, 0.24, 0.28, 0.85), 9.0, true)
 	# Default reference tick
 	var p_in := center + Vector2(cos(def_a), sin(def_a)) * (radius - 7.0)
 	var p_out := center + Vector2(cos(def_a), sin(def_a)) * (radius + 7.0)
-	dial.draw_line(p_in, p_out, Color(0.85, 0.90, 1.0, 0.45), 2.0, true)
+	dial.draw_line(p_in, p_out, Color(0.95, 0.96, 0.98, 0.40), 2.0, true)
 	# Active value arc
 	if norm_t > 0.01:
 		dial.draw_arc(center, radius, start_a, cur_a, 32, accent, 10.0, true)
 	# Indicator dot at arc tip
 	var tip_pt := center + Vector2(cos(cur_a), sin(cur_a)) * radius
-	dial.draw_circle(tip_pt, 6.5 if bool(slot.get("scrubbing", false)) else 5.0, Color(0.96, 0.99, 1.0, 1.0))
+	dial.draw_circle(tip_pt, 6.5 if bool(slot.get("scrubbing", false)) else 5.0, Color(0.98, 0.99, 1.0, 1.0))
 	# Inner subtle ring
-	dial.draw_arc(center, radius - 14.0, 0.0, TAU, 28, Color(0.35, 0.58, 0.86, 0.22), 1.5, true)
+	dial.draw_arc(center, radius - 14.0, 0.0, TAU, 28, Color(0.85, 0.88, 0.94, 0.16), 1.5, true)
 
 
 func _on_dial_gui_input(event: InputEvent, slot_idx: int) -> void:
@@ -569,22 +954,22 @@ func _refresh_gauges(actor: String = "") -> void:
 	if _page_label != null:
 		_page_label.text = "%d/%d" % [_page_index + 1, total_pages]
 	if _preset_btn != null:
-		_preset_btn.text = "🎯 %s" % mgr.get_profile_name().capitalize()
+		_preset_btn.text = "%s" % mgr.get_profile_name().capitalize()
 	if _pin_btn != null:
-		_pin_btn.text = "📌 Fija" if _pinned else "📌"
-		_pin_btn.modulate = Color(1.0, 0.86, 0.35) if _pinned else Color(0.88, 0.94, 1.0)
+		_pin_btn.text = "Fijo" if _pinned else "Pin"
+		_pin_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if _pinned else Color(0.80, 0.83, 0.88, 1.0)
 	if _status_badge != null:
 		var resolved_actor: String = actor if not actor.is_empty() else mgr.get_last_actor()
 		if _toast_timer > 0.0 and (resolved_actor == "model" or resolved_actor == "voice_model"):
 			var note: String = mgr.get_last_model_note()
-			_status_badge.text = "🤖 IA: %s" % (note if not note.is_empty() else "JSON actualizado")
-			_status_badge.add_theme_color_override("font_color", Color(0.32, 1.0, 0.68, 1.0))
+			_status_badge.text = "%s" % (note if not note.is_empty() else "Actualizado")
+			_status_badge.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 		elif _toast_timer > 0.0 and resolved_actor == "live_json_file":
-			_status_badge.text = "🔄 LIVE JSON RECARGADO"
-			_status_badge.add_theme_color_override("font_color", Color(0.32, 1.0, 0.68, 1.0))
+			_status_badge.text = "Actualizado"
+			_status_badge.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 		else:
-			_status_badge.text = "● LIVE JSON · %s (%s)" % [mgr.get_profile_name().to_upper(), resolved_actor]
-			_status_badge.add_theme_color_override("font_color", Color(0.55, 0.92, 1.0, 0.96))
+			_status_badge.text = "%s" % mgr.get_profile_name().capitalize()
+			_status_badge.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99, 0.96))
 
 	var start_idx: int = _page_index * PAGE_SIZE
 	for i in range(PAGE_SIZE):
@@ -631,12 +1016,12 @@ func _refresh_gauges(actor: String = "") -> void:
 			slot["norm"] = 1.0 if b_on else 0.0
 			slot["default_norm"] = 1.0 if bool(spec.get("default", false)) else 0.0
 			if not b_on:
-				slot["accent"] = Color(0.45, 0.52, 0.65, 0.85)
+				slot["accent"] = Color(0.45, 0.48, 0.54, 0.70)
 			if dec_btn != null: dec_btn.visible = false
 			if inc_btn != null: inc_btn.visible = false
 			if toggle_btn != null:
 				toggle_btn.visible = true
-				toggle_btn.text = "✅ ON" if b_on else "⭕ OFF"
+				toggle_btn.text = "ON" if b_on else "OFF"
 		elif s_type == "enum":
 			var vals: Array = spec.get("values", [])
 			var e_idx: int = maxi(0, vals.find(mgr.get_string(key)))
@@ -666,16 +1051,16 @@ func _refresh_gauges(actor: String = "") -> void:
 static func _accent_for_category(cat: String) -> Color:
 	match cat:
 		"Manos":
-			return Color(0.22, 0.92, 0.98, 1.0)
+			return Color(0.86, 0.93, 1.0, 1.0)
 		"Puntero":
-			return Color(0.42, 0.98, 0.68, 1.0)
+			return Color(0.80, 0.90, 0.98, 1.0)
 		"Visual", "Ventanas":
-			return Color(0.72, 0.56, 1.0, 1.0)
+			return Color(0.90, 0.90, 0.96, 1.0)
 		"Audio":
-			return Color(1.0, 0.72, 0.28, 1.0)
+			return Color(0.88, 0.93, 0.98, 1.0)
 		"Reglas XR":
-			return Color(1.0, 0.45, 0.78, 1.0)
-	return Color(0.32, 0.86, 1.0, 1.0)
+			return Color(0.82, 0.89, 0.97, 1.0)
+	return Color(0.86, 0.92, 1.0, 1.0)
 
 
 func next_page() -> void:
@@ -704,7 +1089,7 @@ func _on_sensors_pressed() -> void:
 
 
 ## Public helper so tests/tools can trigger the same intent as tapping the
-## "🔬 Sensores" button without synthesizing pointer events.
+## "Sensores" button without synthesizing pointer events.
 func request_sensor_lab() -> void:
 	_on_sensors_pressed()
 
@@ -726,6 +1111,9 @@ func cycle_preset() -> void:
 
 func set_pinned(pinned: bool) -> void:
 	_pinned = pinned
+	if not pinned:
+		_end_drag()
+	_sync_grab_bar()
 	_refresh_gauges()
 	pin_toggled.emit(pinned)
 
@@ -759,6 +1147,9 @@ func _process(delta: float) -> void:
 			_refresh_gauges()
 	if not _menu_open:
 		return
+	_update_grab_bar_and_close()
+	if _dragging:
+		_update_drag()
 	var cam := get_viewport().get_camera_3d()
 	if cam != null:
 		if not _pinned and _anchor_xf != Transform3D.IDENTITY:
@@ -767,8 +1158,8 @@ func _process(delta: float) -> void:
 		if to_cam.length_squared() > 0.001:
 			var flat := Vector3(to_cam.x, to_cam.y * 0.35, to_cam.z).normalized()
 			var yaw := atan2(flat.x, flat.z)
-			rotation.y = lerp_angle(rotation.y, yaw, clampf(delta * 10.0, 0.0, 1.0))
-			rotation.x = lerpf(rotation.x, -0.16, clampf(delta * 10.0, 0.0, 1.0))
+			rotation.y = lerp_angle(rotation.y, yaw, clampf(delta * 8.0, 0.0, 1.0))
+			rotation.x = lerpf(rotation.x, -0.16, clampf(delta * 8.0, 0.0, 1.0))
 
 
 func set_menu_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY, force: bool = false) -> void:
@@ -788,6 +1179,9 @@ func set_menu_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY, fo
 		_collider.visible = open
 		_collider.collision_layer = 2 if open else 0
 		_collider.monitorable = open
+	if not open:
+		_end_drag()
+	_sync_grab_bar()
 	if open:
 		if anchor_xf != Transform3D.IDENTITY and not visible:
 			global_position = anchor_xf.origin

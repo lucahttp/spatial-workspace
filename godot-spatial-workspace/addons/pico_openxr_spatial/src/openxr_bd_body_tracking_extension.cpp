@@ -119,9 +119,10 @@ void OpenXRBdBodyTrackingExtension::_on_session_destroyed() {
 
 void OpenXRBdBodyTrackingExtension::_on_state_ready() {
 	session_ready = true;
-	if (funcs_initialized && !tracker_created) {
-		_create_tracker_internal();
-	}
+	// Tracker creation stays lazy: only create it on ensure_tracker() or when
+	// streaming is explicitly enabled, so apps that never use body tracking do
+	// not activate it. (Creating it at session ready could interfere with the
+	// runtime's hand tracking input mode on PICO 4 Ultra.)
 }
 
 void OpenXRBdBodyTrackingExtension::_on_state_stopping() {

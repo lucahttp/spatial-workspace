@@ -15,9 +15,10 @@
 using namespace godot;
 
 // XR_BD_body_tracking wrapper for PICO 4 Ultra + PICO Motion Trackers.
-// Creates an XrBodyTrackerBD on session ready, locates the 24 body joints in
-// play-space coordinates when streaming is enabled and emits joints_updated.
-// Streaming is opt-in (30 Hz cap) so simply loading the library has no cost.
+// Lazily creates an XrBodyTrackerBD when ensure_tracker() is called or
+// streaming is enabled, locates the 24 body joints in play-space coordinates
+// and emits joints_updated. Opt-in (30 Hz cap) so apps that don't use body
+// tracking never activate it.
 class OpenXRBdBodyTrackingExtension : public OpenXRExtensionWrapper {
 	GDCLASS(OpenXRBdBodyTrackingExtension, OpenXRExtensionWrapper);
 

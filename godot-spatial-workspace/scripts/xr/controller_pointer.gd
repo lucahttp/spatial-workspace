@@ -10,8 +10,8 @@ extends Node3D
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 
 @export var hand: int = 0 # 0 = Left, 1 = Right
-@export var beam_color: Color = Color(0.35, 0.65, 1.0, 0.55)
-@export var reticle_color: Color = Color(0.45, 0.8, 1.0, 0.9)
+@export var beam_color: Color = Color(0.92, 0.95, 1.0, 0.28)
+@export var reticle_color: Color = Color(1.0, 1.0, 1.0, 0.82)
 @export var max_length: float = 10.0
 
 var _controller: XRController3D
@@ -46,8 +46,7 @@ func _setup_visuals() -> void:
 	body_mat.albedo_color = Color(0.08, 0.09, 0.12, 0.9)
 	body_mat.metallic = 0.4
 	body_mat.roughness = 0.3
-	body_mat.emission_enabled = true
-	body_mat.emission = beam_color * 0.4
+	body_mat.emission_enabled = false
 	_body.material_override = body_mat
 	_body.transform.origin = Vector3(0, -0.015, 0.03)
 	add_child(_body)
@@ -65,7 +64,7 @@ func _setup_visuals() -> void:
 	_beam_material = StandardMaterial3D.new()
 	_beam_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_beam_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_beam_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_beam_material.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	_beam_material.albedo_color = beam_color
 	_beam.material_override = _beam_material
 	_beam.top_level = true
@@ -84,7 +83,7 @@ func _setup_visuals() -> void:
 	_reticle_material = StandardMaterial3D.new()
 	_reticle_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_reticle_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_reticle_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_reticle_material.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	_reticle_material.albedo_color = reticle_color
 	_reticle.material_override = _reticle_material
 	_reticle.top_level = true
@@ -109,9 +108,16 @@ func _process(delta: float) -> void:
 		_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
 
 	var bare_hand_active := _xr_manager != null and _xr_manager.is_using_bare_hand(hand)
-	var controller_active := (not bare_hand_active) and _controller != null and _controller.get_is_active()
-	if not controller_active and not bare_hand_active:
+	var controller_active := _xr_manager != null and _xr_manager.is_physical_controller_active(hand)
+	var valid_aim := _xr_manager != null and _xr_manager.has_method("has_valid_aim") and bool(_xr_manager.call("has_valid_aim", hand))
+	# Bare hands only show the pointer after the pointing gesture arms it.
+	var pointer_armed := true
+	if _xr_manager != null and bare_hand_active and _xr_manager.has_method("is_hand_pointer_armed"):
+		pointer_armed = bool(_xr_manager.call("is_hand_pointer_armed", hand))
+	if (not controller_active and not bare_hand_active) or not valid_aim or not pointer_armed:
 		visible = false
+		if _body != null:
+			_body.visible = false
 		if _beam != null:
 			_beam.visible = false
 		if _reticle != null:
@@ -135,24 +141,34 @@ func _process(delta: float) -> void:
 		if _xr_manager.has_method("is_reticle_visible"):
 			show_reticle = _xr_manager.is_reticle_visible()
 
-	var hide_for_direct: bool = _xr_manager != null and (_xr_manager.is_near_field_interaction(hand) or _xr_manager.get_interaction_mode(hand) == "direct" or _xr_manager.get_grip_owner(hand) != null)
+	var hide_for_direct: bool = false
+	if _xr_manager != null:
+		if bare_hand_active and _xr_manager.has_method("is_hand_pointer_armed"):
+			# An armed pointing hand keeps its ray visible even at close range;
+			# only grabbing something (claimed hand) hides it.
+			var pinch_owner: Variant = _xr_manager.call("get_pinch_owner", hand) if _xr_manager.has_method("get_pinch_owner") else null
+			hide_for_direct = _xr_manager.get_grip_owner(hand) != null or pinch_owner != null
+		else:
+			hide_for_direct = _xr_manager.is_near_field_interaction(hand) or _xr_manager.get_interaction_mode(hand) == "direct" or _xr_manager.get_grip_owner(hand) != null
 	if hide_for_direct:
 		show_ray = false
 		show_reticle = false
+
+	var origin: Vector3 = _xr_manager.get_aim_origin(hand)
+	var forward: Vector3 = _xr_manager.get_aim_direction(hand)
+	if not origin.is_finite() or not forward.is_finite() or origin.length_squared() <= 1e-6 or forward.length_squared() <= 0.0001:
+		if _beam != null:
+			_beam.visible = false
+		if _reticle != null:
+			_reticle.visible = false
+		_xr_manager.set_hovered_collider_node(hand, null, Vector3.ZERO, Vector3.UP)
+		return
+	forward = forward.normalized()
 
 	if _reticle != null:
 		_reticle.visible = show_reticle
 	if _reticle_ring != null and show_reticle:
 		_reticle_ring.rotation.y += delta * 2.0
-
-	var origin := global_position
-	var forward := -global_basis.z.normalized()
-	if _xr_manager != null:
-		var filtered_dir := _xr_manager.get_aim_direction(hand)
-		var filtered_origin := _xr_manager.get_aim_origin(hand)
-		if filtered_dir.length_squared() > 0.0001 and filtered_origin != Vector3.ZERO:
-			origin = filtered_origin
-			forward = filtered_dir.normalized()
 
 	var trigger_down := false
 	var grip_down := false
@@ -183,11 +199,10 @@ func _process(delta: float) -> void:
 		hit = space.intersect_ray(room_query)
 		hit_room = not hit.is_empty()
 
-	# Bare-hand indirect aiming: keep the room uncluttered by hiding the
-	# always-on beam across empty space; show it only when pointing at UI or
-	# while triggering/gripping.
+	# The bare-hand beam only reaches this point when the pointing gesture has
+	# armed the pointer, so it can stay visible for the whole pointing session.
 	if _beam != null:
-		_beam.visible = show_ray and (not bare_hand_active or hit_ui or trigger_down or grip_down)
+		_beam.visible = show_ray
 
 	# Pinch readiness + aim latch feedback for the reticle.
 	var pinch_readiness: float = 0.0
@@ -199,26 +214,29 @@ func _process(delta: float) -> void:
 
 	# Update materials based on state, pose & hit target
 	if grip_down:
-		_beam_material.albedo_color = Color(1.0, 0.72, 0.22, 0.82)
-		_reticle_material.albedo_color = Color(1.0, 0.82, 0.30, 0.98)
+		_beam_material.albedo_color = Color(0.86, 0.91, 0.97, 0.46)
+		_reticle_material.albedo_color = Color(0.86, 0.93, 1.0, 0.96)
 	elif trigger_down:
-		_beam_material.albedo_color = Color(0.28, 0.98, 0.72, 0.88)
-		_reticle_material.albedo_color = Color(0.35, 1.0, 0.82, 1.0)
+		_beam_material.albedo_color = Color(0.80, 0.89, 0.97, 0.44)
+		_reticle_material.albedo_color = Color(0.84, 0.93, 1.0, 0.96)
 	elif hit_ui:
-		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, 0.75)
-		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.98)
+		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, minf(beam_color.a * 1.6, 0.55))
+		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.95)
 	elif pose_name == "palm_up":
-		_beam_material.albedo_color = Color(0.72, 0.55, 1.0, 0.40)
-		_reticle_material.albedo_color = Color(0.78, 0.65, 1.0, 0.75)
+		_beam_material.albedo_color = Color(0.82, 0.86, 0.94, 0.24)
+		_reticle_material.albedo_color = Color(0.90, 0.94, 1.0, 0.78)
 	elif hit_room:
-		_beam_material.albedo_color = Color(0.55, 0.65, 0.8, 0.40 if not bare_hand_active else 0.32)
-		_reticle_material.albedo_color = Color(0.65, 0.78, 0.92, 0.70)
+		_beam_material.albedo_color = Color(0.80, 0.84, 0.90, 0.26 if not bare_hand_active else 0.20)
+		_reticle_material.albedo_color = Color(0.90, 0.93, 0.97, 0.72)
 	else:
 		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, 0.28 if bare_hand_active else beam_color.a)
 		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.55 if bare_hand_active else reticle_color.a)
 
 	if aim_latched:
-		_reticle_material.albedo_color = Color(0.25, 0.95, 1.0, 1.0)
+		_reticle_material.albedo_color = Color(0.90, 0.95, 1.0, 0.94)
+
+	if _reticle_ring != null:
+		_reticle_ring.visible = show_reticle and (trigger_down or grip_down or aim_latched)
 
 	var hit_distance := max_length
 	var hit_normal := -forward

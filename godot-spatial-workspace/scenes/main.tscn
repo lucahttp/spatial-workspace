@@ -1,9 +1,8 @@
-[gd_scene load_steps=38 format=3]
+[gd_scene load_steps=31 format=3]
 
 [ext_resource type="Script" path="res://scripts/xr/xr_manager.gd" id="1_xr"]
 [ext_resource type="PackedScene" path="res://scenes/workspace/thinking_orb.tscn" id="2_orb"]
 [ext_resource type="Script" path="res://scripts/ui/spatial_panel_3d.gd" id="3_panel"]
-[ext_resource type="PackedScene" path="res://scenes/ui/spatial_affordance_pill.tscn" id="4_pill"]
 [ext_resource type="PackedScene" path="res://scenes/ui/code_studio_2d.tscn" id="5_code"]
 [ext_resource type="PackedScene" path="res://scenes/ui/web_preview_2d.tscn" id="6_preview"]
 [ext_resource type="PackedScene" path="res://scenes/workspace/document_carousel_3d.tscn" id="7_carousel"]
@@ -53,22 +52,22 @@ size = Vector2(16, 16)
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_floor"]
 shading_mode = 0
 transparency = 1
-albedo_color = Color(0.04, 0.07, 0.16, 0.5)
+albedo_color = Color(0.05, 0.06, 0.08, 0.45)
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_space"]
-sky_top_color = Color(0.07, 0.05, 0.15, 1)
-sky_horizon_color = Color(0.19, 0.09, 0.32, 1)
-ground_bottom_color = Color(0.02, 0.02, 0.05, 1)
-ground_horizon_color = Color(0.19, 0.09, 0.32, 1)
+sky_top_color = Color(0.05, 0.06, 0.08, 1)
+sky_horizon_color = Color(0.08, 0.10, 0.13, 1)
+ground_bottom_color = Color(0.04, 0.045, 0.055, 1)
+ground_horizon_color = Color(0.08, 0.10, 0.13, 1)
 
 [sub_resource type="Sky" id="Sky_space"]
 sky_material = SubResource("ProceduralSkyMaterial_space")
 
 [sub_resource type="Environment" id="Environment_space"]
 background_mode = 1
-background_color = Color(0.023, 0.031, 0.062, 1)
+background_color = Color(0.05, 0.06, 0.08, 1)
 ambient_light_source = 3
-ambient_light_color = Color(0.55, 0.6, 0.85, 1)
+ambient_light_color = Color(0.62, 0.66, 0.72, 1)
 ambient_light_energy = 1.1
 tonemap_mode = 3
 tonemap_white = 4.0
@@ -114,8 +113,8 @@ pose = "aim"
 [node name="Pointer" type="Node3D" parent="XROrigin3D/LeftController"]
 script = ExtResource("11_pointer")
 hand = 0
-beam_color = Color(0.3, 0.65, 1.0, 0.6)
-reticle_color = Color(0.4, 0.8, 1.0, 0.95)
+beam_color = Color(0.92, 0.95, 1.0, 0.28)
+reticle_color = Color(1.0, 1.0, 1.0, 0.82)
 
 [node name="RightController" type="XRController3D" parent="XROrigin3D" groups=["xr_controller"]]
 tracker = "right_hand"
@@ -124,8 +123,8 @@ pose = "aim"
 [node name="Pointer" type="Node3D" parent="XROrigin3D/RightController"]
 script = ExtResource("11_pointer")
 hand = 1
-beam_color = Color(0.7, 0.45, 1.0, 0.6)
-reticle_color = Color(0.8, 0.6, 1.0, 0.95)
+beam_color = Color(0.92, 0.95, 1.0, 0.28)
+reticle_color = Color(1.0, 1.0, 1.0, 0.82)
 
 [node name="Workspace" type="Node3D" parent="XROrigin3D"]
 
@@ -138,8 +137,6 @@ script = ExtResource("3_panel")
 panel_size = Vector2(0.94, 0.58)
 surface_path = NodePath("Surface")
 collider_path = NodePath("Collider")
-bottom_bar_path = NodePath("BottomBar")
-affordance_path = NodePath("Affordance")
 content_scene = ExtResource("5_code")
 
 [node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/CodeStudioPanel"]
@@ -175,19 +172,12 @@ sub_viewport_path = NodePath("../PanelViewport")
 surface_path = NodePath("../Surface")
 collider_path = NodePath("../Collider")
 
-[node name="Affordance" parent="XROrigin3D/Workspace/CodeStudioPanel" instance=ExtResource("4_pill")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.34, 0)
-label_text = "MOVER PANEL"
-hover_collider_path = NodePath("../Collider")
-
 [node name="WebPreviewPanel" type="Node3D" parent="XROrigin3D/Workspace"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.62, 1.38, -1.18)
 script = ExtResource("3_panel")
 panel_size = Vector2(0.56, 0.36)
 surface_path = NodePath("Surface")
 collider_path = NodePath("Collider")
-bottom_bar_path = NodePath("BottomBar")
-affordance_path = NodePath("Affordance")
 content_scene = ExtResource("6_preview")
 
 [node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/WebPreviewPanel"]
@@ -223,11 +213,6 @@ sub_viewport_path = NodePath("../PanelViewport")
 surface_path = NodePath("../Surface")
 collider_path = NodePath("../Collider")
 
-[node name="Affordance" parent="XROrigin3D/Workspace/WebPreviewPanel" instance=ExtResource("4_pill")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.23, 0)
-label_text = "MOVER PANEL"
-hover_collider_path = NodePath("../Collider")
-
 [node name="DocumentCarousel" parent="XROrigin3D/Workspace" instance=ExtResource("7_carousel")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.05, 1.16, -0.42)
 pads_path = NodePath("../SpatialPads3D")
@@ -245,7 +230,6 @@ script = ExtResource("3_panel")
 panel_size = Vector2(0.52, 0.36)
 surface_path = NodePath("Surface")
 collider_path = NodePath("Collider")
-affordance_path = NodePath("Affordance")
 content_scene = ExtResource("14_transcript")
 
 [node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/TranscriptPanel"]
@@ -281,18 +265,12 @@ sub_viewport_path = NodePath("../PanelViewport")
 surface_path = NodePath("../Surface")
 collider_path = NodePath("../Collider")
 
-[node name="Affordance" parent="XROrigin3D/Workspace/TranscriptPanel" instance=ExtResource("4_pill")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.23, 0)
-label_text = "MOVER PANEL"
-hover_collider_path = NodePath("../Collider")
-
 [node name="SpatialLabPanel" type="Node3D" parent="XROrigin3D/Workspace"]
 transform = Transform3D(0.927, 0, -0.375, 0, 1, 0, 0.375, 0, 0.927, 0.84, 1.38, -0.98)
 script = ExtResource("3_panel")
 panel_size = Vector2(0.58, 0.44)
 surface_path = NodePath("Surface")
 collider_path = NodePath("Collider")
-affordance_path = NodePath("Affordance")
 content_scene = ExtResource("15_spatial_lab")
 
 [node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/SpatialLabPanel"]
@@ -328,18 +306,12 @@ sub_viewport_path = NodePath("../PanelViewport")
 surface_path = NodePath("../Surface")
 collider_path = NodePath("../Collider")
 
-[node name="Affordance" parent="XROrigin3D/Workspace/SpatialLabPanel" instance=ExtResource("4_pill")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.27, 0)
-label_text = "MOVER PANEL"
-hover_collider_path = NodePath("../Collider")
-
 [node name="OrchestratorHubPanel" type="Node3D" parent="XROrigin3D/Workspace"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 1.48, -1.08)
 script = ExtResource("3_panel")
 panel_size = Vector2(0.72, 0.50)
 surface_path = NodePath("Surface")
 collider_path = NodePath("Collider")
-affordance_path = NodePath("Affordance")
 content_scene = ExtResource("16_orchestrator_hub")
 
 [node name="Surface" type="MeshInstance3D" parent="XROrigin3D/Workspace/OrchestratorHubPanel"]
@@ -375,11 +347,6 @@ sub_viewport_path = NodePath("../PanelViewport")
 surface_path = NodePath("../Surface")
 collider_path = NodePath("../Collider")
 
-[node name="Affordance" parent="XROrigin3D/Workspace/OrchestratorHubPanel" instance=ExtResource("4_pill")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.30, 0)
-label_text = "MOVER PANEL"
-hover_collider_path = NodePath("../Collider")
-
 [node name="FloorHorizon" type="MeshInstance3D" parent="XROrigin3D"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, 0)
 mesh = SubResource("PlaneMesh_floor")
@@ -392,6 +359,6 @@ material_override = SubResource("StandardMaterial3D_floor")
 [node name="DebugLabel" type="Label" parent="Overlay"]
 offset_left = 24.0
 offset_top = 18.0
-offset_right = 640.0
-offset_bottom = 60.0
-text = "XR: sin sesion · Grip mueve · Trigger interactua"
+offset_right = 320.0
+offset_bottom = 48.0
+text = "Listo"

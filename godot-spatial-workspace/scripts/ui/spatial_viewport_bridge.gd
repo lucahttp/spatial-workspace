@@ -85,19 +85,11 @@ func _process(delta: float) -> void:
 	if _scroll_cooldown > 0.0:
 		_scroll_cooldown = maxf(0.0, _scroll_cooldown - delta)
 
-	var poke_priority: bool = true
-	if _xr_manager != null and _xr_manager.has_method("is_direct_poke_priority"):
-		poke_priority = bool(_xr_manager.call("is_direct_poke_priority"))
-
-	if poke_priority:
-		if _try_finger_poke_step():
-			return
-		_try_ray_pointer_step()
-	else:
-		if _try_ray_pointer_step():
-			_clear_poke_state()
-			return
-		_try_finger_poke_step()
+	# Direct finger poke no longer clicks panels: putting a finger on the glass
+	# must not activate controls. Clicks come only from the armed hand pointer
+	# (pointing gesture to arm, pinch to click) or from controller rays/mouse.
+	_clear_poke_state()
+	_try_ray_pointer_step()
 
 
 func _clear_poke_state() -> void:
@@ -191,7 +183,11 @@ func _try_ray_pointer_step() -> bool:
 	_set_hovering(true)
 	_push_motion(Vector2(uv.x * _viewport.size.x, uv.y * _viewport.size.y))
 	if _active_hand >= 0:
-		_sync_trigger(_active_hand, world_position)
+		if _is_hand_claimed_by_other_owner(_active_hand):
+			if _trigger_down:
+				_sync_trigger(-1)
+		else:
+			_sync_trigger(_active_hand, world_position)
 	_process_thumbstick_scroll()
 	return true
 
@@ -274,6 +270,10 @@ func _resolve_pointer() -> Dictionary:
 	if _xr_manager != null:
 		var candidate_hits := {}
 		for hand: int in [0, 1]:
+			if _xr_manager.has_method("has_valid_aim") and not bool(_xr_manager.call("has_valid_aim", hand)):
+				continue
+			if _xr_manager.has_method("is_hand_pointer_armed") and not bool(_xr_manager.call("is_hand_pointer_armed", hand)):
+				continue
 			var origin := _xr_manager.get_aim_origin(hand)
 			var direction := _xr_manager.get_aim_direction(hand)
 			if direction == Vector3.ZERO:
@@ -296,6 +296,13 @@ func _resolve_pointer() -> Dictionary:
 			var chosen_hit: Dictionary = candidate_hits[chosen_hand]
 			return chosen_hit
 
+		# During an active XR session, never fall back to the desktop mouse ray
+		# (that created a phantom pointer hitting the center when hands vanished).
+		if _xr_manager.runtime != XRManagerScript.Runtime.NONE:
+			_active_hand = -1
+			_sync_trigger(-1)
+			return {}
+
 	# No controller is pointing at the panel: drop any pending click.
 	_active_hand = -1
 	_sync_trigger(-1)
@@ -316,7 +323,7 @@ func _sync_trigger(hand: int, at_pos: Vector3 = Vector3.ZERO) -> void:
 		return
 	var pressed := false
 	if hand >= 0:
-		var owned := _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null
+		var owned: bool = _is_hand_claimed_by_other_owner(hand)
 		if not owned:
 			if _trigger_down:
 				pressed = _xr_manager.is_trigger_pressed(hand)
@@ -517,6 +524,21 @@ func _surface_size() -> Vector2:
 ## True when the pointer is currently over the panel.
 func is_hovering() -> bool:
 	return _hovering
+
+
+## True while a fingertip poke is pressing the panel surface.
+func is_poking() -> bool: return _poke_down
+
+
+## True when another owner (panel drag, resize, etc.) already claimed the hand.
+func _is_hand_claimed_by_other_owner(hand: int) -> bool:
+	if _xr_manager == null or hand < 0 or hand > 1:
+		return false
+	if _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null:
+		return true
+	if _xr_manager.has_method("get_grip_owner") and _xr_manager.call("get_grip_owner", hand) != null:
+		return true
+	return false
 
 
 ## Viewport pixel position of the last pointer sample.

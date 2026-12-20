@@ -1,49 +1,12 @@
 class_name SpatialNote
 extends Node3D
-## Anchored spatial note: a small floating card that carries a short text in
-## the 3D workspace.
+## Anchored spatial note: a small frosted visionOS glass card that carries a
+## short text in the 3D workspace.
 ##
 ## The node is fully self-contained (no preloaded scripts, no external assets),
-## so it can be spawned at runtime from any scene:
-##
-## [codeblock]
-## var note := SpatialNote.new()
-## note.note_text = "Revisar ergonomia del tooltip"
-## note.set_color(Color("#fef3c7"))
-## add_child(note)
-## note.global_position = Vector3(0.0, 1.15, -0.55)
-## [/codeblock]
-##
-## Visual layout: a 0.24 x 0.18 [QuadMesh] card with a double-sided unshaded
-## [StandardMaterial3D] tinted with [member note_color], plus a [Label3D] child
-## that renders [member note_text] on top of the card.
-##
-## Persistence:
-## [codeblock]
-## var data := note.get_anchor_data()      # {position, rotation, text, color}
-## save_note(data)
-##
-## var restored := SpatialNote.new()
-## add_child(restored)
-## restored.apply_anchor_data(load_note())
-## [/codeblock]
-##
-## Optional XR anchors:
-## Godot 4.3 ships [XRAnchor3D] (defined in [code]scene/3d/xr_nodes.h[/code]),
-## but it only mirrors the pose reported by the OpenXR runtime: the
-## [code]anchor_id[/code] property does not exist yet (it arrived in Godot
-## 4.4). To keep a note pinned to a real-world location, parent it to an
-## anchor node:
-##
-## [codeblock]
-## var anchor := XRAnchor3D.new()
-## add_child(anchor)
-## var note := SpatialNote.new()
-## note.attach_to_anchor(anchor)
-## [/codeblock]
-##
-## The anchor is referenced as a plain [Node3D] so this script keeps working
-## when the runtime (or a desktop preview) provides no anchor tracking.
+## so it can be spawned at runtime from any scene. Notes wear a compact bottom
+## GrabBar (GrabBarCollider) + CloseOrb (CloseOrbCollider): pinch/grip the bar
+## or grip the note body to move it; bare-hand pinch on the face never drags.
 
 signal note_moved(note: Node3D)
 
@@ -57,9 +20,24 @@ const LABEL_DEPTH_OFFSET := 0.0015
 const LABEL_WIDTH_PX := 220.0
 const LABEL_FONT_SIZE := 64
 const LABEL_PIXEL_SIZE := 0.0009
-const LABEL_OUTLINE_SIZE := 6
-const LABEL_TEXT_COLOR := Color(0.13, 0.11, 0.07, 1.0)
-const LABEL_OUTLINE_COLOR := Color(1.0, 0.98, 0.9, 1.0)
+const LABEL_OUTLINE_SIZE := 5
+const LABEL_TEXT_COLOR := Color(0.96, 0.97, 0.99, 0.96)
+const LABEL_OUTLINE_COLOR := Color(0.05, 0.06, 0.08, 0.55)
+
+const NOTE_GLASS_BASE := Color(0.11, 0.12, 0.15)
+const NOTE_GLASS_TINT_MIX := 0.38
+const NOTE_GLASS_ALPHA := 0.88
+const NOTE_BORDER_COLOR := Color(0.95, 0.97, 1.0, 0.28)
+const NOTE_BORDER_ACTIVE := Color(0.88, 0.93, 1.0, 0.74)
+
+const GRAB_BAR_WIDTH := 0.16
+const GRAB_BAR_POSITION := Vector3(0.0, -NOTE_HEIGHT * 0.5 - 0.028, 0.016)
+const CLOSE_ORB_OFFSET := Vector3(-0.108, 0.0, 0.0)
+const GRAB_BAR_COLOR_IDLE := Color(0.95, 0.96, 0.98, 0.56)
+const GRAB_BAR_COLOR_HOVER := Color(0.95, 0.96, 0.98, 0.88)
+const GRAB_BAR_COLOR_DRAG := Color(0.95, 0.96, 0.98, 1.0)
+const CLOSE_ORB_COLOR_IDLE := Color(0.92, 0.94, 0.98, 0.34)
+const CLOSE_ORB_COLOR_HOVER := Color(0.96, 0.42, 0.44, 0.88)
 
 # Magnetic surface snap for notes: same dwell/hysteresis semantics as panels.
 const SNAP_CAPTURE_M := 0.10
@@ -78,8 +56,8 @@ const SNAP_DETACH_ANGLE_DEG := 30.0
 		note_color = value
 		_refresh_material()
 
-const PINCH_DRAG_THRESHOLD_M := 0.022
-const SINGLE_DRAG_DEADZONE_M := 0.012
+const PINCH_DRAG_THRESHOLD_M := 0.024
+const SINGLE_DRAG_DEADZONE_M := 0.024
 
 var _card: MeshInstance3D
 var _card_material: StandardMaterial3D
@@ -102,6 +80,19 @@ var _pending_pinch_direct := false
 var _pending_pinch_depth := 0.0
 var _single_drag_unlocked := false
 var _single_drag_start_point := Vector3.ZERO
+var _trigger_consumed: Array[bool] = [false, false]
+var _close_consumed: Array[bool] = [false, false]
+
+var _grab_bar_root: Node3D
+var _grab_bar_mesh: MeshInstance3D
+var _grab_bar_mat: StandardMaterial3D
+var _grab_bar_area: Area3D
+var _grab_bar_hovered := false
+var _close_orb_mesh: MeshInstance3D
+var _close_orb_mat: StandardMaterial3D
+var _close_orb_area: Area3D
+var _close_orb_hovered := false
+
 var _face_orbit_timer := 0.0
 var _surface_locked := false
 var _snap_candidate := false
@@ -119,31 +110,46 @@ func _ready() -> void:
 	_setup_card()
 	_setup_label()
 	_setup_collider()
+	_setup_grab_bar()
+	_refresh_material()
 	_sync_collider_enabled()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_VISIBILITY_CHANGED:
 		_sync_collider_enabled()
-		if is_inside_tree() and not is_visible_in_tree() and _dragging:
-			var xr := _get_xr_manager()
-			if xr != null and _drag_hand >= 0:
-				xr.call("release_pinch" if _drag_via_pinch else "release_grip", _drag_hand, self)
-			_dragging = false
-			_drag_hand = -1
-			_direct_grab = false
-			_drag_via_pinch = false
-			_pending_pinch_hand = -1
-			_single_drag_unlocked = false
-			_highlight_border(false)
+		if is_inside_tree() and not is_visible_in_tree():
+			_cancel_note_drag()
+			if _dragging:
+				_dragging = false
+				_highlight_border(false)
+
+
+func _cancel_note_drag() -> void:
+	var xr := _get_xr_manager()
+	if _dragging and xr != null and _drag_hand >= 0:
+		xr.call("release_pinch" if _drag_via_pinch else "release_grip", _drag_hand, self)
+	_dragging = false
+	_drag_hand = -1
+	_direct_grab = false
+	_drag_via_pinch = false
+	_pending_pinch_hand = -1
+	_pending_pinch_hit = {}
+	_single_drag_unlocked = false
+	_highlight_border(false)
 
 
 func _sync_collider_enabled() -> void:
-	if _collider == null or not is_instance_valid(_collider):
-		return
 	var active: bool = is_visible_in_tree() if is_inside_tree() else visible
-	_collider.collision_layer = 2 if active else 0
-	_collider.monitorable = active
+	if _collider != null and is_instance_valid(_collider):
+		_collider.collision_layer = 2 if active else 0
+		_collider.monitorable = active
+	if _grab_bar_area != null and is_instance_valid(_grab_bar_area):
+		_grab_bar_area.collision_layer = 2 if active else 0
+		_grab_bar_area.monitorable = active
+	if _close_orb_area != null and is_instance_valid(_close_orb_area):
+		_close_orb_area.collision_layer = 2 if active else 0
+		_close_orb_area.monitorable = active
 
 
 func _setup_collider() -> void:
@@ -160,6 +166,196 @@ func _setup_collider() -> void:
 	add_child(_collider)
 
 
+func _make_unshaded_mat(color: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = color
+	return mat
+
+
+func _setup_grab_bar() -> void:
+	_grab_bar_root = Node3D.new()
+	_grab_bar_root.name = "GrabBar"
+	_grab_bar_root.position = GRAB_BAR_POSITION
+	add_child(_grab_bar_root)
+
+	_grab_bar_mesh = MeshInstance3D.new()
+	_grab_bar_mesh.name = "GrabBarPill"
+	var capsule := CapsuleMesh.new()
+	capsule.radius = 0.006
+	capsule.height = GRAB_BAR_WIDTH
+	capsule.radial_segments = 12
+	capsule.rings = 4
+	_grab_bar_mesh.mesh = capsule
+	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_grab_bar_mat = _make_unshaded_mat(GRAB_BAR_COLOR_IDLE)
+	_grab_bar_mesh.material_override = _grab_bar_mat
+	_grab_bar_root.add_child(_grab_bar_mesh)
+
+	_grab_bar_area = Area3D.new()
+	_grab_bar_area.name = "GrabBarCollider"
+	_grab_bar_area.collision_layer = 2
+	_grab_bar_area.collision_mask = 0
+	_grab_bar_area.monitorable = true
+	_grab_bar_area.monitoring = false
+	var bar_shape := CollisionShape3D.new()
+	var bar_box := BoxShape3D.new()
+	bar_box.size = Vector3(GRAB_BAR_WIDTH + 0.02, 0.034, 0.034)
+	bar_shape.shape = bar_box
+	_grab_bar_area.add_child(bar_shape)
+	_grab_bar_root.add_child(_grab_bar_area)
+
+	_close_orb_mesh = MeshInstance3D.new()
+	_close_orb_mesh.name = "CloseOrb"
+	var sphere_mesh := SphereMesh.new()
+	sphere_mesh.radius = 0.012
+	sphere_mesh.height = 0.024
+	sphere_mesh.radial_segments = 16
+	sphere_mesh.rings = 8
+	_close_orb_mesh.mesh = sphere_mesh
+	_close_orb_mesh.position = CLOSE_ORB_OFFSET
+	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
+	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_close_orb_mat = _make_unshaded_mat(CLOSE_ORB_COLOR_IDLE)
+	_close_orb_mesh.material_override = _close_orb_mat
+	_grab_bar_root.add_child(_close_orb_mesh)
+
+	var glyph := Label3D.new()
+	glyph.name = "CloseGlyph"
+	glyph.text = "x"
+	glyph.font_size = 24
+	glyph.pixel_size = 0.00045
+	glyph.position = CLOSE_ORB_OFFSET + Vector3(0.0, 0.0, 0.007)
+	glyph.modulate = Color(0.96, 0.98, 1.0, 0.94)
+	glyph.outline_size = 0
+	glyph.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_grab_bar_root.add_child(glyph)
+
+	_close_orb_area = Area3D.new()
+	_close_orb_area.name = "CloseOrbCollider"
+	_close_orb_area.position = CLOSE_ORB_OFFSET
+	_close_orb_area.collision_layer = 2
+	_close_orb_area.collision_mask = 0
+	_close_orb_area.monitorable = true
+	_close_orb_area.monitoring = false
+	var orb_shape := CollisionShape3D.new()
+	var orb_box := BoxShape3D.new()
+	orb_box.size = Vector3(0.038, 0.038, 0.032)
+	orb_shape.shape = orb_box
+	_close_orb_area.add_child(orb_shape)
+	_grab_bar_root.add_child(_close_orb_area)
+	_update_grab_bar_visuals()
+
+
+func _update_grab_bar_visuals() -> void:
+	if _grab_bar_mat != null:
+		if _dragging:
+			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_DRAG
+		elif _grab_bar_hovered:
+			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_HOVER
+		else:
+			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_IDLE
+	if _close_orb_mat != null:
+		_close_orb_mat.albedo_color = CLOSE_ORB_COLOR_HOVER if _close_orb_hovered else CLOSE_ORB_COLOR_IDLE
+
+
+func _is_hand_over_ui_surface(xr: Node, hand: int) -> bool:
+	if xr != null and xr.has_method("is_hand_over_ui_surface"):
+		return bool(xr.call("is_hand_over_ui_surface", hand))
+	return false
+
+
+func _hit_on_grab_bar(xr: Node, hand: int) -> Dictionary:
+	if _grab_bar_root == null or xr == null:
+		return {}
+	var half_x: float = GRAB_BAR_WIDTH * 0.5 + 0.01
+	if xr.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				var local_g: Vector3 = _grab_bar_root.to_local(gp)
+				if absf(local_g.x) <= half_x and absf(local_g.y) <= 0.032 and absf(local_g.z) <= 0.046:
+					return {"position": gp, "direct": true, "depth": 0.0}
+	if xr.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = xr.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			var local_t: Vector3 = _grab_bar_root.to_local(tip_pos)
+			if absf(local_t.x) <= half_x and absf(local_t.y) <= 0.032 and absf(local_t.z) <= 0.046:
+				return {"position": tip_pos, "direct": true, "depth": 0.0}
+	if _grab_bar_area == null or get_world_3d() == null:
+		return {}
+	if not xr.has_method("get_aim_origin") or not xr.has_method("get_aim_direction"):
+		return {}
+	var origin: Vector3 = xr.call("get_aim_origin", hand)
+	var dir: Vector3 = xr.call("get_aim_direction", hand)
+	if dir.length_squared() < 0.0001:
+		return {}
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+	q.collide_with_areas = true
+	q.collide_with_bodies = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
+		var hp: Vector3 = hit["position"] as Vector3
+		return {"position": hp, "direct": false, "depth": origin.distance_to(hp)}
+	return {}
+
+
+func _hit_on_close_orb(xr: Node, hand: int) -> bool:
+	if _close_orb_mesh == null or xr == null:
+		return false
+	# Ray only: no fingertip-proximity clicks.
+	if _close_orb_area != null and get_world_3d() != null:
+		if xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
+			var origin: Vector3 = xr.call("get_aim_origin", hand)
+			var dir: Vector3 = xr.call("get_aim_direction", hand)
+			if dir.length_squared() > 0.0001:
+				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
+				q.collide_with_areas = true
+				q.collide_with_bodies = false
+				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+				if not hit.is_empty() and hit.get("collider") == _close_orb_area:
+					return true
+	return false
+
+
+func _update_grab_bar_and_close(xr: Node) -> bool:
+	_grab_bar_hovered = false
+	_close_orb_hovered = false
+	for hand: int in [0, 1]:
+		if not _grab_bar_hovered and not _hit_on_grab_bar(xr, hand).is_empty():
+			_grab_bar_hovered = true
+		var on_close := _hit_on_close_orb(xr, hand)
+		if on_close:
+			_close_orb_hovered = true
+			var close_armed := true
+			if xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("is_hand_pointer_armed"):
+				close_armed = bool(xr.call("is_hand_pointer_armed", hand))
+			var just: bool = close_armed and (bool(xr.call("is_trigger_just_pressed", hand)) if xr.has_method("is_trigger_just_pressed") else false)
+			if just:
+				if not _close_consumed[hand] and not _trigger_consumed[hand]:
+					_close_consumed[hand] = true
+					_trigger_consumed[hand] = true
+					_close_note()
+					return true
+			elif xr.has_method("is_trigger_pressed") and not bool(xr.call("is_trigger_pressed", hand)):
+				_close_consumed[hand] = false
+		elif xr.has_method("is_trigger_pressed") and not bool(xr.call("is_trigger_pressed", hand)):
+			_close_consumed[hand] = false
+	_update_grab_bar_visuals()
+	return false
+
+
+func _close_note() -> void:
+	_cancel_note_drag()
+	visible = false
+	_sync_collider_enabled()
+
+
 func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
@@ -173,37 +369,49 @@ func _process(delta: float) -> void:
 	var xr := _get_xr_manager()
 	if xr == null:
 		return
+	if _update_grab_bar_and_close(xr):
+		return
 	if not _dragging:
+		for hand: int in [0, 1]:
+			if xr.has_method("is_trigger_pressed") and not bool(xr.call("is_trigger_pressed", hand)):
+				_trigger_consumed[hand] = false
 		if _pending_pinch_hand >= 0:
 			var ph: int = _pending_pinch_hand
 			if not bool(xr.call("is_trigger_pressed", ph)):
 				_pending_pinch_hand = -1
-			else:
-				var cur_pt: Vector3 = _current_note_pinch_point(xr, ph, _pending_pinch_direct, _pending_pinch_depth)
-				var drag_thresh: float = PINCH_DRAG_THRESHOLD_M
-				if xr.has_method("get_pinch_drag_threshold_m"):
-					drag_thresh = float(xr.call("get_pinch_drag_threshold_m"))
-				if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and bool(xr.call("can_claim_pinch", ph, self)):
-					_begin_note_drag(xr, ph, _pending_pinch_hit, true)
+				_pending_pinch_hit = {}
+				return
+			var cur_pt: Vector3 = _current_note_pinch_point(xr, ph, _pending_pinch_direct, _pending_pinch_depth)
+			var drag_thresh: float = PINCH_DRAG_THRESHOLD_M
+			if xr.has_method("get_pinch_drag_threshold_m"):
+				drag_thresh = maxf(PINCH_DRAG_THRESHOLD_M, float(xr.call("get_pinch_drag_threshold_m")))
+			if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and bool(xr.call("can_claim_pinch", ph, self)):
+				var pending_hit: Dictionary = _pending_pinch_hit.duplicate()
+				if _begin_note_drag(xr, ph, pending_hit, true):
 					_pending_pinch_hand = -1
+					_pending_pinch_hit = {}
 					return
-		else:
-			for hand: int in [0, 1]:
-				var via_grip: bool = xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))
-				if via_grip:
-					var grip_hit := _detect_grab_hit(xr, hand)
-					if not grip_hit.is_empty() and _begin_note_drag(xr, hand, grip_hit, false):
-						break
-				var can_pinch: bool = xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("can_claim_pinch_press") and bool(xr.call("can_claim_pinch_press", hand, self))
-				if can_pinch:
-					var pinch_hit := _detect_grab_hit(xr, hand)
-					if not pinch_hit.is_empty():
-						_pending_pinch_hand = hand
-						_pending_pinch_hit = pinch_hit
-						_pending_pinch_direct = bool(pinch_hit.get("direct", false))
-						_pending_pinch_depth = float(pinch_hit.get("depth", 0.0))
-						_pending_pinch_start = _current_note_pinch_point(xr, hand, _pending_pinch_direct, _pending_pinch_depth)
-						break
+			return
+		for hand: int in [0, 1]:
+			var via_grip: bool = xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))
+			if via_grip:
+				var bar_hit := _hit_on_grab_bar(xr, hand)
+				var grip_hit := bar_hit
+				if grip_hit.is_empty() and not _is_hand_over_ui_surface(xr, hand):
+					grip_hit = _detect_grip_hit(xr, hand)
+				if not grip_hit.is_empty() and _begin_note_drag(xr, hand, grip_hit, false):
+					return
+			if xr.has_method("can_claim_pinch_press") and bool(xr.call("is_trigger_just_pressed", hand)) and not _trigger_consumed[hand]:
+				if not bool(xr.call("can_claim_pinch_press", hand, self)):
+					continue
+				var pinch_hit := _hit_on_grab_bar(xr, hand)
+				if not pinch_hit.is_empty():
+					_pending_pinch_hand = hand
+					_pending_pinch_hit = pinch_hit
+					_pending_pinch_direct = bool(pinch_hit.get("direct", false))
+					_pending_pinch_depth = float(pinch_hit.get("depth", 0.0))
+					_pending_pinch_start = _current_note_pinch_point(xr, hand, _pending_pinch_direct, _pending_pinch_depth)
+					return
 		return
 
 	var holding := bool(xr.call("is_trigger_pressed", _drag_hand)) if _drag_via_pinch else bool(xr.call("is_grip_pressed", _drag_hand))
@@ -215,6 +423,7 @@ func _process(delta: float) -> void:
 		_drag_via_pinch = false
 		_single_drag_unlocked = false
 		_highlight_border(false)
+		_update_grab_bar_visuals()
 		if _snap_candidate or _surface_locked:
 			_lock_note_surface()
 		else:
@@ -420,10 +629,11 @@ func _begin_note_drag(xr: Node, hand: int, hit: Dictionary, via_pinch: bool) -> 
 	_snap_candidate = _surface_locked
 	_snap_sound_armed = true
 	_highlight_border(true)
+	_update_grab_bar_visuals()
 	return true
 
 
-func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
+func _detect_grip_hit(xr: Node, hand: int) -> Dictionary:
 	if xr.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
 		if bool(grab_info.get("active", false)):
@@ -431,8 +641,10 @@ func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
 			if xr.has_method("get_direct_grab_radius_m"):
 				radius = float(xr.call("get_direct_grab_radius_m"))
 			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			if gp.distance_to(global_position) <= radius:
-				return {"position": gp, "direct": true, "depth": 0.0}
+			if gp != Vector3.ZERO:
+				var local_p: Vector3 = to_local(gp)
+				if absf(local_p.x) <= NOTE_WIDTH * 0.5 + radius and absf(local_p.y) <= NOTE_HEIGHT * 0.5 + radius and absf(local_p.z) <= radius:
+					return {"position": gp, "direct": true, "depth": 0.0}
 	if xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("get_interaction_mode") and String(xr.call("get_interaction_mode", hand)) == "direct":
 		return {}
 	if _collider == null or get_world_3d() == null:
@@ -454,15 +666,24 @@ func _detect_grab_hit(xr: Node, hand: int) -> Dictionary:
 func _highlight_border(active: bool) -> void:
 	if not is_instance_valid(_border_material):
 		return
-	_border_material.albedo_color = Color("#38bdf8") if active else _darken(note_color, 0.35)
+	_border_material.albedo_color = NOTE_BORDER_ACTIVE if active else NOTE_BORDER_COLOR
+	_border_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+
+func _glass_color(c: Color) -> Color:
+	var tint := Color(c.r, c.g, c.b)
+	var r: float = lerpf(NOTE_GLASS_BASE.r, tint.r, NOTE_GLASS_TINT_MIX)
+	var g: float = lerpf(NOTE_GLASS_BASE.g, tint.g, NOTE_GLASS_TINT_MIX)
+	var b: float = lerpf(NOTE_GLASS_BASE.b, tint.b, NOTE_GLASS_TINT_MIX)
+	return Color(r, g, b, NOTE_GLASS_ALPHA)
 
 
 func _setup_card() -> void:
 	_border_material = StandardMaterial3D.new()
-	_border_material.albedo_color = _darken(note_color, 0.35)
+	_border_material.albedo_color = NOTE_BORDER_COLOR
 	_border_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_border_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_border_material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	_border_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
 	var border_mesh := QuadMesh.new()
 	border_mesh.size = Vector2(NOTE_WIDTH + BORDER_SIZE, NOTE_HEIGHT + BORDER_SIZE)
@@ -476,10 +697,10 @@ func _setup_card() -> void:
 	add_child(_border)
 
 	_card_material = StandardMaterial3D.new()
-	_card_material.albedo_color = note_color
+	_card_material.albedo_color = _glass_color(note_color)
 	_card_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_card_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_card_material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	_card_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
 	var card_mesh := QuadMesh.new()
 	card_mesh.size = Vector2(NOTE_WIDTH, NOTE_HEIGHT)
@@ -524,11 +745,14 @@ func _refresh_text() -> void:
 func _refresh_material() -> void:
 	if not is_instance_valid(_card_material):
 		return
-	_card_material.albedo_color = note_color
-	_card_material.transparency = _transparency_for(note_color)
+	_card_material.albedo_color = _glass_color(note_color)
+	_card_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	if is_instance_valid(_border_material):
-		_border_material.albedo_color = _darken(note_color, 0.35)
-		_border_material.transparency = _transparency_for(note_color)
+		_border_material.albedo_color = NOTE_BORDER_ACTIVE if _dragging else NOTE_BORDER_COLOR
+		_border_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if is_instance_valid(_label):
+		_label.modulate = LABEL_TEXT_COLOR
+		_label.outline_modulate = LABEL_OUTLINE_COLOR
 
 
 ## Replaces the text shown on the card.

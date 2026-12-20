@@ -49,7 +49,7 @@ const ROOM_COLLISION_MARGIN := 0.012
 @export var turntable_enabled := false
 @export var turntable_speed_deg := 18.0
 @export var show_bounds_always := false
-@export var accent_color: Color = Color(0.28, 0.82, 1.0)
+@export var accent_color: Color = Color(0.86, 0.90, 0.96, 1.0)
 @export var auto_face_user := true
 
 var _content_pivot: Node3D
@@ -62,9 +62,26 @@ var _ornament_viewport: SubViewport
 var _ornament_surface: MeshInstance3D
 var _ornament_collider: Area3D
 var _ornament_bridge: Node3D
+var _grab_bar_root: Node3D
+var _grab_bar_mesh: MeshInstance3D
+var _grab_bar_mat: StandardMaterial3D
+var _grab_bar_area: Area3D
+var _grab_bar_hovered := false
+var _close_orb_mesh: MeshInstance3D
+var _close_orb_mat: StandardMaterial3D
+var _close_orb_area: Area3D
+var _close_orb_hovered := false
+var _close_consumed: Array[bool] = [false, false]
 
-const PINCH_DRAG_THRESHOLD := 0.022
-const SINGLE_DRAG_DEADZONE_M := 0.012
+const PINCH_DRAG_THRESHOLD := 0.045
+const SINGLE_DRAG_DEADZONE_M := 0.024
+const GRAB_BAR_WIDTH := 0.24
+const GRAB_BAR_GLASS_IDLE := Color(0.95, 0.96, 0.98, 0.56)
+const GRAB_BAR_GLASS_HOVER := Color(0.95, 0.96, 0.98, 0.88)
+const GRAB_BAR_GLASS_DRAG := Color(0.95, 0.96, 0.98, 1.0)
+const CLOSE_ORB_GLASS_IDLE := Color(0.92, 0.94, 0.98, 0.34)
+const CLOSE_ORB_GLASS_HOVER := Color(0.96, 0.42, 0.44, 0.88)
+const VOLUME_BASE_GLASS := Color(0.11, 0.12, 0.15, 0.82)
 
 var _xr_manager: XRManagerScript
 var _dragging := false
@@ -105,6 +122,7 @@ var _bimanual_start_rotation := 0.0
 var _bimanual_mid_offset := Vector3.ZERO
 var _bimanual_scale_unlocked := false
 var _bimanual_rot_unlocked := false
+var _bimanual_rebaseline_needed := false
 var _face_orbit_timer := 0.0
 var _depth := {}
 var _offset := {}
@@ -185,6 +203,7 @@ func _build_volume() -> void:
 	_build_bounds_frame()
 	_build_grab_area()
 	_build_ornament_bar()
+	_build_grab_bar()
 	_build_tabletop_preview()
 
 
@@ -216,11 +235,18 @@ func _build_base_platter(base_y: float) -> void:
 	add_child(rim_inst)
 	
 	var plate_mat := StandardMaterial3D.new()
-	plate_mat.albedo_color = Color(0.08, 0.10, 0.15, 0.92)
-	plate_mat.metallic = 0.45
-	plate_mat.roughness = 0.28
+	plate_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	plate_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	plate_mat.albedo_color = VOLUME_BASE_GLASS
+	plate_mat.metallic = 0.18
+	plate_mat.roughness = 0.32
 	_base_platter.material_override = plate_mat
-	rim_inst.material_override = plate_mat
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.albedo_color = Color(0.94, 0.96, 0.99, 0.28)
+	rim_inst.material_override = rim_mat
 	
 	var shadow := QuadMesh.new()
 	shadow.size = Vector2(platter_radius * 2.35, platter_radius * 2.35)
@@ -262,7 +288,7 @@ func _build_tabletop_preview() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	mat.albedo_color = Color(0.32, 0.86, 1.0, 0.32)
+	mat.albedo_color = Color(0.86, 0.90, 0.96, 0.28)
 	_tabletop_preview_mesh.material_override = mat
 	add_child(_tabletop_preview_mesh)
 
@@ -276,7 +302,7 @@ func _build_bounds_frame() -> void:
 	var bar_mat := StandardMaterial3D.new()
 	bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bar_mat.albedo_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.55)
+	bar_mat.albedo_color = Color(0.94, 0.96, 0.99, 0.36)
 	bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	
 	# Eight corner bars: three per corner, forming a corner bracket.
@@ -400,7 +426,7 @@ func _build_ornament_ui() -> void:
 	var root := PanelContainer.new()
 	root.name = "OrnamentRoot"
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.06, 0.10, 0.18), 0.82, 20))
+	root.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.11, 0.12, 0.15), 0.82, 20))
 	_ornament_viewport.add_child(root)
 	
 	var margin := MarginContainer.new()
@@ -424,18 +450,18 @@ func _build_ornament_ui() -> void:
 	_title_label.custom_minimum_size = Vector2(120, 30)
 	_title_label.clip_text = true
 	_title_label.add_theme_font_size_override("font_size", 14)
-	_title_label.add_theme_color_override("font_color", Color(0.82, 0.93, 1.0, 0.95))
+	_title_label.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99, 0.95))
 	row.add_child(_title_label)
 	
-	_rotate_button = _make_ornament_button("↻ Rotar", btn_theme, Vector2(96, 30))
+	_rotate_button = _make_ornament_button("Rotar", btn_theme, Vector2(76, 30))
 	_rotate_button.pressed.connect(_on_rotate_pressed)
 	row.add_child(_rotate_button)
 	
-	_pin_button = _make_ornament_button("📌 Pin", btn_theme, Vector2(92, 30))
+	_pin_button = _make_ornament_button("Pin", btn_theme, Vector2(58, 30))
 	_pin_button.pressed.connect(_on_pin_pressed)
 	row.add_child(_pin_button)
 	
-	_fit_button = _make_ornament_button("📐 Fit", btn_theme, Vector2(84, 30))
+	_fit_button = _make_ornament_button("Ajustar", btn_theme, Vector2(82, 30))
 	_fit_button.pressed.connect(_on_fit_pressed)
 	row.add_child(_fit_button)
 	
@@ -449,6 +475,204 @@ func _build_ornament_ui() -> void:
 	row.add_child(_close_button)
 	
 	_rebuild_custom_action_buttons(row, btn_theme)
+
+
+func _build_grab_bar() -> void:
+	if _grab_bar_root != null:
+		return
+	var half := volume_bounds * 0.5
+	_grab_bar_root = Node3D.new()
+	_grab_bar_root.name = "GrabBar"
+	_grab_bar_root.position = Vector3(0.0, -half.y - 0.114, half.z + 0.03)
+	add_child(_grab_bar_root)
+
+	_grab_bar_mesh = MeshInstance3D.new()
+	_grab_bar_mesh.name = "GrabBarPill"
+	var pill := CapsuleMesh.new()
+	pill.radius = 0.007
+	pill.height = GRAB_BAR_WIDTH
+	pill.radial_segments = 12
+	pill.rings = 4
+	_grab_bar_mesh.mesh = pill
+	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_grab_bar_mat = StandardMaterial3D.new()
+	_grab_bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_grab_bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_grab_bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_grab_bar_mat.albedo_color = GRAB_BAR_GLASS_IDLE
+	_grab_bar_mesh.material_override = _grab_bar_mat
+	_grab_bar_root.add_child(_grab_bar_mesh)
+
+	_grab_bar_area = Area3D.new()
+	_grab_bar_area.name = "GrabBarCollider"
+	_grab_bar_area.collision_layer = GRAB_COLLISION_LAYER
+	_grab_bar_area.collision_mask = 0
+	_grab_bar_area.monitorable = true
+	_grab_bar_area.monitoring = false
+	var bar_shape := CollisionShape3D.new()
+	var bar_box := BoxShape3D.new()
+	bar_box.size = Vector3(GRAB_BAR_WIDTH + 0.02, 0.036, 0.036)
+	bar_shape.shape = bar_box
+	_grab_bar_area.add_child(bar_shape)
+	_grab_bar_root.add_child(_grab_bar_area)
+
+	_close_orb_mesh = MeshInstance3D.new()
+	_close_orb_mesh.name = "CloseOrb"
+	var orb_mesh := SphereMesh.new()
+	orb_mesh.radius = 0.015
+	orb_mesh.height = 0.030
+	orb_mesh.radial_segments = 16
+	orb_mesh.rings = 8
+	_close_orb_mesh.mesh = orb_mesh
+	_close_orb_mesh.position = Vector3(-GRAB_BAR_WIDTH * 0.5 - 0.03, 0.0, 0.0)
+	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
+	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_close_orb_mat = StandardMaterial3D.new()
+	_close_orb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_close_orb_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_close_orb_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_close_orb_mat.albedo_color = CLOSE_ORB_GLASS_IDLE
+	_close_orb_mesh.material_override = _close_orb_mat
+	_grab_bar_root.add_child(_close_orb_mesh)
+
+	var glyph := Label3D.new()
+	glyph.name = "CloseGlyph"
+	glyph.text = "x"
+	glyph.font_size = 28
+	glyph.pixel_size = 0.00055
+	glyph.position = _close_orb_mesh.position + Vector3(0.0, 0.0, 0.008)
+	glyph.modulate = Color(0.96, 0.98, 1.0, 0.94)
+	glyph.outline_size = 0
+	glyph.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_grab_bar_root.add_child(glyph)
+
+	_close_orb_area = Area3D.new()
+	_close_orb_area.name = "CloseOrbCollider"
+	_close_orb_area.position = _close_orb_mesh.position
+	_close_orb_area.collision_layer = GRAB_COLLISION_LAYER
+	_close_orb_area.collision_mask = 0
+	_close_orb_area.monitorable = true
+	_close_orb_area.monitoring = false
+	var orb_shape := CollisionShape3D.new()
+	var orb_box := BoxShape3D.new()
+	orb_box.size = Vector3(0.044, 0.044, 0.036)
+	orb_shape.shape = orb_box
+	_close_orb_area.add_child(orb_shape)
+	_grab_bar_root.add_child(_close_orb_area)
+
+
+func _is_hand_over_ui_surface(hand: int) -> bool:
+	if _xr_manager != null and _xr_manager.has_method("is_hand_over_ui_surface"):
+		return bool(_xr_manager.call("is_hand_over_ui_surface", hand))
+	return false
+
+
+func _is_ornament_hovered(hand: int) -> bool:
+	if _ornament_collider == null or _xr_manager == null:
+		return false
+	if not _hit_on_ornament(hand).is_empty():
+		return true
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				var lp: Vector3 = _ornament_collider.to_local(gp)
+				if absf(lp.x) <= ORNAMENT_WORLD_WIDTH * 0.5 + 0.02 and absf(lp.y) <= ORNAMENT_WORLD_HEIGHT * 0.5 + 0.02 and absf(lp.z) <= 0.045:
+					return true
+	return false
+
+
+func _hit_on_grab_bar(hand: int) -> Dictionary:
+	if _grab_bar_root == null or _xr_manager == null:
+		return {}
+	var half_x: float = GRAB_BAR_WIDTH * 0.5 + 0.01
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				var local_g: Vector3 = _grab_bar_root.to_local(gp)
+				if absf(local_g.x) <= half_x and absf(local_g.y) <= 0.032 and absf(local_g.z) <= 0.048:
+					return {"position": gp, "direct": true}
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			var local_t: Vector3 = _grab_bar_root.to_local(tip_pos)
+			if absf(local_t.x) <= half_x and absf(local_t.y) <= 0.032 and absf(local_t.z) <= 0.048:
+				return {"position": tip_pos, "direct": true}
+	if _grab_bar_area != null and get_world_3d() != null:
+		var origin: Vector3 = _xr_manager.get_aim_origin(hand)
+		var direction: Vector3 = _xr_manager.get_aim_direction(hand)
+		if direction.length_squared() > 0.0001:
+			var query := PhysicsRayQueryParameters3D.create(origin, origin + direction.normalized() * 10.0, GRAB_COLLISION_LAYER)
+			query.collide_with_areas = true
+			query.collide_with_bodies = false
+			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
+			if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
+				return {"position": hit["position"] as Vector3, "direct": false}
+	return {}
+
+
+func _hit_on_close_orb(hand: int) -> bool:
+	if _close_orb_mesh == null or _xr_manager == null:
+		return false
+	var orb_pos: Vector3 = _close_orb_mesh.global_position
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			if tip_pos.distance_to(orb_pos) <= 0.034:
+				return true
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO and gp.distance_to(orb_pos) <= 0.036:
+				return true
+	if _close_orb_area != null and get_world_3d() != null:
+		var origin: Vector3 = _xr_manager.get_aim_origin(hand)
+		var direction: Vector3 = _xr_manager.get_aim_direction(hand)
+		if direction.length_squared() > 0.0001:
+			var query := PhysicsRayQueryParameters3D.create(origin, origin + direction.normalized() * 10.0, GRAB_COLLISION_LAYER)
+			query.collide_with_areas = true
+			query.collide_with_bodies = false
+			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
+			if not hit.is_empty() and hit.get("collider") == _close_orb_area:
+				return true
+	return false
+
+
+func _update_grab_bar_and_close() -> bool:
+	_grab_bar_hovered = false
+	_close_orb_hovered = false
+	if _xr_manager != null:
+		for hand: int in [0, 1]:
+			if not _grab_bar_hovered and not _hit_on_grab_bar(hand).is_empty():
+				_grab_bar_hovered = true
+			if _hit_on_close_orb(hand):
+				_close_orb_hovered = true
+				if _xr_manager.is_trigger_just_pressed(hand):
+					if not _close_consumed[hand]:
+						_close_consumed[hand] = true
+						_on_close_pressed()
+						return true
+				elif not _xr_manager.is_trigger_pressed(hand):
+					_close_consumed[hand] = false
+			elif not _xr_manager.is_trigger_pressed(hand):
+				_close_consumed[hand] = false
+	if _grab_bar_mat != null:
+		if _dragging:
+			_grab_bar_mat.albedo_color = GRAB_BAR_GLASS_DRAG
+		elif _grab_bar_hovered:
+			_grab_bar_mat.albedo_color = GRAB_BAR_GLASS_HOVER
+		else:
+			_grab_bar_mat.albedo_color = GRAB_BAR_GLASS_IDLE
+	if _close_orb_mat != null:
+		_close_orb_mat.albedo_color = CLOSE_ORB_GLASS_HOVER if _close_orb_hovered else CLOSE_ORB_GLASS_IDLE
+	return false
 
 
 func _make_ornament_button(text: String, btn_theme: Theme, min_size: Vector2) -> Button:
@@ -581,7 +805,7 @@ func set_pinned(pinned: bool) -> void:
 		return
 	_pinned = pinned
 	if _pin_button != null and is_instance_valid(_pin_button):
-		_pin_button.text = "📌" if pinned else "📌 Pin"
+		_pin_button.text = "Pin"
 	pin_toggled.emit(_pinned)
 
 
@@ -627,7 +851,7 @@ func set_focus_dim(dimmed: bool) -> void:
 	if _base_platter != null and is_instance_valid(_base_platter):
 		var mat := _base_platter.material_override as StandardMaterial3D
 		if mat != null:
-			mat.albedo_color = Color(0.08, 0.10, 0.15, 0.92 * target_alpha)
+			mat.albedo_color = Color(VOLUME_BASE_GLASS.r, VOLUME_BASE_GLASS.g, VOLUME_BASE_GLASS.b, VOLUME_BASE_GLASS.a * target_alpha)
 	if _ornament_surface != null and is_instance_valid(_ornament_surface):
 		var surf_mat := _ornament_surface.material_override as StandardMaterial3D
 		if surf_mat != null:
@@ -715,6 +939,8 @@ func _sync_colliders_enabled() -> void:
 	var active: bool = vis and _volume_visible
 	_set_area_enabled(_grab_area, active)
 	_set_area_enabled(_ornament_collider, active)
+	_set_area_enabled(_grab_bar_area, active)
+	_set_area_enabled(_close_orb_area, active)
 
 
 func _set_area_enabled(area: Area3D, active: bool) -> void:
@@ -740,6 +966,8 @@ func _process_interaction(delta: float) -> void:
 	if not is_visible_in_tree():
 		if _dragging:
 			_end_drag()
+		return
+	if _update_grab_bar_and_close():
 		return
 	
 	if not _dragging:
@@ -769,29 +997,38 @@ func _process_interaction(delta: float) -> void:
 		_end_drag()
 		return
 	
+	# Second hand joins for bimanual scale/rotate: level-based so a pinch/grip
+	# that started before the first hand's grab is not missed, and accepted on
+	# the grab bar or the volume body.
 	var candidate_second: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip_press(candidate_second, self):
-		var second_hit := _hit_on_grab_area(candidate_second)
+	if _xr_manager.can_claim_grip(candidate_second, self):
+		var second_hit := _hit_on_grab_bar(candidate_second)
+		if second_hit.is_empty() and not _is_ornament_hovered(candidate_second):
+			second_hit = _hit_on_grab_area(candidate_second)
 		if not second_hit.is_empty() and _xr_manager.claim_grip(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = false
-			_direct_grab_mode = false
-			_depth[candidate_second] = _grab_depth_for_hand(candidate_second)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, false, second_hit)
 			return
-	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch_press(candidate_second, self):
-		var second_pinch_hit := _hit_on_grab_area(candidate_second)
+	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch(candidate_second, self):
+		var second_pinch_hit := _hit_on_grab_bar(candidate_second)
+		if second_pinch_hit.is_empty() and not _is_ornament_hovered(candidate_second):
+			second_pinch_hit = _hit_on_grab_area(candidate_second)
 		if not second_pinch_hit.is_empty() and _xr_manager.claim_pinch(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = true
-			_direct_grab_mode = false
-			_depth[candidate_second] = _grab_depth_for_hand(candidate_second)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, true, second_pinch_hit)
 			return
 	
 	_update_single(_dragging_hand, delta)
+
+
+## Links the second hand to the current drag and starts bimanual tracking.
+func _attach_second_hand(second_hand: int, use_pinch: bool, hit: Dictionary) -> void:
+	_second_hand = second_hand
+	_second_use_pinch = use_pinch
+	_direct_grab_mode = false
+	var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
+	var sec_depth: float = _xr_manager.get_aim_origin(second_hand).distance_to(hit_pos)
+	_depth[second_hand] = maxf(sec_depth, 0.2)
+	_offset[second_hand] = Vector3.ZERO
+	_begin_bimanual()
 
 
 func _current_pinch_point(hand: int, direct: bool, depth: float) -> Vector3:
@@ -814,8 +1051,8 @@ func _try_start_grab(hand: int) -> bool:
 	if _xr_manager == null:
 		return false
 
-	# Bare-hand pinch disambiguation (2.2 cm movement threshold on grab box only,
-	# leaving ornament bar controls free for click interaction).
+	# Pinch-drag is only allowed through the GrabBarCollider, with a 4.5 cm
+	# deadzone so a tap on the bar never yanks the volume.
 	if _pending_pinch_hand >= 0:
 		if hand != _pending_pinch_hand:
 			return false
@@ -825,7 +1062,7 @@ func _try_start_grab(hand: int) -> bool:
 		var cur_pt: Vector3 = _current_pinch_point(hand, _pending_pinch_direct, _pending_pinch_depth)
 		var drag_thresh: float = PINCH_DRAG_THRESHOLD
 		if _xr_manager.has_method("get_pinch_drag_threshold_m"):
-			drag_thresh = float(_xr_manager.call("get_pinch_drag_threshold_m"))
+			drag_thresh = maxf(PINCH_DRAG_THRESHOLD, float(_xr_manager.call("get_pinch_drag_threshold_m")))
 		if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and _xr_manager.can_claim_pinch(hand, self):
 			if _xr_manager.claim_pinch(hand, self):
 				var p_hit := {"position": _pending_pinch_hit, "direct": _pending_pinch_direct}
@@ -834,11 +1071,12 @@ func _try_start_grab(hand: int) -> bool:
 				return true
 		return false
 
+	# Bare-hand pinch on the body never starts a drag; only the bottom bar does.
 	if _xr_manager.is_using_bare_hand(hand) and _xr_manager.can_claim_pinch_press(hand, self):
-		var pinch_hit := _hit_on_grab_area(hand)
-		if not pinch_hit.is_empty():
-			var p_direct: bool = bool(pinch_hit.get("direct", false))
-			var p_pos: Vector3 = pinch_hit.get("position", global_position) as Vector3
+		var bar_hit := _hit_on_grab_bar(hand)
+		if not bar_hit.is_empty():
+			var p_direct: bool = bool(bar_hit.get("direct", false))
+			var p_pos: Vector3 = bar_hit.get("position", global_position) as Vector3
 			_pending_pinch_hand = hand
 			_pending_pinch_direct = p_direct
 			_pending_pinch_hit = p_pos
@@ -846,8 +1084,12 @@ func _try_start_grab(hand: int) -> bool:
 			_pending_pinch_start = _current_pinch_point(hand, p_direct, _pending_pinch_depth)
 			return false
 
+	# Explicit grip: bottom bar first, then the volume body unless the hand is
+	# interacting with the ornament UI bar above it.
 	if _xr_manager.can_claim_grip_press(hand, self):
-		var hit := _hit_on_grab_area(hand)
+		var hit := _hit_on_grab_bar(hand)
+		if hit.is_empty() and not _is_ornament_hovered(hand):
+			hit = _hit_on_grab_area(hand)
 		if not hit.is_empty() and _xr_manager.claim_grip(hand, self):
 			_pending_pinch_hand = -1
 			_start_drag(hand, hit, bool(hit.get("direct", false)), false)
@@ -1219,6 +1461,7 @@ func _begin_bimanual() -> void:
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
 	_bimanual_scale_unlocked = false
 	_bimanual_rot_unlocked = false
+	_bimanual_rebaseline_needed = false
 	_pd_active = false
 	_arcball_has_prev = false
 	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
@@ -1233,8 +1476,17 @@ func _update_bimanual() -> void:
 		return
 	var pa: Vector3 = a["position"]
 	var pb: Vector3 = b["position"]
+	var span_m: float = pa.distance_to(pb)
+	if span_m < 0.13:
+		_bimanual_rebaseline_needed = true
+		return
+	if _bimanual_rebaseline_needed:
+		if span_m < 0.15:
+			return
+		_begin_bimanual()
+		return
 	if _bimanual_scale_enabled:
-		var distance := pa.distance_to(pb)
+		var distance := span_m
 		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
 		if not _bimanual_scale_unlocked:
 			_bimanual_scale_unlocked = absf(distance - _bimanual_start_distance) >= BIMANUAL_SCALE_DEADZONE_M \
@@ -1266,6 +1518,8 @@ func _yaw_between(a: Vector3, b: Vector3) -> float:
 func _hit_on_grab_area(hand: int) -> Dictionary:
 	if _grab_area == null or not is_instance_valid(_grab_area) or _xr_manager == null:
 		return {}
+	if _is_ornament_hovered(hand):
+		return {}
 	# Direct close-hand box check (within direct_grab_radius_m of bounds)
 	if _xr_manager.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
@@ -1290,6 +1544,8 @@ func _hit_on_ornament(hand: int) -> Dictionary:
 
 func _raycast_area(area: Area3D, hand: int) -> Dictionary:
 	if area == null or not is_instance_valid(area) or _xr_manager == null:
+		return {}
+	if not is_inside_tree() or get_world_3d() == null:
 		return {}
 	var origin := _xr_manager.get_aim_origin(hand)
 	var direction := _xr_manager.get_aim_direction(hand)
@@ -1319,8 +1575,11 @@ func _point_on_drag_plane(hand: int) -> Dictionary:
 	var direction := _xr_manager.get_aim_direction(hand)
 	if direction.length_squared() < 0.0001:
 		return {}
-	var depth: float = _depth.get(hand, 0.0)
+	var depth: float = float(_depth.get(hand, 0.0))
 	if depth <= 0.0:
+		var bar_hit := _hit_on_grab_bar(hand)
+		if not bar_hit.is_empty():
+			return bar_hit
 		return _hit_on_grab_area(hand)
 	return {"position": origin + direction.normalized() * depth}
 

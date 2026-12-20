@@ -387,6 +387,10 @@ func _run_checks() -> void:
 	_assert(grab_bar_area != null, "SpatialPanel3D missing GrabBarCollider Area3D")
 	if grab_bar_area != null:
 		_assert(grab_bar_area.collision_layer == 2, "Visible panel GrabBarCollider must have collision_layer=2")
+		hub_panel.visible = false
+		_assert(grab_bar_area.collision_layer == 0, "Hidden SpatialPanel3D GrabBarCollider must have collision_layer=0")
+		hub_panel.visible = true
+		_assert(grab_bar_area.collision_layer == 2, "Restored SpatialPanel3D GrabBarCollider must have collision_layer=2")
 	var close_orb_area := hub_panel.find_child("CloseOrbCollider", true, false) as Area3D
 	_assert(close_orb_area != null, "SpatialPanel3D missing CloseOrbCollider Area3D")
 	_assert(hub_panel.has_signal("panel_focused"), "SpatialPanel3D missing panel_focused signal")
@@ -411,6 +415,57 @@ func _run_checks() -> void:
 	if studio_node != null and not studio_node.visible:
 		var studio_col := studio_node.get_node_or_null("Collider") as Area3D
 		_assert(studio_col != null and studio_col.collision_layer == 0, "Hidden CodeStudioPanel Collider must have collision_layer=0")
+
+	# DocumentCarousel unified GrabBar/anti-grab contract: collider follows visibility
+	# and a passive swipe must never auto-open a hidden carousel.
+	var carousel_node := coord.get("_carousel") as Node3D
+	_assert(carousel_node != null and is_instance_valid(carousel_node), "Workspace _carousel missing")
+	if carousel_node != null:
+		var carousel_grab_bar := carousel_node.find_child("GrabBarCollider", true, false) as Area3D
+		_assert(carousel_grab_bar != null, "DocumentCarousel missing GrabBarCollider Area3D")
+		var carousel_was_visible: bool = carousel_node.visible
+		carousel_node.visible = true
+		if carousel_grab_bar != null:
+			_assert(carousel_grab_bar.collision_layer == 2, "Visible DocumentCarousel GrabBarCollider must have collision_layer=2")
+		carousel_node.visible = false
+		if carousel_grab_bar != null:
+			_assert(carousel_grab_bar.collision_layer == 0, "Hidden DocumentCarousel GrabBarCollider must have collision_layer=0")
+		coord.call("_step_carousel_card", 1)
+		_assert(not carousel_node.visible, "Passive _step_carousel_card(1) must not reveal a hidden DocumentCarousel")
+		carousel_node.visible = carousel_was_visible
+
+	# ThinkingOrb unified GrabBar + XR rest-zone & overlap arbitration contracts
+	if orb != null:
+		var orb_grab_bar := orb.find_child("GrabBarCollider", true, false) as Area3D
+		_assert(orb_grab_bar != null, "ThinkingOrb missing GrabBarCollider Area3D")
+		var orb_was_visible: bool = orb.visible
+		orb.visible = true
+		if orb_grab_bar != null:
+			_assert(orb_grab_bar.collision_layer == 2, "Visible ThinkingOrb GrabBarCollider must have collision_layer=2")
+		orb.visible = false
+		if orb_grab_bar != null:
+			_assert(orb_grab_bar.collision_layer == 0, "Hidden ThinkingOrb GrabBarCollider must have collision_layer=0")
+		orb.visible = orb_was_visible
+
+	if xr_mgr != null:
+		var test_head := Vector3(0.0, 1.6, 0.0)
+		_assert(bool(xr_mgr.call("evaluate_hand_rest_zone", Vector3(0.2, 1.0, -0.35), test_head, Vector3.FORWARD, false)), "Lowered hand must enter rest zone")
+		_assert(not bool(xr_mgr.call("evaluate_hand_rest_zone", Vector3(0.2, 1.4, -0.45), test_head, Vector3.FORWARD, false)), "Raised forward hand must not enter rest zone")
+		_assert(not bool(xr_mgr.call("evaluate_hand_rest_zone", Vector3(0.2, 1.0, -0.35), test_head, Vector3.FORWARD, true)), "Actively holding hand must never enter rest zone")
+		var ovl_prox: Dictionary = xr_mgr.call("evaluate_hand_overlap", Vector3(-0.04, 1.4, -0.45), Vector3(0.04, 1.4, -0.48), test_head, false, false, false, 1)
+		_assert(bool(ovl_prox.get("overlapping", false)), "Hands 8.5 cm apart must trigger overlap")
+		_assert(int(ovl_prox.get("primary_hand", -1)) == 0 and int(ovl_prox.get("occluded_hand", -1)) == 1, "Closer-to-HMD hand must win overlap arbitration")
+		var ovl_hold: Dictionary = xr_mgr.call("evaluate_hand_overlap", Vector3(-0.04, 1.4, -0.52), Vector3(0.04, 1.4, -0.42), test_head, true, true, false, 1)
+		_assert(int(ovl_hold.get("primary_hand", -1)) == 0, "Holding hand must retain priority during overlap")
+		var ovl_far: Dictionary = xr_mgr.call("evaluate_hand_overlap", Vector3(-0.30, 1.4, -0.45), Vector3(0.30, 1.4, -0.45), test_head, false, false, false, 1)
+		_assert(not bool(ovl_far.get("overlapping", true)), "Separated hands must not trigger overlap")
+		var ovl_side: Dictionary = xr_mgr.call("evaluate_hand_overlap", Vector3(-0.10, 1.4, -1.0), Vector3(0.10, 1.4, -1.0), test_head, false, false, false, 1)
+		_assert(not bool(ovl_side.get("overlapping", true)), "Side-by-side hands at the same depth must not trigger self-occlusion (bimanual)")
+		# Untracked-hand phantom pointer & PICO controller mode arbitration
+		_assert(String(xr_mgr.call("classify_input_mode", "/interaction_profiles/bytedance/pico4_controller", true, true, XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED)) == "controller", "Tracked PICO 4 controller must win over stale hand tracker")
+		_assert(String(xr_mgr.call("classify_input_mode", "/interaction_profiles/ext/hand_interaction_ext", false, false, 0)) == "none", "Untracked hand_interaction_ext must return none (no phantom pointer)")
+		_assert(String(xr_mgr.call("classify_input_mode", "/interaction_profiles/ext/hand_interaction_ext", false, true, XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED)) == "bare_hand", "Tracked bare hand must return bare_hand")
+		_assert(String(xr_mgr.call("classify_input_mode", "/interaction_profiles/bytedance/pico4_controller", false, false, 0)) == "none", "Untracked controller must return none")
 
 	_assert(note.get_node_or_null("NoteCollider") is Area3D, "SpatialNote missing NoteCollider Area3D")
 	_assert(note.has_method("is_dragging"), "SpatialNote missing is_dragging")
@@ -682,12 +737,20 @@ func _run_checks() -> void:
 			var lab_panel: Node3D = coord.call("get_sensor_lab_panel") as Node3D
 			_assert(lab_panel != null and is_instance_valid(lab_panel), "Workspace must create SensorLabPanel3D on demand")
 			if lab_panel != null:
+				_assert(lab_panel.has_method("is_dragging"), "SensorLabPanel3D must inherit SpatialPanel3D.is_dragging")
+				_assert(lab_panel.has_method("get_glass_material"), "SensorLabPanel3D must inherit SpatialPanel3D.get_glass_material")
+				var lab_grab_bar: Area3D = lab_panel.find_child("GrabBarCollider", true, false) as Area3D
+				_assert(lab_grab_bar != null, "SensorLabPanel3D missing GrabBarCollider Area3D")
+				if lab_grab_bar != null:
+					_assert(lab_grab_bar.collision_layer == 0, "Closed Sensor Lab GrabBarCollider must have collision_layer=0")
 				var lab_col: Area3D = lab_panel.get_node_or_null("SensorLabCollider") as Area3D
 				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must have collision_layer=0")
 				gmenu.call("request_sensor_lab")
 				await process_frame
 				_assert(bool(lab_panel.call("is_panel_open")), "HandGaugeMenu3D Sensors button must open Sensor Lab")
 				_assert(lab_col != null and lab_col.collision_layer == 2, "Open Sensor Lab collider must have collision_layer=2")
+				if lab_grab_bar != null:
+					_assert(lab_grab_bar.collision_layer == 2, "Open Sensor Lab GrabBarCollider must have collision_layer=2")
 				var test_ids: Array = lab_panel.call("get_test_ids")
 				_assert(test_ids.size() == 10, "Sensor Lab must expose 10 tests including stereo (got %d)" % test_ids.size())
 				_assert(test_ids.has("stereo"), "Sensor Lab tests must include stereo L+R")
@@ -705,6 +768,8 @@ func _run_checks() -> void:
 				await process_frame
 				_assert(not bool(lab_panel.call("is_panel_open")), "Sensor Lab must close with set_open(false)")
 				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must return collision_layer=0")
+				if lab_grab_bar != null:
+					_assert(lab_grab_bar.collision_layer == 0, "Closed Sensor Lab GrabBarCollider must return collision_layer=0")
 
 	# Rule propagation to SpatialPanel3D & XRManager + GPT Live Live-JSON tools/delegation
 	coord.call("patch_live_interaction_json", {

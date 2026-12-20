@@ -11,6 +11,10 @@ const MESH_LOADER_SCRIPT_PATH := "res://scripts/ui/runtime_mesh_loader.gd"
 const WEB_PANEL_SCRIPT_PATH := "res://scripts/ui/spatial_web_panel_3d.gd"
 const SPATIAL_AUDIO_SCRIPT_PATH := "res://scripts/audio/spatial_audio.gd"
 
+const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
+const PREVIEW_TEXT_PRIMARY := Color(0.96, 0.97, 0.99, 1.0)
+const PREVIEW_TEXT_SECONDARY := Color(0.72, 0.76, 0.84, 0.92)
+
 const AUDIO_EXTENSIONS := ["mp3", "wav", "ogg", "flac", "m4a", "opus", "aac"]
 const IMAGE_EXTENSIONS := ["png", "jpg", "jpeg", "gif", "bmp", "tga", "psd", "webp", "svg"]
 const CODE_EXTENSIONS := ["gd", "gdscript", "js", "jsx", "ts", "tsx", "py", "pyi", "rb", "rs", "c", "cpp", "h", "hpp", "cs", "java", "kt", "go", "swift", "php", "sh", "bat", "ps1", "sql", "html", "htm", "css", "scss", "less", "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "md", "markdown", "tsv", "csv"]
@@ -774,7 +778,7 @@ const PREVIEW_HEIGHT := 1.15
 const DEFAULT_PANEL_SIZE := Vector2(0.94, 0.58)
 const TEXT_PANEL_SIZE := Vector2(0.94, 0.64)
 const IMAGE_PANEL_SIZE := Vector2(0.86, 0.68)
-const DEFAULT_ACCENT := Color(0.28, 0.82, 1.0)
+const DEFAULT_ACCENT := Color(0.86, 0.90, 0.96, 1.0)
 const MAX_TEXT_BYTES := 262144
 const MAX_TABLE_ROWS := 80
 const REGISTRY_APP_ID := "mcp.quick_look"
@@ -973,8 +977,37 @@ func _spawn_panel(record: Dictionary, title: String, subtitle: String, options: 
 	_host_3d.add_child(panel)
 	_place_node(panel, _active_previews.size())
 	_build_content_root(panel)
+	_sanitize_preview_panel(panel, title)
 	record["node"] = panel
 	return panel
+
+
+## Keeps spawned preview panels clean: hides demo helper copy and legacy
+## affordance pills so the concise header shell is the only chrome text.
+func _sanitize_preview_panel(panel: Node3D, title: String) -> void:
+	if panel == null:
+		return
+	var affordance := panel.get_node_or_null("Affordance") as Node3D
+	if affordance != null:
+		affordance.visible = false
+	var viewport := panel.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return
+	var panel_root := viewport.get_node_or_null("PanelRoot") as Control
+	if panel_root == null:
+		return
+	var demo := panel_root.get_node_or_null("Margin") as Control
+	if demo != null:
+		demo.visible = false
+	var title_label := panel_root.get_node_or_null("Margin/Column/Title") as Label
+	if title_label != null:
+		title_label.text = _concise_header_text(title)
+	var subtitle_label := panel_root.get_node_or_null("Margin/Column/Subtitle") as Label
+	if subtitle_label != null:
+		subtitle_label.text = ""
+	var body_label := panel_root.get_node_or_null("Margin/Column/Body") as Label
+	if body_label != null:
+		body_label.text = ""
 
 
 ## The 2D content root of a panel, when the scene exposes one.
@@ -1008,11 +1041,32 @@ func _build_content_root(panel: Node3D) -> Control:
 	viewport.move_child(content, 0)
 	var panel_root := viewport.get_node_or_null("PanelRoot") as Control
 	if panel_root != null:
-		content.theme = panel_root.theme
+		content.theme = _make_preview_theme()
 	var demo := viewport.get_node_or_null("PanelRoot/Margin") as Control
 	if demo != null:
 		demo.visible = false
 	return content
+
+
+func _make_preview_theme() -> Theme:
+	var theme: Theme = VisionOSThemeScript.make_button_theme(DEFAULT_ACCENT)
+	theme.set_color("font_color", "Label", Color(0.90, 0.92, 0.96, 0.95))
+	theme.set_color("font_shadow_color", "Label", Color(0, 0, 0, 0))
+	theme.set_color("default_color", "RichTextLabel", Color(0.90, 0.92, 0.96, 0.95))
+	theme.set_color("font_color", "RichTextLabel", Color(0.90, 0.92, 0.96, 0.95))
+	var state_names: Array[String] = ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"]
+	for state_name: String in state_names:
+		theme.set_color(state_name, "Button", PREVIEW_TEXT_PRIMARY)
+	return theme
+
+
+func _concise_header_text(raw: String) -> String:
+	var text := raw.strip_edges().replace("\r", " ").replace("\n", " · ")
+	while text.contains("  "):
+		text = text.replace("  ", " ")
+	if text.length() > 64:
+		text = text.substr(0, 61).strip_edges() + "..."
+	return text
 
 
 ## Builds the title block of a preview and returns the column that holds the
@@ -1029,15 +1083,16 @@ func _build_shell(content: Control, title: String, subtitle: String) -> VBoxCont
 	column.add_theme_constant_override("separation", 10)
 	margin.add_child(column)
 	var title_label := Label.new()
-	title_label.text = title
-	title_label.add_theme_font_size_override("font_size", 28)
-	title_label.add_theme_color_override("font_color", Color("#f2f6ff"))
+	title_label.text = _concise_header_text(title)
+	title_label.add_theme_font_size_override("font_size", 26)
+	title_label.add_theme_color_override("font_color", PREVIEW_TEXT_PRIMARY)
 	column.add_child(title_label)
-	if not subtitle.is_empty():
+	var subtitle_text := _concise_header_text(subtitle)
+	if not subtitle_text.is_empty():
 		var subtitle_label := Label.new()
-		subtitle_label.text = subtitle
-		subtitle_label.add_theme_font_size_override("font_size", 16)
-		subtitle_label.add_theme_color_override("font_color", Color("#9db4d8"))
+		subtitle_label.text = subtitle_text
+		subtitle_label.add_theme_font_size_override("font_size", 14)
+		subtitle_label.add_theme_color_override("font_color", PREVIEW_TEXT_SECONDARY)
 		subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		column.add_child(subtitle_label)
 	return column
@@ -1168,7 +1223,7 @@ func _build_table_view(column: VBoxContainer, rows: Array, max_rows: int) -> voi
 			label.text = text
 			label.add_theme_font_override("font", _mono_font())
 			label.add_theme_font_size_override("font_size", 14)
-			label.add_theme_color_override("font_color", Color("#9fe8ff") if row_index == 0 else Color("#dfe7fb"))
+			label.add_theme_color_override("font_color", PREVIEW_TEXT_PRIMARY if row_index == 0 else Color(0.82, 0.85, 0.90, 0.95))
 			grid.add_child(label)
 
 

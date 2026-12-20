@@ -14,10 +14,10 @@ const PANEL_SIZE := Vector2(0.36, 0.076)
 const PIXEL_SIZE := Vector2i(720, 152)
 const GRACE_HOLD_SEC := 0.25
 
-## Ergonomics: PANEL_SIZE.x / PIXEL_SIZE.x = 0.5 mm per pixel, so a 44 px gap
-## is 22 mm of separation and a 104x88 px cell is a 52x44 mm target.
-const BUTTON_GAP_PX := 44
-const BUTTON_SIZE_PX := Vector2(104, 88)
+## Ergonomics: PANEL_SIZE.x / PIXEL_SIZE.x = 0.5 mm per pixel, so a 16 px gap
+## is 8 mm of separation and a 100x88 px cell is a 50x44 mm target.
+const BUTTON_GAP_PX := 16
+const BUTTON_SIZE_PX := Vector2(100, 88)
 const BUTTON_FONT_PX := 15
 
 ## 7 mm button travel: recoil on press (80 ms) and return on release (100 ms).
@@ -71,12 +71,12 @@ func _build_menu_nodes() -> void:
 
 	var root_panel := PanelContainer.new()
 	root_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color("#0f172a"), 0.82, 26))
+	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.11, 0.12, 0.15), 0.80, 26))
 	_viewport.add_child(root_panel)
 
 	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 10)
-	margin.add_theme_constant_override("margin_right", 10)
+	margin.add_theme_constant_override("margin_left", 4)
+	margin.add_theme_constant_override("margin_right", 4)
 	margin.add_theme_constant_override("margin_top", 10)
 	margin.add_theme_constant_override("margin_bottom", 10)
 	root_panel.add_child(margin)
@@ -86,13 +86,14 @@ func _build_menu_nodes() -> void:
 	row.add_theme_constant_override("separation", BUTTON_GAP_PX)
 	margin.add_child(row)
 
-	var theme := VisionOSThemeScript.make_button_theme(Color("#38bdf8"))
+	var theme := _make_glass_button_theme()
 	var items := [
 		{"id": "voice", "label": "Voz"},
-		{"id": "settings", "label": "Ajustes"},
+		{"id": "spawn_note", "label": "Nota"},
+		{"id": "toggle_mr", "label": "MR"},
 		{"id": "recenter", "label": "Recentrar"},
-		{"id": "toggle_mr", "label": "MR / VR"},
-		{"id": "spawn_note", "label": "+ Nota"},
+		{"id": "reset_layout", "label": "Reset"},
+		{"id": "settings", "label": "Ajustes"},
 	]
 	for item in items:
 		var btn := Button.new()
@@ -126,6 +127,60 @@ func _build_menu_nodes() -> void:
 	_bridge.set("surface_path", NodePath("../Surface"))
 	_bridge.set("collider_path", NodePath("../MenuCollider"))
 	add_child(_bridge)
+
+
+func _make_glass_button_theme() -> Theme:
+	var theme := Theme.new()
+	var margin := Vector4(8.0, 8.0, 8.0, 8.0)
+	var normal := _glass_button_style(Color(1.0, 1.0, 1.0, 0.10), Color(1.0, 1.0, 1.0, 0.22), 20, margin)
+	var hover := _glass_button_style(Color(1.0, 1.0, 1.0, 0.18), Color(1.0, 1.0, 1.0, 0.40), 20, margin)
+	var pressed := _glass_button_style(Color(1.0, 1.0, 1.0, 0.26), Color(1.0, 1.0, 1.0, 0.55), 20, margin)
+	var disabled := _glass_button_style(Color(1.0, 1.0, 1.0, 0.04), Color(1.0, 1.0, 1.0, 0.10), 20, margin)
+	var focus := StyleBoxFlat.new()
+	focus.set_bg_color(Color(0, 0, 0, 0))
+	focus.set_draw_center(false)
+	focus.set_border_width_all(2)
+	focus.set_border_color(Color(1.0, 1.0, 1.0, 0.55))
+	focus.set_corner_radius_all(20)
+	focus.set_expand_margin_all(3.0)
+	focus.set_anti_aliased(true)
+	theme.set_stylebox("normal", "Button", normal)
+	theme.set_stylebox("hover", "Button", hover)
+	theme.set_stylebox("pressed", "Button", pressed)
+	theme.set_stylebox("hover_pressed", "Button", pressed)
+	theme.set_stylebox("disabled", "Button", disabled)
+	theme.set_stylebox("focus", "Button", focus)
+	theme.set_stylebox("normal_mirrored", "Button", normal)
+	theme.set_stylebox("hover_mirrored", "Button", hover)
+	theme.set_stylebox("pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("hover_pressed_mirrored", "Button", pressed)
+	theme.set_stylebox("disabled_mirrored", "Button", disabled)
+	theme.set_stylebox("focus_mirrored", "Button", focus)
+	var white := Color(0.96, 0.97, 0.99, 1.0)
+	theme.set_color("font_color", "Button", white)
+	theme.set_color("font_hover_color", "Button", white)
+	theme.set_color("font_pressed_color", "Button", white)
+	theme.set_color("font_hover_pressed_color", "Button", white)
+	theme.set_color("font_focus_color", "Button", white)
+	theme.set_color("font_disabled_color", "Button", Color(0.68, 0.72, 0.78, 1.0))
+	theme.set_color("font_outline_color", "Button", Color(0, 0, 0, 0))
+	theme.set_constant("outline_size", "Button", 0)
+	return theme
+
+
+func _glass_button_style(bg: Color, border: Color, radius: int, margin: Vector4) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = margin.x
+	sb.content_margin_top = margin.y
+	sb.content_margin_right = margin.z
+	sb.content_margin_bottom = margin.w
+	sb.set_anti_aliased(true)
+	sb.set_corner_detail(4)
+	return sb
 
 
 func _on_button_clicked(action_id: String) -> void:

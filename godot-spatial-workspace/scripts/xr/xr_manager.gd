@@ -28,6 +28,8 @@ signal passthrough_backend_changed(backend: String, chroma_hex: String)
 signal grip_changed(hand: int, pressed: bool)
 signal trigger_changed(hand: int, pressed: bool)
 signal voice_trigger_pressed()
+signal controller_menu_toggled(hand: int)
+signal controller_recenter_requested()
 signal hand_pose_changed(hand: int, pose_name: String, active: bool)
 signal palm_menu_toggled(hand: int, active: bool, palm_transform: Transform3D)
 signal bimanual_gesture_triggered(gesture_name: String)
@@ -85,6 +87,28 @@ const INDIRECT_MODE_MIN_M := 0.80
 const AIM_CONE_ENTER_DEG := 7.0
 const AIM_CONE_EXIT_DEG := 13.0
 
+## Rest-zone guard (hands lowered by user's sides or outside forward view).
+const REST_ZONE_DROP_Y_M := 0.48
+const REST_ZONE_MIN_FWD_DOT := 0.12
+
+## Two-hand overlap / line-of-sight self-occlusion arbitration.
+const OVERLAP_PROXIMITY_ENTER_M := 0.12
+const OVERLAP_PROXIMITY_EXIT_M := 0.165
+const OVERLAP_CONE_ENTER_DEG := 13.0
+const OVERLAP_CONE_EXIT_DEG := 18.0
+const OVERLAP_DEPTH_WINDOW_M := 0.38
+## One hand only occludes the other when it is clearly in front/behind it.
+## Side-by-side hands (same depth) are bimanual work, not self-occlusion.
+const OVERLAP_DEPTH_SEPARATION_M := 0.09
+const OVERLAP_HOLD_GRACE_SEC := 0.25
+const OVERLAP_SPIKE_MAX_JUMP_M := 0.15
+const OVERLAP_RECOVERY_SEC := 0.14
+## Bare-hand pointer: the ray only activates after holding a pointing pose
+## (index extended, rest curled) briefly, then pinch clicks. Losing the pose
+## disarms after a short grace once the pinch is released.
+const HAND_POINTER_ARM_DWELL_SEC := 0.05
+const HAND_POINTER_DISARM_GRACE_SEC := 0.22
+
 @export var auto_start_session := false
 @export var start_in_ar := false
 ## Builds the spatial stack with the offline demo pipeline when no XR runtime
@@ -107,7 +131,13 @@ var _trigger_down: Array[bool] = [false, false]
 var _grip_just_pressed: Array[bool] = [false, false]
 var _trigger_just_pressed: Array[bool] = [false, false]
 var _hand_index_extended: Array[bool] = [false, false]
+var _hand_pointer_armed: Array[bool] = [false, false]
+var _hand_pointer_arm_timer: Array[float] = [0.0, 0.0]
+var _hand_pointer_disarm_timer: Array[float] = [0.0, 0.0]
+var _hand_pointer_pointing: Array[bool] = [false, false]
 var _primary_down: Array[bool] = [false, false]
+var _secondary_down: Array[bool] = [false, false]
+var _stick_click_down: Array[bool] = [false, false]
 var _grip_owners: Array = [null, null]
 var _pinch_owners: Array = [null, null]
 
@@ -173,6 +203,16 @@ var _aim_cone_active: Array[bool] = [false, false]
 var _dominant_hand: String = "right"
 var _one_handed_mode: bool = false
 var _targeting_priority: String = "hybrid"
+
+# Rest-zone & hand-overlap / self-occlusion guard
+var _hand_in_rest_zone: Array[bool] = [false, false]
+var _hands_overlapping: bool = false
+var _hand_occluded_by_other: Array[bool] = [false, false]
+var _hand_overlap_dist_m: float = 99.0
+var _overlap_recovery_timer: Array[float] = [0.0, 0.0]
+var _overlap_hold_timer: Array[float] = [0.0, 0.0]
+var _last_clean_grab_pos: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _has_clean_hand_pos: Array[bool] = [false, false]
 
 # Desktop simulation properties
 var _desktop_camera: Camera3D = null
@@ -254,6 +294,7 @@ func _process(delta: float) -> void:
 
 
 func _process_xr_controllers(delta: float) -> void:
+	_update_hand_overlap_state(delta)
 	for hand: int in [Hand.LEFT, Hand.RIGHT]:
 		var prev_grip: bool = _grip_down[hand]
 		var prev_trigger: bool = _trigger_down[hand]
@@ -277,11 +318,21 @@ func _process_xr_controllers(delta: float) -> void:
 				if not trigger:
 					_pinch_owners[hand] = null
 				trigger_changed.emit(hand, trigger)
-			var primary := controller.is_button_pressed("ax_button") or controller.is_button_pressed("primary_click")
+			var primary := controller.is_button_pressed("ax_button")
 			if primary != _primary_down[hand]:
 				_primary_down[hand] = primary
 				if primary:
 					voice_trigger_pressed.emit()
+			var menu_btn := controller.is_button_pressed("by_button") or controller.is_button_pressed("menu_button")
+			if menu_btn != _secondary_down[hand]:
+				_secondary_down[hand] = menu_btn
+				if menu_btn:
+					controller_menu_toggled.emit(hand)
+			var stick_click := controller.is_button_pressed("primary_click")
+			if stick_click != _stick_click_down[hand]:
+				_stick_click_down[hand] = stick_click
+				if stick_click:
+					controller_recenter_requested.emit()
 		else:
 			# No bare-hand data and no controller this frame. Route through the
 			# bare-hand loss path so the 75 ms freeze window is respected and a
@@ -289,6 +340,12 @@ func _process_xr_controllers(delta: float) -> void:
 			_process_bare_hand_pinch(hand, delta)
 			if _primary_down[hand]:
 				_primary_down[hand] = false
+			if _secondary_down[hand]:
+				_secondary_down[hand] = false
+			if _stick_click_down[hand]:
+				_stick_click_down[hand] = false
+			if not _trigger_down[hand] and not _grip_down[hand]:
+				set_hovered_collider_node(hand, null, Vector3.ZERO, Vector3.UP)
 
 		_grip_just_pressed[hand] = _grip_down[hand] and not prev_grip
 		_trigger_just_pressed[hand] = _trigger_down[hand] and not prev_trigger
@@ -309,12 +366,20 @@ func _reset_bare_hand_state(hand: int) -> void:
 	_hand_pinch_strength[hand] = 0.0
 	_hand_grab_points[hand] = Vector3.ZERO
 	_hand_index_extended[hand] = false
+	_hand_pointer_armed[hand] = false
+	_hand_pointer_arm_timer[hand] = 0.0
+	_hand_pointer_disarm_timer[hand] = 0.0
+	_hand_pointer_pointing[hand] = false
 	_grip_just_pressed[hand] = false
 	_trigger_just_pressed[hand] = false
 	if not _grip_down[hand]:
 		_grip_owners[hand] = null
 	if not _trigger_down[hand]:
 		_pinch_owners[hand] = null
+	_hand_in_rest_zone[hand] = false
+	_hand_occluded_by_other[hand] = false
+	_overlap_hold_timer[hand] = 0.0
+	_has_clean_hand_pos[hand] = false
 	if _hand_pose_names[hand] != "idle":
 		_hand_pose_names[hand] = "idle"
 		hand_pose_changed.emit(hand, "idle", false)
@@ -346,7 +411,7 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 		var joints: Array[Vector3] = []
 		joints.resize(HandPoseEngineScript.JOINT_COUNT)
 		for j in range(HandPoseEngineScript.JOINT_COUNT):
-			joints[j] = origin_xf * tracker.get_hand_joint_transform(j).origin
+			joints[j] = _hand_joint_world_xf(origin_xf, tracker, j).origin
 
 		# OpenXR exposes per-joint capsule radii and tracking flags. The pose
 		# engine uses the radii for relative pinch thresholds (no more fixed
@@ -361,56 +426,114 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 
 		var cam := _xr_camera()
 		var head_pos := cam.global_position if cam != null else Vector3.ZERO
+		var head_fwd: Vector3 = -cam.global_basis.z if cam != null else Vector3.FORWARD
+		var palm_pos: Vector3 = joints[XRHandTracker.HAND_JOINT_PALM]
+		var is_holding_claim: bool = (_pinch_owners[hand] != null) or (_grip_owners[hand] != null)
+		var in_rest: bool = evaluate_hand_rest_zone(palm_pos, head_pos, head_fwd, is_holding_claim)
+		_hand_in_rest_zone[hand] = in_rest
 		var res: Dictionary = _pose_engine.update_hand(hand, joints, head_pos, delta, joint_radii, joint_flags)
 
 		var next_trigger: bool = bool(res.get("trigger", false))
+		var next_grip: bool = bool(res.get("grip", false))
+		var next_palm_menu: bool = _palm_menu_enabled and bool(res.get("palm_up_held", false))
+		var next_near_field: bool = _near_field_enabled and bool(res.get("is_point_poke", false))
+
+		var occluded: bool = _hand_occluded_by_other[hand]
+		if occluded:
+			if _trigger_down[hand] or _grip_down[hand]:
+				_overlap_hold_timer[hand] += maxf(delta, 0.001)
+				if _overlap_hold_timer[hand] <= OVERLAP_HOLD_GRACE_SEC:
+					next_trigger = _trigger_down[hand]
+					next_grip = _grip_down[hand]
+				else:
+					next_trigger = false
+					next_grip = false
+			else:
+				_overlap_hold_timer[hand] = 0.0
+				next_trigger = false
+				next_grip = false
+			next_palm_menu = false
+			next_near_field = false
+			_microgesture_engine.reset_hand(hand)
+			_last_microgesture_scroll[hand] = Vector2.ZERO
+		else:
+			_overlap_hold_timer[hand] = 0.0
+
+		if in_rest:
+			next_trigger = false
+			next_grip = false
+			next_palm_menu = false
+			next_near_field = false
+			_microgesture_engine.reset_hand(hand)
+			_last_microgesture_scroll[hand] = Vector2.ZERO
+
+		# Hand pointer arming: a clean "point" pose (index extended, others
+		# curled, no pinch/grip) activates the ray; pinch then clicks. A plain
+		# pinch without pointing never arms the pointer.
+		var point_pose_now: bool = bool(res.get("is_point_poke", false)) and not next_trigger and not next_grip
+		_update_hand_pointer_state(hand, point_pose_now, next_trigger, in_rest or occluded or next_grip, delta)
+
 		if next_trigger != _trigger_down[hand]:
 			_trigger_down[hand] = next_trigger
 			if not next_trigger:
 				_pinch_owners[hand] = null
 			trigger_changed.emit(hand, next_trigger)
 
-		var next_grip: bool = bool(res.get("grip", false))
 		if next_grip != _grip_down[hand]:
 			_grip_down[hand] = next_grip
 			if not next_grip:
 				_grip_owners[hand] = null
 			grip_changed.emit(hand, next_grip)
 
-		_hand_pinch_strength[hand] = float(res.get("pinch_strength", 0.0))
+		_hand_pinch_strength[hand] = 0.0 if (in_rest or (occluded and not next_trigger)) else float(res.get("pinch_strength", 0.0))
 		_hand_pinch_gap_m[hand] = float(res.get("pinch_gap_m", 0.10))
-		_hand_pre_pinch_factor[hand] = float(res.get("pre_pinch_factor", 0.0))
-		_hand_index_extended[hand] = bool(res.get("is_point_poke", false)) or (float(res.get("index_curl", 1.0)) < 0.32 and not next_grip)
-		_hand_grab_points[hand] = res.get("grab_point", Vector3.ZERO) as Vector3
-		var palm_xf := origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM)
+		_hand_pre_pinch_factor[hand] = 0.0 if in_rest else float(res.get("pre_pinch_factor", 0.0))
+		_hand_index_extended[hand] = (not in_rest and not occluded) and (bool(res.get("is_point_poke", false)) or (float(res.get("index_curl", 1.0)) < 0.32 and not next_grip))
+
+		var raw_grab_pos: Vector3 = res.get("grab_point", Vector3.ZERO) as Vector3
+		var spiked: bool = false
+		if (_hands_overlapping or _overlap_recovery_timer[hand] > 0.0) and _has_clean_hand_pos[hand]:
+			if raw_grab_pos.distance_to(_last_clean_grab_pos[hand]) > OVERLAP_SPIKE_MAX_JUMP_M:
+				raw_grab_pos = _last_clean_grab_pos[hand].move_toward(raw_grab_pos, 0.045)
+				spiked = true
+		if occluded and _has_clean_hand_pos[hand] and (_trigger_down[hand] or _grip_down[hand]):
+			raw_grab_pos = _last_clean_grab_pos[hand]
+		_hand_grab_points[hand] = raw_grab_pos
+		if not occluded and not spiked and raw_grab_pos != Vector3.ZERO:
+			_last_clean_grab_pos[hand] = raw_grab_pos
+			_has_clean_hand_pos[hand] = true
+
+		var palm_xf := _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_PALM)
 		var palm_normal: Vector3 = res.get("palm_normal", Vector3.UP) as Vector3
 		palm_xf.origin += palm_normal.normalized() * 0.08
 		_hand_palm_transforms[hand] = palm_xf
 
 		var next_pose: String = String(res.get("pose_name", "idle"))
-		if next_trigger:
+		if in_rest:
+			next_pose = "rest"
+		elif next_trigger:
 			next_pose = "pinch"
-		elif bool(res.get("is_point_poke", false)):
+		elif not occluded and bool(res.get("is_point_poke", false)):
 			next_pose = "point"
 		elif next_grip:
 			next_pose = "grip"
+		elif occluded:
+			next_pose = "occluded"
 		if next_pose != _hand_pose_names[hand]:
 			_hand_pose_names[hand] = next_pose
-			hand_pose_changed.emit(hand, next_pose, next_pose != "idle")
+			hand_pose_changed.emit(hand, next_pose, next_pose != "idle" and next_pose != "rest")
 
-		var next_palm_menu := _palm_menu_enabled and bool(res.get("palm_up_held", false))
 		if next_palm_menu != _hand_palm_menu_active[hand] or next_palm_menu:
 			_hand_palm_menu_active[hand] = next_palm_menu
 			palm_menu_toggled.emit(hand, next_palm_menu, palm_xf)
 
 		# Near-field poke interaction
-		var next_near_field := _near_field_enabled and bool(res.get("is_point_poke", false))
 		if next_near_field != _near_field_active[hand]:
 			_near_field_active[hand] = next_near_field
 			set_near_field_interaction(hand, next_near_field)
 
-		# Low-fatigue microgestures (thumb tap/swipe/scroll on index side).
-		if _microgestures_enabled and not next_grip and not _near_field_active[hand]:
+		# Low-fatigue microgestures (gated off in rest zone, overlap, or active grab/pinch).
+		if _microgestures_enabled and not in_rest and not occluded and not next_grip and not next_trigger and not _near_field_active[hand]:
 			var palm_span: float = float(res.get("palm_span", 0.088))
 			var mg: Dictionary = _microgesture_engine.update_hand(hand, joints, delta, true, palm_span)
 			_last_microgesture_scroll[hand] = mg.get("scroll_rate", Vector2.ZERO) as Vector2
@@ -422,10 +545,13 @@ func _process_bare_hand_pinch(hand: int, delta: float) -> void:
 				for node in get_tree().get_nodes_in_group("hand_visuals"):
 					if node != null and node.has_method("trigger_microgesture_pulse"):
 						node.call("trigger_microgesture_pulse", hand, ev)
+		else:
+			_microgesture_engine.reset_hand(hand)
+			_last_microgesture_scroll[hand] = Vector2.ZERO
 
 		# Raycast from index finger tip during near-field poke without wiping far-field hover
 		if next_near_field:
-			var index_tip_xf := origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP)
+			var index_tip_xf := _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP)
 			var index_tip_pos := index_tip_xf.origin
 			var index_tip_dir := -index_tip_xf.basis.z.normalized()
 			var world := get_viewport().find_world_3d()
@@ -1007,10 +1133,85 @@ func is_controller_active(hand: int) -> bool:
 func is_physical_controller_active(hand: int) -> bool:
 	if runtime == Runtime.NONE:
 		return hand == Hand.RIGHT
-	if is_using_bare_hand(hand):
+	if hand < 0 or hand > 1:
 		return false
-	var controller := get_controller(hand)
-	return controller != null and controller.get_is_active()
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	var tracker := _hand_tracker(hand_name)
+	var hand_source: int = tracker.hand_tracking_source if tracker != null else 0
+	var mode: String = classify_input_mode(
+		_controller_tracker_profile(hand),
+		_controller_has_valid_pose(get_controller(hand)),
+		_hand_tracker_has_valid_pose(hand),
+		hand_source
+	)
+	return mode == "controller"
+
+
+## Pure classifier separating physical controllers, bare hands and untracked
+## hands so stale/untracked hand_interaction_ext profiles never show a ray.
+static func classify_input_mode(profile: String, ctrl_tracked: bool, hand_tracked: bool, hand_source: int) -> String:
+	var p := profile.strip_edges().to_lower()
+	var is_hand_profile := p.contains("hand_interaction") or p.contains("/hand")
+	var is_phys_profile := (not p.is_empty()) and (not is_hand_profile)
+	if ctrl_tracked and is_phys_profile:
+		return "controller"
+	if hand_tracked and hand_source == XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER and ctrl_tracked:
+		return "controller"
+	if hand_tracked and (hand_source != XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER):
+		return "bare_hand"
+	if ctrl_tracked and (not is_hand_profile):
+		return "controller"
+	return "none"
+
+
+func _controller_has_valid_pose(controller: XRController3D) -> bool:
+	if controller == null or not controller.get_is_active():
+		return false
+	if not controller.get_has_tracking_data():
+		return false
+	var pose: XRPose = controller.get_pose()
+	if pose != null:
+		if not pose.has_tracking_data or pose.tracking_confidence == XRPose.XR_TRACKING_CONFIDENCE_NONE:
+			return false
+	var pos := controller.global_position
+	var fwd_col := controller.global_basis.z
+	if not pos.is_finite() or not fwd_col.is_finite():
+		return false
+	if fwd_col.length_squared() <= 1e-6 or pos.length_squared() <= 1e-6:
+		return false
+	return true
+
+
+func _hand_tracker_has_valid_pose(hand: int) -> bool:
+	if hand < 0 or hand > 1:
+		return false
+	var hand_name := "left" if hand == Hand.LEFT else "right"
+	var tracker := _hand_tracker(hand_name)
+	if tracker == null or not tracker.has_tracking_data:
+		return false
+	var flags: int = int(tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM))
+	if flags != 0 and (flags & XRHandTracker.HAND_JOINT_FLAG_POSITION_TRACKED) == 0:
+		return false
+	var origin_xf := _world_origin_transform()
+	var palm_pos: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_PALM).origin
+	if not palm_pos.is_finite() or palm_pos.length_squared() <= 1e-6:
+		return false
+	return true
+
+
+func has_valid_aim(hand: int) -> bool:
+	if runtime == Runtime.NONE:
+		return hand == Hand.RIGHT
+	if hand < 0 or hand > 1:
+		return false
+	if is_physical_controller_active(hand):
+		return _smooth_init[hand] and _smooth_dir[hand].length_squared() > 0.0001 and _smooth_origin[hand].is_finite() and _smooth_origin[hand].length_squared() > 1e-6
+	if is_using_bare_hand(hand):
+		var holding: bool = (_pinch_owners[hand] != null) or (_grip_owners[hand] != null)
+		if (not holding) and (_hand_in_rest_zone[hand] or _hand_occluded_by_other[hand]):
+			return false
+		return _hand_tracker_has_valid_pose(hand) and _smooth_init[hand] and _smooth_dir[hand].length_squared() > 0.0001 and _smooth_origin[hand].is_finite() and _smooth_origin[hand].length_squared() > 1e-6
+	return false
 
 
 func is_grip_pressed(hand: int) -> bool:
@@ -1052,6 +1253,26 @@ func get_grip_owner(hand: int) -> Object:
 			return null
 		return current as Object
 	return null
+
+
+## True when the given hand is directly hovering a known UI surface collider.
+func is_hand_over_ui_surface(hand: int) -> bool:
+	if hand < 0 or hand >= _hovered_colliders.size():
+		return false
+	var collider: Variant = _hovered_colliders[hand]
+	if collider == null or not (collider is Object):
+		return false
+	if not is_instance_valid(collider):
+		_hovered_colliders[hand] = null
+		if hand < _hovered_hits.size():
+			_hovered_hits[hand] = {}
+		return false
+	if not (collider is Node):
+		return false
+	match String((collider as Node).name):
+		"Collider", "PanelCollider", "SensorLabCollider", "TopCollider", "DockCollider", "MenuCollider", "OrnamentCollider", "BarCollider", "GrabBarCollider", "CloseOrbCollider":
+			return true
+	return false
 
 
 ## Returns true if the grip is pressed AND not claimed by another object.
@@ -1143,6 +1364,58 @@ func is_index_extended(hand: int) -> bool:
 	return _hand_index_extended[hand]
 
 
+func _update_hand_pointer_state(hand: int, point_pose: bool, pinch_held: bool, blocked: bool, delta: float) -> void:
+	if hand < 0 or hand > 1:
+		return
+	var dt := maxf(delta, 0.001)
+	if blocked:
+		_hand_pointer_armed[hand] = false
+		_hand_pointer_arm_timer[hand] = 0.0
+		_hand_pointer_disarm_timer[hand] = 0.0
+		_hand_pointer_pointing[hand] = false
+		return
+	_hand_pointer_pointing[hand] = point_pose
+	if point_pose:
+		_hand_pointer_arm_timer[hand] += dt
+		_hand_pointer_disarm_timer[hand] = 0.0
+		if _hand_pointer_arm_timer[hand] >= HAND_POINTER_ARM_DWELL_SEC:
+			_hand_pointer_armed[hand] = true
+		return
+	_hand_pointer_arm_timer[hand] = 0.0
+	if not _hand_pointer_armed[hand]:
+		return
+	if pinch_held:
+		# Keep the pointer alive for the whole click (and its release).
+		_hand_pointer_disarm_timer[hand] = 0.0
+		return
+	_hand_pointer_disarm_timer[hand] += dt
+	if _hand_pointer_disarm_timer[hand] >= HAND_POINTER_DISARM_GRACE_SEC:
+		_hand_pointer_armed[hand] = false
+		_hand_pointer_disarm_timer[hand] = 0.0
+
+
+## True when the hand (or controller) currently owns an active pointer.
+## Bare hands must first make the pointing gesture; physical controllers and
+## the desktop fallback always point.
+func is_hand_pointer_armed(hand: int) -> bool:
+	if hand < 0 or hand > 1:
+		return false
+	if runtime == Runtime.NONE:
+		return true
+	if is_physical_controller_active(hand):
+		return true
+	if is_using_bare_hand(hand):
+		return _hand_pointer_armed[hand]
+	return false
+
+
+## True only while the bare hand holds the pointing pose (diagnostics/tests).
+func is_hand_pointing_pose(hand: int) -> bool:
+	if hand < 0 or hand > 1:
+		return false
+	return _hand_pointer_pointing[hand]
+
+
 func is_trigger_pressed(hand: int) -> bool:
 	if runtime == Runtime.NONE:
 		return hand == Hand.RIGHT and _desktop_trigger
@@ -1207,7 +1480,7 @@ func get_hand_index_tip_position(hand: int) -> Dictionary:
 	if tracker == null or not tracker.has_tracking_data:
 		return {"active": false, "position": Vector3.ZERO}
 	var origin_xf := _world_origin_transform()
-	var world_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+	var world_pos: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
 	return {"active": true, "position": world_pos}
 
 
@@ -1239,22 +1512,14 @@ func is_using_bare_hand(hand: int) -> bool:
 		return false
 	var hand_name := "left" if hand == Hand.LEFT else "right"
 	var tracker := _hand_tracker(hand_name)
-	var controller := get_controller(hand)
-	var profile := _controller_tracker_profile(hand)
-	var ctrl_active := controller != null and controller.get_is_active()
-	var is_hand_profile := profile.contains("hand_interaction") or profile.contains("/hand")
-
-	if tracker != null and tracker.has_tracking_data:
-		if tracker.hand_tracking_source == XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED:
-			return true
-		if tracker.hand_tracking_source == XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER:
-			return false
-		# SOURCE_UNKNOWN: bare hands if controller inactive OR bound to hand_interaction profile OR empty profile.
-		return (not ctrl_active) or profile.is_empty() or is_hand_profile
-
-	if ctrl_active and is_hand_profile:
-		return true
-	return false
+	var hand_source: int = tracker.hand_tracking_source if tracker != null else 0
+	var mode: String = classify_input_mode(
+		_controller_tracker_profile(hand),
+		_controller_has_valid_pose(get_controller(hand)),
+		_hand_tracker_has_valid_pose(hand),
+		hand_source
+	)
+	return mode == "bare_hand"
 
 
 func get_hand_grab_point(hand: int) -> Dictionary:
@@ -1268,9 +1533,9 @@ func get_hand_grab_point(hand: int) -> Dictionary:
 			var pos := _hand_grab_points[hand]
 			if pos == Vector3.ZERO:
 				var origin_xf := _world_origin_transform()
-				var palm_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM).origin
-				var thumb_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_THUMB_TIP).origin
-				var index_pos: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+				var palm_pos: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_PALM).origin
+				var thumb_pos: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_THUMB_TIP).origin
+				var index_pos: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
 				pos = palm_pos.lerp((thumb_pos + index_pos) * 0.5, 0.55)
 			return {
 				"active": true,
@@ -1333,7 +1598,12 @@ func get_hand_debug_summary() -> String:
 	if l_bare or r_bare:
 		var l_txt := "%s(%.1f)" % [_hand_pose_names[0], _hand_pinch_strength[0]] if l_bare else "-"
 		var r_txt := "%s(%.1f)" % [_hand_pose_names[1], _hand_pinch_strength[1]] if r_bare else "-"
-		return "MANOS | I:%s D:%s" % [l_txt, r_txt]
+		var tags := ""
+		if _hands_overlapping:
+			tags += " [OVL]"
+		if _hand_in_rest_zone[0] or _hand_in_rest_zone[1]:
+			tags += " [REP]"
+		return "MANOS | I:%s D:%s%s" % [l_txt, r_txt, tags]
 	var l_phys := is_physical_controller_active(Hand.LEFT)
 	var r_phys := is_physical_controller_active(Hand.RIGHT)
 	if l_phys or r_phys:
@@ -1486,6 +1756,20 @@ func _world_origin_transform() -> Transform3D:
 	return Transform3D.IDENTITY
 
 
+## Converts a raw hand joint pose (play space, as exposed by XRHandTracker) to
+## world space applying the same world scale and XRServer reference frame that
+## XRPose.get_adjusted_transform() applies to XRNode3D/XRCamera3D. Recenter
+## (XRServer.center_on_hmd) therefore moves hands, controllers and rays together.
+func _hand_joint_world_xf(origin_xf: Transform3D, tracker: XRHandTracker, joint: int) -> Transform3D:
+	if tracker == null:
+		return origin_xf
+	var xf := tracker.get_hand_joint_transform(joint)
+	if xf.origin.is_finite() and xf.basis.x.is_finite() and xf.basis.y.is_finite() and xf.basis.z.is_finite():
+		xf.origin *= float(XRServer.get_world_scale())
+		return origin_xf * (XRServer.get_reference_frame() * xf)
+	return origin_xf
+
+
 func _xr_camera() -> XRCamera3D:
 	if _xr_camera_cached == null or not is_instance_valid(_xr_camera_cached):
 		_xr_camera_cached = get_tree().root.find_child("XRCamera3D", true, false) as XRCamera3D
@@ -1496,22 +1780,28 @@ func _raw_aim_ray(hand: int) -> Dictionary:
 	var controller := get_controller(hand)
 	var profile := _controller_tracker_profile(hand)
 	var bare := is_using_bare_hand(hand)
+	var phys := is_physical_controller_active(hand)
 
 	if bare:
-		if controller != null and controller.get_is_active() and (profile.contains("hand_interaction") or profile.contains("/hand")):
-			return {
-				"active": true,
-				"origin": controller.global_position,
-				"direction": -controller.global_basis.z.normalized(),
-			}
+		if not _hand_tracker_has_valid_pose(hand):
+			return {"active": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+		if _controller_has_valid_pose(controller) and (profile.contains("hand_interaction") or profile.contains("/hand")):
+			var c_pos: Vector3 = controller.global_position
+			var c_basis: Basis = controller.global_basis
+			if c_pos.is_finite() and c_basis.z.is_finite() and c_basis.z.length_squared() > 1e-6 and c_pos.length_squared() > 1e-6:
+				return {
+					"active": true,
+					"origin": c_pos,
+					"direction": -c_basis.z.normalized(),
+				}
 		var hand_name := "left" if hand == Hand.LEFT else "right"
 		var tracker := _hand_tracker(hand_name)
 		if tracker != null and tracker.has_tracking_data:
 			var origin_xf := _world_origin_transform()
-			var palm_xf: Transform3D = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM)
+			var palm_xf: Transform3D = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_PALM)
 			var palm_p: Vector3 = palm_xf.origin
-			var idx_prox: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL).origin
-			var idx_tip: Vector3 = origin_xf * tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
+			var idx_prox: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL).origin
+			var idx_tip: Vector3 = _hand_joint_world_xf(origin_xf, tracker, XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP).origin
 			var anchor: Vector3 = palm_p.lerp(idx_prox, 0.5)
 			var palm_fwd: Vector3 = (-palm_xf.basis.z).normalized()
 			var finger_vec: Vector3 = idx_tip - idx_prox
@@ -1520,17 +1810,21 @@ func _raw_aim_ray(hand: int) -> Dictionary:
 				ray_dir = palm_fwd.lerp(finger_vec.normalized(), 0.65).normalized()
 			elif finger_vec.length_squared() > 0.0009:
 				ray_dir = palm_fwd.lerp(finger_vec.normalized(), 0.25).normalized()
-			return {
-				"active": true,
-				"origin": anchor,
-				"direction": ray_dir,
-			}
+			if anchor.is_finite() and anchor.length_squared() > 1e-6 and ray_dir.is_finite() and ray_dir.length_squared() > 1e-6:
+				return {
+					"active": true,
+					"origin": anchor,
+					"direction": ray_dir,
+				}
+		return {"active": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
 
-	if controller != null and controller.get_is_active():
+	if phys and _controller_has_valid_pose(controller):
+		var c_pos: Vector3 = controller.global_position
+		var c_basis: Basis = controller.global_basis
 		return {
 			"active": true,
-			"origin": controller.global_position,
-			"direction": -controller.global_basis.z.normalized(),
+			"origin": c_pos,
+			"direction": -c_basis.z.normalized(),
 		}
 	return {"active": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
 
@@ -1615,7 +1909,7 @@ func _read_trigger(controller: XRController3D) -> bool:
 		return false
 	if controller.get_float(ACTION_TRIGGER) > _trigger_threshold:
 		return true
-	if controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger"):
+	if controller.is_button_pressed("trigger_click") or controller.is_button_pressed("trigger") or controller.is_button_pressed("select_button"):
 		return true
 	return false
 
@@ -1825,6 +2119,149 @@ func get_live_interaction_document() -> Dictionary:
 
 func get_right_hand_gauge_menu() -> Node3D:
 	return _gauge_menu
+
+
+## Pure evaluator: true when a hand is hanging down or outside the user's
+## forward interaction zone. Never marks an actively-held claim as resting.
+static func evaluate_hand_rest_zone(palm_pos: Vector3, head_pos: Vector3, head_fwd: Vector3, is_holding: bool = false) -> bool:
+	if is_holding or palm_pos == Vector3.ZERO or head_pos == Vector3.ZERO:
+		return false
+	if palm_pos.y < head_pos.y - REST_ZONE_DROP_Y_M:
+		return true
+	if head_fwd.length_squared() > 0.01:
+		var to_palm: Vector3 = palm_pos - head_pos
+		if to_palm.length_squared() > 0.01:
+			var dir: Vector3 = to_palm.normalized()
+			if dir.dot(head_fwd.normalized()) < REST_ZONE_MIN_FWD_DOT or dir.y < -0.85:
+				return true
+	return false
+
+
+## Pure evaluator: detects two-hand proximity and line-of-sight self-occlusion
+## with hysteresis, picking the holding or nearer-to-HMD hand as primary.
+static func evaluate_hand_overlap(
+	palm_left: Vector3,
+	palm_right: Vector3,
+	head_pos: Vector3,
+	was_overlapping: bool,
+	held_left: bool = false,
+	held_right: bool = false,
+	dominant_hand: int = 1
+) -> Dictionary:
+	var dist_m: float = palm_left.distance_to(palm_right)
+	var angle_deg: float = 180.0
+	var depth_l: float = 1.0
+	var depth_r: float = 1.0
+	var vl: Vector3 = palm_left - head_pos
+	var vr: Vector3 = palm_right - head_pos
+	depth_l = vl.length()
+	depth_r = vr.length()
+	if depth_l > 0.01 and depth_r > 0.01:
+		angle_deg = rad_to_deg(vl.normalized().angle_to(vr.normalized()))
+	var prox_t: float = OVERLAP_PROXIMITY_EXIT_M if was_overlapping else OVERLAP_PROXIMITY_ENTER_M
+	var cone_t: float = OVERLAP_CONE_EXIT_DEG if was_overlapping else OVERLAP_CONE_ENTER_DEG
+	var by_prox: bool = dist_m <= prox_t
+	var depth_gap: float = absf(depth_l - depth_r)
+	var by_cone: bool = angle_deg <= cone_t and depth_gap >= OVERLAP_DEPTH_SEPARATION_M and depth_gap <= OVERLAP_DEPTH_WINDOW_M and dist_m <= 0.32
+	if not (by_prox or by_cone):
+		return {
+			"overlapping": false,
+			"occluded_hand": -1,
+			"primary_hand": -1,
+			"distance_m": dist_m,
+			"angle_deg": angle_deg,
+		}
+	var primary: int = dominant_hand
+	if held_left and not held_right:
+		primary = Hand.LEFT
+	elif held_right and not held_left:
+		primary = Hand.RIGHT
+	elif absf(depth_l - depth_r) > 0.02:
+		primary = Hand.LEFT if depth_l < depth_r else Hand.RIGHT
+	return {
+		"overlapping": true,
+		"occluded_hand": 1 - primary,
+		"primary_hand": primary,
+		"distance_m": dist_m,
+		"angle_deg": angle_deg,
+	}
+
+
+func _update_hand_overlap_state(delta: float) -> void:
+	for h: int in [Hand.LEFT, Hand.RIGHT]:
+		if _overlap_recovery_timer[h] > 0.0:
+			_overlap_recovery_timer[h] = maxf(0.0, _overlap_recovery_timer[h] - maxf(delta, 0.001))
+	var was_ovl: bool = _hands_overlapping
+	var t_l := _hand_tracker("left")
+	var t_r := _hand_tracker("right")
+	var both_tracked: bool = (
+		is_using_bare_hand(Hand.LEFT)
+		and is_using_bare_hand(Hand.RIGHT)
+		and t_l != null and t_l.has_tracking_data
+		and t_r != null and t_r.has_tracking_data
+	)
+	if not both_tracked:
+		_hands_overlapping = false
+		_hand_occluded_by_other[0] = false
+		_hand_occluded_by_other[1] = false
+		_hand_overlap_dist_m = 99.0
+		if was_ovl:
+			_overlap_recovery_timer[0] = OVERLAP_RECOVERY_SEC
+			_overlap_recovery_timer[1] = OVERLAP_RECOVERY_SEC
+		return
+	var origin_xf := _world_origin_transform()
+	var palm_l: Vector3 = _hand_joint_world_xf(origin_xf, t_l, XRHandTracker.HAND_JOINT_PALM).origin
+	var palm_r: Vector3 = _hand_joint_world_xf(origin_xf, t_r, XRHandTracker.HAND_JOINT_PALM).origin
+
+	# Two-hand manipulation: when both hands hold the SAME object, the overlap
+	# is intentional. Never mark one hand as occluded or drop its gesture.
+	var pinch_l: Variant = _pinch_owners[0]
+	var pinch_r: Variant = _pinch_owners[1]
+	var grip_l: Variant = _grip_owners[0]
+	var grip_r: Variant = _grip_owners[1]
+	var shared_pinch: bool = pinch_l != null and pinch_l == pinch_r
+	var shared_grip: bool = grip_l != null and grip_l == grip_r
+	if shared_pinch or shared_grip:
+		_hands_overlapping = false
+		_hand_occluded_by_other[0] = false
+		_hand_occluded_by_other[1] = false
+		_hand_overlap_dist_m = palm_l.distance_to(palm_r)
+		return
+
+	var cam := _xr_camera()
+	var head_pos: Vector3 = cam.global_position if cam != null else Vector3.ZERO
+	var held_l: bool = (_pinch_owners[0] != null) or (_grip_owners[0] != null)
+	var held_r: bool = (_pinch_owners[1] != null) or (_grip_owners[1] != null)
+	var dom_idx: int = 0 if _dominant_hand == "left" else 1
+	var ev: Dictionary = evaluate_hand_overlap(palm_l, palm_r, head_pos, was_ovl, held_l, held_r, dom_idx)
+	_hands_overlapping = bool(ev.get("overlapping", false))
+	_hand_overlap_dist_m = float(ev.get("distance_m", 99.0))
+	var occ_hand: int = int(ev.get("occluded_hand", -1))
+	_hand_occluded_by_other[0] = _hands_overlapping and occ_hand == 0
+	_hand_occluded_by_other[1] = _hands_overlapping and occ_hand == 1
+	if was_ovl and not _hands_overlapping:
+		_overlap_recovery_timer[0] = OVERLAP_RECOVERY_SEC
+		_overlap_recovery_timer[1] = OVERLAP_RECOVERY_SEC
+
+
+func is_hands_overlapping() -> bool:
+	return _hands_overlapping
+
+
+func is_hand_occluded_by_other(hand: int) -> bool:
+	if hand < 0 or hand > 1:
+		return false
+	return _hand_occluded_by_other[hand]
+
+
+func is_hand_in_rest_zone(hand: int) -> bool:
+	if hand < 0 or hand > 1:
+		return false
+	return _hand_in_rest_zone[hand]
+
+
+func get_hand_overlap_distance_m() -> float:
+	return _hand_overlap_dist_m
 
 
 ## Sets the hovered collider node (and optional world hit point/normal) for the

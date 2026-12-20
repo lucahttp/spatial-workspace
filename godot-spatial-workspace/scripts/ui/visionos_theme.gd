@@ -1,14 +1,15 @@
 class_name VisionOSTheme extends RefCounted
 
-const SKY := Color(0.87843137, 0.94901961, 0.99607843)
-const LAVENDER := Color(0.92941176, 0.91372549, 0.99607843)
-const MINT := Color(0.81960784, 0.98039216, 0.89803922)
-const ACCENT := Color(0.05490196, 0.64705882, 0.91372549)
-const TEXT_PRIMARY := Color(0.05882353, 0.09019608, 0.16470588)
-const TEXT_SECONDARY := Color(0.28235294, 0.32549020, 0.39215686)
-const TEXT_DISABLED := Color(0.57254903, 0.58039218, 0.65098039)
-const BORDER_SPECULAR := Color(1.0, 1.0, 1.0, 0.65)
-const BORDER_SUBTLE := Color(1.0, 1.0, 1.0, 0.22)
+const SKY := Color(0.80, 0.88, 0.97, 1.0)
+const LAVENDER := Color(0.82, 0.87, 0.95, 1.0)
+const MINT := Color(0.72, 0.88, 0.82, 1.0)
+const ACCENT := Color(0.78, 0.88, 1.0, 1.0)
+const GLASS_BASE := Color(0.11, 0.12, 0.15, 0.78)
+const TEXT_PRIMARY := Color(0.96, 0.97, 0.99, 1.0)
+const TEXT_SECONDARY := Color(0.70, 0.74, 0.80, 0.92)
+const TEXT_DISABLED := Color(0.96, 0.97, 0.99, 0.42)
+const BORDER_SPECULAR := Color(1.0, 1.0, 1.0, 0.20)
+const BORDER_SUBTLE := Color(1.0, 1.0, 1.0, 0.12)
 const CONTENT_MARGIN := 8.0
 
 # --- Ergonomic constants (T5 gaze targets + P2 readability) -----------------
@@ -51,14 +52,16 @@ static func enforce_button_ergonomics(btn: Button, min_px: int = GAZE_TARGET_MIN
 
 static func make_platter_style(color: Color, radius: int = 22) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.set_bg_color(color.lerp(Color(0, 0, 0, 1), 0.15))
-	style.set_border_width_all(2)
+	style.set_bg_color(color.lerp(GLASS_BASE, 0.35))
+	style.set_border_width_all(1)
 	style.set_border_color(BORDER_SPECULAR)
 	style.set_corner_radius_all(radius)
 	style.content_margin_left = CONTENT_MARGIN
 	style.content_margin_top = CONTENT_MARGIN
 	style.content_margin_right = CONTENT_MARGIN
 	style.content_margin_bottom = CONTENT_MARGIN
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
+	style.shadow_size = 10
 	style.set_anti_aliased(true)
 	style.set_corner_detail(4)
 	return style
@@ -73,6 +76,8 @@ static func make_glass_style(color: Color, alpha: float = 0.55, radius: int = 28
 	style.content_margin_top = CONTENT_MARGIN + 4.0
 	style.content_margin_right = CONTENT_MARGIN + 4.0
 	style.content_margin_bottom = CONTENT_MARGIN + 4.0
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.18)
+	style.shadow_size = 8
 	style.set_anti_aliased(true)
 	style.set_corner_detail(6)
 	return style
@@ -82,7 +87,7 @@ static func _flat_style(
 	border: Color,
 	radius: int,
 	margin: Vector4,
-	border_width: int = 2
+	border_width: int = 1
 ) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.set_bg_color(bg)
@@ -101,10 +106,10 @@ static func _focus_ring(accent: Color, radius: int = 12) -> StyleBoxFlat:
 	var ring := StyleBoxFlat.new()
 	ring.set_bg_color(Color(0, 0, 0, 0))
 	ring.set_draw_center(false)
-	ring.set_border_width_all(2)
+	ring.set_border_width_all(1)
 	ring.set_border_color(accent)
 	ring.set_corner_radius_all(radius)
-	ring.set_expand_margin_all(4.0)
+	ring.set_expand_margin_all(3.0)
 	ring.set_anti_aliased(true)
 	ring.set_corner_detail(4)
 	return ring
@@ -221,39 +226,47 @@ static func make_button_theme(accent: Color) -> Theme:
 	# Comfortable content margins: together with the body font this keeps every
 	# themed button at (or above) the 44-48 px ergonomic height floor.
 	var margin := Vector4(18.0, 14.0, 18.0, 14.0)
+	var pill_radius: int = 16
 
+	# Neutral visionOS frosted-glass pill states; keep accent available for
+	# callers that pass semantic colors without bleeding neon into the chrome.
+	var _accent_hint: Color = accent
 	var normal := _flat_style(
-		Color(accent.r, accent.g, accent.b, 0.22),
-		Color(1.0, 1.0, 1.0, 0.25),
-		12,
-		margin
-	)
-	var hover := _flat_style(
-		Color(accent.r, accent.g, accent.b, 0.40),
-		Color(1.0, 1.0, 1.0, 0.50),
-		12,
-		margin
-	)
-	var pressed := _flat_style(
-		Color(accent.r * 0.82, accent.g * 0.82, accent.b * 0.82, 0.60),
-		Color(1.0, 1.0, 1.0, 0.70),
-		12,
-		margin
-	)
-	var hover_pressed := _flat_style(
-		Color(accent.r * 0.88, accent.g * 0.88, accent.b * 0.88, 0.68),
-		Color(1.0, 1.0, 1.0, 0.75),
-		12,
-		margin
-	)
-	var disabled := _flat_style(
-		Color(0.5, 0.5, 0.5, 0.15),
 		Color(1.0, 1.0, 1.0, 0.10),
-		12,
+		Color(1.0, 1.0, 1.0, 0.16),
+		pill_radius,
 		margin,
 		1
 	)
-	var focus := _focus_ring(accent, 12)
+	var hover := _flat_style(
+		Color(1.0, 1.0, 1.0, 0.20),
+		Color(1.0, 1.0, 1.0, 0.32),
+		pill_radius,
+		margin,
+		1
+	)
+	var pressed := _flat_style(
+		Color(1.0, 1.0, 1.0, 0.30),
+		Color(1.0, 1.0, 1.0, 0.40),
+		pill_radius,
+		margin,
+		1
+	)
+	var hover_pressed := _flat_style(
+		Color(1.0, 1.0, 1.0, 0.34),
+		Color(1.0, 1.0, 1.0, 0.44),
+		pill_radius,
+		margin,
+		1
+	)
+	var disabled := _flat_style(
+		Color(1.0, 1.0, 1.0, 0.05),
+		Color(1.0, 1.0, 1.0, 0.08),
+		pill_radius,
+		margin,
+		1
+	)
+	var focus := _focus_ring(Color(0.88, 0.93, 1.0, 0.45), pill_radius)
 
 	theme.set_stylebox("normal", "Button", normal)
 	theme.set_stylebox("hover", "Button", hover)
@@ -292,22 +305,22 @@ static func make_slider_theme(accent: Color) -> Theme:
 	var margins := Vector4(0.0, thickness * 0.5, 0.0, thickness * 0.5)
 
 	var track := _flat_style(
-		Color(accent.r * 0.2, accent.g * 0.2, accent.b * 0.2, 0.35),
-		Color(1.0, 1.0, 1.0, 0.18),
+		Color(0.07, 0.08, 0.10, 0.72),
+		Color(1.0, 1.0, 1.0, 0.14),
 		roundi(thickness * 0.5),
 		margins,
 		1
 	)
 	var grabber_area := _flat_style(
-		Color(accent.r, accent.g, accent.b, 0.95),
-		Color(1.0, 1.0, 1.0, 0.25),
+		Color(accent.r, accent.g, accent.b, 0.85),
+		Color(1.0, 1.0, 1.0, 0.24),
 		roundi(thickness * 0.5),
 		margins,
 		1
 	)
 	var grabber_area_highlight := _flat_style(
-		Color(accent.r * 1.1, accent.g * 1.1, accent.b * 1.1, 1.0),
-		Color(1.0, 1.0, 1.0, 0.45),
+		Color(accent.r, accent.g, accent.b, 1.0),
+		Color(1.0, 1.0, 1.0, 0.38),
 		roundi(thickness * 0.5),
 		margins,
 		1
@@ -316,14 +329,14 @@ static func make_slider_theme(accent: Color) -> Theme:
 	var grabber := _circle_texture(knob_size, accent, Color(1.0, 1.0, 1.0, 1.0), 2.0)
 	var grabber_highlight := _circle_texture(
 		knob_size,
-		Color(accent.r * 1.15, accent.g * 1.15, accent.b * 1.15, 1.0),
+		accent.lerp(Color(1.0, 1.0, 1.0, 1.0), 0.18),
 		Color(1.0, 1.0, 1.0, 1.0),
 		2.0
 	)
 	var grabber_disabled := _circle_texture(
 		knob_size,
-		Color(0.6, 0.6, 0.6, 1.0),
-		Color(1.0, 1.0, 1.0, 0.6),
+		Color(0.38, 0.40, 0.46, 0.85),
+		Color(1.0, 1.0, 1.0, 0.35),
 		2.0
 	)
 
@@ -344,52 +357,56 @@ static func make_toggle_theme(accent: Color) -> Theme:
 
 	var normal := _flat_style(
 		Color(0, 0, 0, 0),
-		Color(accent.r, accent.g, accent.b, 0.45),
-		12,
-		margin
-	)
-	var pressed := _flat_style(
-		Color(accent.r, accent.g, accent.b, 0.22),
-		Color(1.0, 1.0, 1.0, 0.60),
-		12,
-		margin
-	)
-	var hover := _flat_style(
-		Color(accent.r, accent.g, accent.b, 0.16),
-		Color(1.0, 1.0, 1.0, 0.32),
-		12,
-		margin
-	)
-	var hover_pressed := _flat_style(
-		Color(accent.r * 0.9, accent.g * 0.9, accent.b * 0.9, 0.32),
-		Color(1.0, 1.0, 1.0, 0.55),
-		12,
-		margin
-	)
-	var disabled := _flat_style(
-		Color(0, 0, 0, 0),
-		Color(1.0, 1.0, 1.0, 0.10),
+		Color(1.0, 1.0, 1.0, 0.16),
 		12,
 		margin,
 		1
 	)
-	var focus := _focus_ring(accent, 12)
+	var pressed := _flat_style(
+		Color(accent.r, accent.g, accent.b, 0.22),
+		Color(1.0, 1.0, 1.0, 0.32),
+		12,
+		margin,
+		1
+	)
+	var hover := _flat_style(
+		Color(1.0, 1.0, 1.0, 0.08),
+		Color(1.0, 1.0, 1.0, 0.24),
+		12,
+		margin,
+		1
+	)
+	var hover_pressed := _flat_style(
+		Color(accent.r, accent.g, accent.b, 0.28),
+		Color(1.0, 1.0, 1.0, 0.40),
+		12,
+		margin,
+		1
+	)
+	var disabled := _flat_style(
+		Color(0, 0, 0, 0),
+		Color(1.0, 1.0, 1.0, 0.08),
+		12,
+		margin,
+		1
+	)
+	var focus := _focus_ring(Color(0.88, 0.93, 1.0, 0.45), 12)
 
 	# CheckBox icon set: rounded box with / without a check mark.
-	var box_unchecked := _check_texture(24, false, Color(1.0, 1.0, 1.0, 0.45), TEXT_PRIMARY)
-	var box_unchecked_disabled := _check_texture(24, false, Color(1.0, 1.0, 1.0, 0.12), TEXT_DISABLED)
+	var box_unchecked := _check_texture(24, false, Color(1.0, 1.0, 1.0, 0.35), TEXT_PRIMARY)
+	var box_unchecked_disabled := _check_texture(24, false, Color(1.0, 1.0, 1.0, 0.10), TEXT_DISABLED)
 	var box_checked := _check_texture(24, true, accent, Color(1.0, 1.0, 1.0, 1.0))
-	var box_grey := Color(0.5, 0.5, 0.5, 1.0)
-	var box_checked_disabled := _check_texture(24, true, box_grey, Color(1.0, 1.0, 1.0, 0.6))
+	var box_grey := Color(0.42, 0.44, 0.50, 0.85)
+	var box_checked_disabled := _check_texture(24, true, box_grey, Color(1.0, 1.0, 1.0, 0.55))
 
 	# CheckButton icon set: pill switch with a knob.
 	var white := Color(1.0, 1.0, 1.0, 1.0)
-	var track_grey := Color(0.38, 0.42, 0.5)
-	var disabled_grey := Color(0.28, 0.28, 0.3)
+	var track_grey := Color(0.30, 0.33, 0.40, 0.80)
+	var disabled_grey := Color(0.22, 0.24, 0.28, 0.60)
 	var sw_on := _switch_texture(42, 24, true, accent, accent, white)
 	var sw_off := _switch_texture(42, 24, false, track_grey, accent, white)
-	var sw_on_disabled := _switch_texture(42, 24, true, accent, accent, Color(1, 1, 1, 0.65))
-	var sw_off_disabled := _switch_texture(42, 24, false, disabled_grey, accent, Color(1, 1, 1, 0.65))
+	var sw_on_disabled := _switch_texture(42, 24, true, accent, accent, Color(1, 1, 1, 0.55))
+	var sw_off_disabled := _switch_texture(42, 24, false, disabled_grey, accent, Color(1, 1, 1, 0.55))
 
 	for toggle_type in TOGGLE_TYPES:
 		theme.set_stylebox("normal", toggle_type, normal)
@@ -429,10 +446,10 @@ static func make_toggle_theme(accent: Color) -> Theme:
 
 	# Radio mode (the same CheckBox with radio_resource assigned).
 	var radio_on := _circle_texture(24, accent, Color(1.0, 1.0, 1.0, 1.0), 2.5)
-	var radio_off := _circle_texture(24, Color(0, 0, 0, 0), Color(1.0, 1.0, 1.0, 0.45), 2.5)
-	var radio_grey := Color(0.5, 0.5, 0.5, 1.0)
-	var radio_on_disabled := _circle_texture(24, radio_grey, Color(1.0, 1.0, 1.0, 0.6), 2.5)
-	var radio_off_disabled := _circle_texture(24, Color(0, 0, 0, 0), Color(1.0, 1.0, 1.0, 0.12), 2.5)
+	var radio_off := _circle_texture(24, Color(0, 0, 0, 0), Color(1.0, 1.0, 1.0, 0.35), 2.5)
+	var radio_grey := Color(0.42, 0.44, 0.50, 0.85)
+	var radio_on_disabled := _circle_texture(24, radio_grey, Color(1.0, 1.0, 1.0, 0.55), 2.5)
+	var radio_off_disabled := _circle_texture(24, Color(0, 0, 0, 0), Color(1.0, 1.0, 1.0, 0.10), 2.5)
 
 	theme.set_icon("radio_checked", "CheckBox", radio_on)
 	theme.set_icon("radio_unchecked", "CheckBox", radio_off)

@@ -28,18 +28,18 @@ const JS_KEYWORDS := [
 
 const JS_MEMBER_KEYWORDS := ["this", "super"]
 
-const COLOR_KEYWORD := Color(0.831, 0.302, 0.561)
-const COLOR_MEMBER := Color(0.42, 0.55, 0.95)
-const COLOR_FUNCTION := Color(0.22, 0.74, 0.98)
-const COLOR_NUMBER := Color(0.98, 0.75, 0.14)
-const COLOR_SYMBOL := Color(0.62, 0.45, 0.96)
-const COLOR_COMMENT := Color(0.48, 0.53, 0.63)
-const COLOR_STRING := Color(0.2, 0.85, 0.6)
+const COLOR_KEYWORD := Color(0.78, 0.60, 0.90)
+const COLOR_MEMBER := Color(0.58, 0.70, 0.92)
+const COLOR_FUNCTION := Color(0.56, 0.78, 0.90)
+const COLOR_NUMBER := Color(0.90, 0.76, 0.52)
+const COLOR_SYMBOL := Color(0.70, 0.64, 0.88)
+const COLOR_COMMENT := Color(0.50, 0.55, 0.62)
+const COLOR_STRING := Color(0.58, 0.78, 0.68)
 
 ## Sample files, mirrored from the WebXR virtual file system.
 const FILES := {
-	"index.js": "// ✨ Spatial In-Browser Runner (wZed Logic)\nconsole.log('⚡ Initializing Spatial Workspace Script...');\n\nconst anchors = [\n  { name: 'Vision Anchor', x: 0.0, y: 1.25, z: -1.25 },\n  { name: 'Mind Map Orb', x: -0.72, y: 1.45, z: -1.15 },\n  { name: 'Web Preview', x: 0.88, y: 1.25, z: -1.22 },\n];\n\nconsole.log(`📦 Created ${anchors.length} spatial reference nodes in 3D scene.`);\nanchors.forEach((a, i) => {\n  console.log(`  [${i + 1}] ${a.name} -> pos: (${a.x}, ${a.y}, ${a.z})`);\n});\n\nconsole.log('🎉 Execution completed successfully!');\nreturn { ok: true, nodeCount: anchors.length, anchors };\n",
-	"spatial-card.js": "// 🎨 Generates DOM / HTML preview for Web Preview Card\nconsole.log('Rendering Spatial Card Widget...');\n\nconst html = `\n  <div style=\"font-family: system-ui, sans-serif; padding: 1.2rem;\">\n    <h2 style=\"color: #7c3aed; margin-top: 0;\">VisionOS Pastel Card</h2>\n    <p style=\"font-size: 13px; color: #475569;\">\n      Compilado en el navegador con el motor VFS de wZed.\n    </p>\n  </div>\n`;\n\nconsole.log('✅ HTML markup generated.');\nreturn html;\n",
+	"index.js": "// Spatial In-Browser Runner (wZed Logic)\nconsole.log('Initializing Spatial Workspace...');\n\nconst anchors = [\n  { name: 'Vision Anchor', x: 0.0, y: 1.25, z: -1.25 },\n  { name: 'Mind Map Orb', x: -0.72, y: 1.45, z: -1.15 },\n  { name: 'Web Preview', x: 0.88, y: 1.25, z: -1.22 },\n];\n\nconsole.log(`Created ${anchors.length} spatial nodes.`);\nanchors.forEach((a, i) => {\n  console.log(`  [${i + 1}] ${a.name} -> (${a.x}, ${a.y}, ${a.z})`);\n});\n\nconsole.log('Execution completed.');\nreturn { ok: true, nodeCount: anchors.length, anchors };\n",
+	"spatial-card.js": "// Generates HTML preview for Web Preview Card\nconsole.log('Rendering Spatial Card...');\n\nconst html = `\n  <div style=\"font-family: system-ui, sans-serif; padding: 1.2rem;\">\n    <h2 style=\"color: #e2e8f0; margin-top: 0;\">Spatial Card</h2>\n    <p style=\"font-size: 13px; color: #94a3b8;\">\n      Compilado en VFS.\n    </p>\n  </div>\n`;\n\nconsole.log('HTML generated.');\nreturn html;\n",
 }
 
 ## Tab order shown in the top bar.
@@ -86,7 +86,7 @@ func _ready() -> void:
 
 # --- Code editor -----------------------------------------------------------
 
-## JS & GDScript syntax highlighting with the vaporwave palette.
+## JS & GDScript syntax highlighting with a soft neutral palette.
 func _build_highlighter() -> void:
 	var highlighter := CodeHighlighter.new()
 	for keyword in JS_KEYWORDS:
@@ -134,7 +134,7 @@ func _build_view_buttons() -> void:
 		_view_buttons.add_child(button)
 	# Detach button: floats the current view into its own spatial panel.
 	var detach := Button.new()
-	detach.text = "↗ Desacoplar"
+	detach.text = "Desacoplar"
 	detach.pressed.connect(_on_detach_pressed)
 	_view_buttons.add_child(detach)
 
@@ -179,6 +179,8 @@ func _set_file(file_name: String) -> void:
 			button.set_pressed_no_signal(target_id == file_name)
 	var tag: String = " [Solo lectura]" if not _editor.editable else ""
 	_status.text = "%s · %d líneas%s" % [file_name.get_file(), combined.split("\n").size(), tag]
+	if not _editor.editable:
+		_status.text = "%s · solo lectura" % file_name.get_file()
 
 
 func _on_view_pressed(view: String) -> void:
@@ -210,7 +212,7 @@ func _set_view(view: String) -> void:
 # --- Run -------------------------------------------------------------------
 
 func _on_run_pressed() -> void:
-	_run_button.text = "▶ Ejecutando..."
+	_run_button.text = "Ejecutando…"
 	_terminal_output.append_text("[%s] $ node %s\n" % [_timestamp(), _active_file])
 	var lines: PackedStringArray = String(_files.get(_active_file, "")).split("\n")
 	var count := 0
@@ -223,8 +225,8 @@ func _on_run_pressed() -> void:
 			continue
 		else:
 			_terminal_output.append_text("  %s\n" % trimmed)
-	_terminal_output.append_text("✅ %s completado (%d logs)\n" % [_active_file, count])
-	_run_button.text = "▶ Ejecutar"
+	_terminal_output.append_text("%s completado (%d logs)\n" % [_active_file, count])
+	_run_button.text = "Ejecutar"
 	_set_view("terminal")
 	run_requested.emit(_active_file)
 
@@ -272,7 +274,7 @@ func set_remote_files(files: Array, provider_label: String = "") -> void:
 	if _breadcrumbs != null:
 		_breadcrumbs.text = "%s > %d archivos" % [_active_provider, _explorer_list.item_count]
 	if _status != null:
-		_status.text = "%s · %d archivos disponibles (toca uno para leer)" % [_active_provider, _explorer_list.item_count]
+		_status.text = "%s · %d archivos" % [_active_provider, _explorer_list.item_count]
 	_set_view("explorer")
 
 

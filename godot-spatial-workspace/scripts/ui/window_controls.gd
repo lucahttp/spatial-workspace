@@ -43,7 +43,7 @@ extends HBoxContainer
 ##
 ## Exports
 ## -------
-##   accent      : tint color applied to the three traffic lights in hover/pressed states
+##   accent      : restrained glass tint applied to the chrome buttons in hover/pressed states
 ##   button_size : minimum size for each button (default 44x44 per spec; increase for safer VR)
 ##   glyphs      : text glyphs for each button (replace if your font lacks the defaults)
 ##
@@ -69,20 +69,20 @@ signal close_pressed
 signal minimize_pressed
 signal resize_started
 
-const CLOSE_BASE := Color("#ff5f57")
-const MINIMIZE_BASE := Color("#febc2e")
-const RESIZE_BASE := Color("#28c840")
+const CLOSE_BASE := Color(1.0, 1.0, 1.0, 0.12)
+const MINIMIZE_BASE := Color(1.0, 1.0, 1.0, 0.10)
+const RESIZE_BASE := Color(1.0, 1.0, 1.0, 0.10)
 
-const GLYPH_COLOR := Color("#1c1c1e")
+const GLYPH_COLOR := Color(0.96, 0.97, 0.99)
 const GLYPH_ALPHA := 0.92
 
-const ACCENT_MIX_NORMAL := 0.28
-const ACCENT_MIX_HOVER := 0.55
-const ACCENT_MIX_PRESSED := 0.85
+const ACCENT_MIX_NORMAL := 0.06
+const ACCENT_MIX_HOVER := 0.14
+const ACCENT_MIX_PRESSED := 0.26
 
 const BUTTON_SEPARATION := 8
 
-@export var accent: Color = Color("#0ea5e9")
+@export var accent: Color = Color(0.78, 0.88, 1.0, 1.0)
 
 @export var button_size := Vector2(44.0, 44.0)
 
@@ -157,13 +157,30 @@ func apply_styles() -> void:
 
 func _apply_styles_for_button(btn: Button, base_color: Color) -> void:
 	var radius := button_size.x * 0.5
-	var glyph_color := GLYPH_COLOR.lerp(accent, ACCENT_MIX_NORMAL * 0.25)
+	var glyph_color := GLYPH_COLOR.lerp(accent, ACCENT_MIX_NORMAL * 0.5)
 	glyph_color.a = GLYPH_ALPHA
 	btn.add_theme_color_override("font_color", glyph_color)
+	btn.add_theme_color_override("font_hover_color", glyph_color)
+	btn.add_theme_color_override("font_pressed_color", glyph_color)
+	btn.add_theme_color_override("font_focus_color", glyph_color)
+	btn.add_theme_color_override("font_hover_pressed_color", glyph_color)
+	btn.add_theme_color_override("font_disabled_color", Color(0.96, 0.97, 0.99, 0.42))
 
-	var normal := _make_round_stylebox(base_color.lerp(accent, ACCENT_MIX_NORMAL), radius)
-	var hover := _make_round_stylebox(base_color.lerp(accent, ACCENT_MIX_HOVER), radius)
-	var pressed := _make_round_stylebox(base_color.lerp(accent, ACCENT_MIX_PRESSED), radius)
+	var normal := _make_round_stylebox(
+		base_color.lerp(accent, ACCENT_MIX_NORMAL),
+		radius,
+		Color(1.0, 1.0, 1.0, 0.16)
+	)
+	var hover := _make_round_stylebox(
+		base_color.lerp(accent, ACCENT_MIX_HOVER),
+		radius,
+		Color(1.0, 1.0, 1.0, 0.30)
+	)
+	var pressed := _make_round_stylebox(
+		base_color.lerp(accent, ACCENT_MIX_PRESSED),
+		radius,
+		Color(0.88, 0.93, 1.0, 0.42)
+	)
 
 	btn.add_theme_stylebox_override("normal", normal)
 	btn.add_theme_stylebox_override("hover", hover)
@@ -172,17 +189,25 @@ func _apply_styles_for_button(btn: Button, base_color: Color) -> void:
 	btn.add_theme_stylebox_override("disabled", normal)
 
 
-func _make_round_stylebox(bg_color: Color, radius: float) -> StyleBoxFlat:
+func _make_round_stylebox(
+	bg_color: Color,
+	radius: float,
+	border_color: Color = Color(1.0, 1.0, 1.0, 0.16)
+) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg_color
 	sb.corner_radius_top_left = int(round(radius))
 	sb.corner_radius_top_right = int(round(radius))
 	sb.corner_radius_bottom_left = int(round(radius))
 	sb.corner_radius_bottom_right = int(round(radius))
-	sb.border_width_left = 0
-	sb.border_width_top = 0
-	sb.border_width_right = 0
-	sb.border_width_bottom = 0
+	sb.border_width_left = 1
+	sb.border_width_top = 1
+	sb.border_width_right = 1
+	sb.border_width_bottom = 1
+	sb.border_color = border_color
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.20)
+	sb.shadow_size = 4
+	sb.set_anti_aliased(true)
 	return sb
 
 
