@@ -23,12 +23,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from server import MAX_BODY_BYTES, SidecarServer  # noqa: E402
+from server import MAX_BODY_BYTES, SidecarConfig, SidecarServer  # noqa: E402
 
 CONFIG_ENV_KEYS = (
     "SPATIAL_SIDECAR_HOST",
     "SPATIAL_SIDECAR_PORT",
     "SPATIAL_LAN_TOKEN",
+    "SPATIAL_ALLOW_UNAUTH_LAN",
     "SPATIAL_VLM_BASE_URL",
     "SPATIAL_VLM_MODEL",
     "SPATIAL_VLM_API_KEY",
@@ -345,6 +346,20 @@ def run_tests():
         status, _hdrs, body = http_request(tbase, "GET", "/health")
         expect(status == 200, f"health should remain reachable, got {status}")
         print("ok auth-token")
+
+        # --- Security defaults: loopback default & LAN requires token ----
+        default_cfg = SidecarConfig(env={})
+        expect(default_cfg.host == "127.0.0.1", f"default host must be 127.0.0.1, got {default_cfg.host}")
+        lan_rejected = False
+        try:
+            SidecarServer(host="0.0.0.0", port=0, env={})
+        except ValueError:
+            lan_rejected = True
+        expect(lan_rejected, "binding 0.0.0.0 without SPATIAL_LAN_TOKEN must raise ValueError")
+        lan_with_token = SidecarServer(host="0.0.0.0", port=0, token="lan-required-token", env={})
+        servers.append(lan_with_token)
+        expect(lan_with_token.config.lan_token == "lan-required-token", "LAN server with token allowed")
+        print("ok security-defaults")
 
     finally:
         for srv in reversed(servers):

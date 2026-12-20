@@ -16,7 +16,7 @@ static func compute_palm_span(joints: Array[Vector3]) -> float:
 	var wrist: Vector3 = joints[XRHandTracker.HAND_JOINT_WRIST]
 	var mid_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL]
 	var span: float = wrist.distance_to(mid_prox)
-	if span < 0.01:
+	if not is_finite(span) or span < 0.01:
 		return DEFAULT_PALM_SPAN
 	return clampf(span, 0.060, 0.13)
 

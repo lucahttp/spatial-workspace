@@ -63,21 +63,26 @@ static func palm_basis(joints: Array[Vector3], is_right: bool) -> Basis:
 	if joints.size() < JOINT_COUNT:
 		return Basis.IDENTITY
 	var origin: Vector3 = joints[XRHandTracker.HAND_JOINT_PALM]
-	var y_axis: Vector3 = joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL] - origin
-	if y_axis.length_squared() < 1e-10:
-		y_axis = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] - origin
-	if y_axis.length_squared() < 1e-10:
+	if not origin.is_finite():
+		return Basis.IDENTITY
+	var mid_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL]
+	var idx_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL]
+	var pnk_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL]
+	var y_axis: Vector3 = mid_prox - origin
+	if not y_axis.is_finite() or y_axis.length_squared() < 1e-10:
+		y_axis = idx_prox - origin
+	if not y_axis.is_finite() or y_axis.length_squared() < 1e-10:
 		return Basis.IDENTITY
 	y_axis = y_axis.normalized()
 
-	var v_index: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] - origin
-	var v_pinky: Vector3 = joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL] - origin
-	var z_axis: Vector3 = v_index.cross(v_pinky)
+	var v_index: Vector3 = idx_prox - origin
+	var v_pinky: Vector3 = pnk_prox - origin
+	var z_axis: Vector3 = v_index.cross(v_pinky) if (v_index.is_finite() and v_pinky.is_finite()) else Vector3.ZERO
 	if not is_right:
 		z_axis = -z_axis
 	# Degenerate / collinear knuckles: fall back to any perpendicular axis.
 	z_axis = z_axis - y_axis * z_axis.dot(y_axis)
-	if z_axis.length_squared() < 1e-10:
+	if not z_axis.is_finite() or z_axis.length_squared() < 1e-10:
 		var fallback: Vector3 = Vector3.UP if absf(y_axis.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
 		z_axis = fallback - y_axis * fallback.dot(y_axis)
 	z_axis = z_axis.normalized()

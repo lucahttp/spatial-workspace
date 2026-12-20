@@ -37,7 +37,7 @@ const WEB_SCROLL_STEP_PX := 280
 @export var enable_native_surface: bool = true
 @export var flip_y: bool = false
 @export var auto_load_url: String = ""
-@export var composition_mode: CompositionMode = CompositionMode.HOLE_PUNCH
+@export var composition_mode: CompositionMode = CompositionMode.ALPHA_OVERLAY
 
 var _content_mode: ContentMode = ContentMode.IDLE
 var _target_url: String = ""
@@ -69,6 +69,8 @@ var _web_bridge: Node = null
 var _video_player: VideoStreamPlayer = null
 
 var _header_title_lbl: Label = null
+var _url_edit: LineEdit = null
+var _toolbar_container: HBoxContainer = null
 var _mode_badge_lbl: Label = null
 var _status_body_lbl: RichTextLabel = null
 var _pdf_tex_rect: TextureRect = null
@@ -187,6 +189,7 @@ func _build_fallback_ui(parent: Control) -> void:
 	var toolbar := HBoxContainer.new()
 	toolbar.add_theme_constant_override("separation", 8)
 	vbox.add_child(toolbar)
+	_toolbar_container = toolbar
 
 	var btn_theme: Theme = ThemeHelperScript.make_button_theme(Color(0.86, 0.90, 0.96, 1.0))
 
@@ -241,12 +244,40 @@ func _build_fallback_ui(parent: Control) -> void:
 	toolbar.add_child(_mode_badge_lbl)
 
 	_header_title_lbl = Label.new()
-	_header_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_header_title_lbl.visible = false
 	_header_title_lbl.text = _current_title
-	_header_title_lbl.clip_text = true
-	_header_title_lbl.add_theme_font_size_override("font_size", 17)
-	_header_title_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 1.0))
 	toolbar.add_child(_header_title_lbl)
+
+	_url_edit = LineEdit.new()
+	_url_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_url_edit.custom_minimum_size = Vector2(220, TOOLBAR_BUTTON_MIN_H)
+	_url_edit.placeholder_text = "https://..."
+	_url_edit.text = _target_url
+	_url_edit.add_theme_font_size_override("font_size", 16)
+	_url_edit.text_submitted.connect(func(new_url: String) -> void:
+		var trimmed: String = new_url.strip_edges()
+		if trimmed.is_empty():
+			return
+		if not trimmed.begins_with("http://") and not trimmed.begins_with("https://"):
+			trimmed = "https://" + trimmed
+		load_url(trimmed)
+	)
+	toolbar.add_child(_url_edit)
+
+	var go_btn := Button.new()
+	go_btn.text = "Ir"
+	go_btn.theme = btn_theme
+	go_btn.custom_minimum_size = Vector2(62, TOOLBAR_BUTTON_MIN_H)
+	go_btn.focus_mode = Control.FOCUS_NONE
+	go_btn.pressed.connect(func() -> void:
+		if _url_edit != null:
+			var trimmed: String = _url_edit.text.strip_edges()
+			if not trimmed.is_empty():
+				if not trimmed.begins_with("http://") and not trimmed.begins_with("https://"):
+					trimmed = "https://" + trimmed
+				load_url(trimmed)
+	)
+	toolbar.add_child(go_btn)
 
 	_pin_btn = Button.new()
 	_pin_btn.text = "Fijar"
@@ -342,10 +373,11 @@ func _setup_composition_layer() -> void:
 		return
 	_comp_layer = inst as Node3D
 	_comp_layer.name = "CompositionLayer"
-	_comp_layer.set("quad_size", Vector2(panel_size.x, panel_size.y * 0.86))
-	_comp_layer.position = Vector3(0.0, -panel_size.y * 0.06, 0.004)
+	_comp_layer.set("quad_size", Vector2(panel_size.x * 0.96, panel_size.y * 0.83))
+	_comp_layer.position = Vector3(0.0, -panel_size.y * 0.068, 0.008)
 	_comp_layer.set("use_android_surface", true)
 	_comp_layer.set("android_surface_size", native_surface_size)
+	_comp_layer.visible = visible
 	_comp_has_opacity = _has_named_property(_comp_layer, "opacity")
 	_apply_composition_mode()
 	add_child(_comp_layer)
@@ -379,16 +411,15 @@ func _apply_composition_mode() -> void:
 	if _comp_layer == null:
 		return
 	if composition_mode == CompositionMode.HOLE_PUNCH:
-		# Mode B (recommended): hole punch removes the alpha-fringe artifact and
-		# lets the runtime occlude the quad behind real-world geometry/hands.
 		_comp_layer.set("enable_hole_punch", true)
 		_comp_layer.set("sort_order", -1)
 		_comp_layer.set("alpha_blend", false)
 	else:
-		# Mode A: crisp overlay sorted on top of the passthrough layer.
+		# Opaque crisp overlay sorted cleanly above the frosted glass bezel:
+		# avoids hole-punch black cutouts and passthrough alpha bleed on PICO 4 Ultra.
 		_comp_layer.set("enable_hole_punch", false)
 		_comp_layer.set("sort_order", 1)
-		_comp_layer.set("alpha_blend", true)
+		_comp_layer.set("alpha_blend", false)
 
 
 static func _has_named_property(obj: Object, prop_name: String) -> bool:
@@ -436,6 +467,8 @@ func _attach_native_surface() -> void:
 	var ok_var: Variant = _bridge.call("attachWebView", _surface_id, _android_surface, native_surface_size.x, native_surface_size.y, flip_y)
 	if bool(ok_var):
 		_native_attached = true
+		if _status_body_lbl != null:
+			_status_body_lbl.visible = false
 		_apply_content_mode_native()
 
 
@@ -608,6 +641,8 @@ func _update_toolbar_ui(mode_tag: String, title_text: String, body_bbcode: Strin
 		_mode_badge_lbl.text = mode_tag
 	if _header_title_lbl != null:
 		_header_title_lbl.text = title_text
+	if _url_edit != null and _content_mode == ContentMode.URL and not _target_url.is_empty():
+		_url_edit.text = _target_url
 	if _pdf_controls_row != null:
 		_pdf_controls_row.visible = (_content_mode == ContentMode.PDF)
 	if _video_controls_row != null:
@@ -615,7 +650,8 @@ func _update_toolbar_ui(mode_tag: String, title_text: String, body_bbcode: Strin
 	if _pdf_tex_rect != null:
 		_pdf_tex_rect.visible = (_content_mode == ContentMode.PDF and _pdf_texture != null)
 	if _status_body_lbl != null:
-		_status_body_lbl.visible = not (_content_mode == ContentMode.PDF and _pdf_texture != null)
+		var hide_for_native: bool = _native_attached and (_content_mode == ContentMode.URL or _content_mode == ContentMode.HTML or _content_mode == ContentMode.VIDEO)
+		_status_body_lbl.visible = (not hide_for_native) and not (_content_mode == ContentMode.PDF and _pdf_texture != null)
 		_status_body_lbl.text = body_bbcode
 
 
@@ -895,7 +931,7 @@ func _clear_fallback_media() -> void:
 
 func _release_native_content() -> void:
 	if _bridge != null and _native_attached:
-		_bridge.call("releaseSurface", _surface_id)
+		_bridge.call("detachSurface", _surface_id)
 		_native_attached = false
 	if _bridge != null and not _pdf_id.is_empty():
 		_bridge.call("closePdf", _pdf_id)

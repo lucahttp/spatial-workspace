@@ -183,6 +183,20 @@ if ($LASTEXITCODE -ne 0) {
     throw "adb install fallo con codigo $LASTEXITCODE (prueba -CleanInstall si hay conflicto de firma)"
 }
 
+Write-Host "=== Configurando adb reverse (OpenCode, MCP, OpenSCAD, STT, Spatial AI) ==="
+$ReversePorts = @(4096, 4130, 4120, 8178, 8765)
+$PrevPrefRev = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+foreach ($Port in $ReversePorts) {
+    & $Adb -s $TargetSerial reverse "tcp:$Port" "tcp:$Port" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  adb reverse tcp:$Port -> tcp:$Port OK"
+    } else {
+        Write-Warning "  adb reverse tcp:$Port fallo (no critico)"
+    }
+}
+$ErrorActionPreference = $PrevPrefRev
+
 if (-not $NoLaunch) {
     Write-Host "=== Iniciando Spatial Workspace en PICO ==="
     & $Adb -s $TargetSerial shell am start -n com.spatialworkspace.pico/com.godot.game.GodotAppLauncher

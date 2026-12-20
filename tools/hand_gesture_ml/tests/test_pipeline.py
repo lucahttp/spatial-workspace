@@ -167,6 +167,14 @@ class TestLoaderFormat(unittest.TestCase):
         bad_mean["mean"] = bad_mean["mean"][:7]
         self.assertTrue(verify_weights.validate(bad_mean))
 
+        bad_nan = json.loads(json.dumps(self.payload))
+        bad_nan["mean"][0] = float("nan")
+        self.assertTrue(verify_weights.validate(bad_nan))
+
+        bad_inf = json.loads(json.dumps(self.payload))
+        bad_inf["layers"][0]["weights"][0][0] = float("inf")
+        self.assertTrue(verify_weights.validate(bad_inf))
+
     def test_verify_forward_accuracy(self):
         result = verify_weights.evaluate(self.weights_path, self.csv_path)
         self.assertTrue(result["valid"], result["errors"])

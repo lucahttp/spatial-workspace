@@ -15,6 +15,11 @@ const WEIGHT_CURLS: float = 0.15
 
 @export var templates: Array[XRHandPoseTemplate] = []
 
+# Mirrored copies cached by template instance id to avoid allocating Resources
+# every frame when matching left-hand joints against right-handed templates.
+var _mirror_cache: Dictionary = {}
+var _mirror_cache_count: int = -1
+
 
 ## Adds a template, replacing any existing one with the same name.
 ## Returns false when the template is null or unnamed.
@@ -23,6 +28,8 @@ func add_template(template: XRHandPoseTemplate) -> bool:
 		return false
 	if template.template_name.strip_edges().is_empty():
 		return false
+	_mirror_cache.clear()
+	_mirror_cache_count = -1
 	for i in range(templates.size()):
 		if templates[i] != null and templates[i].template_name == template.template_name:
 			templates[i] = template
@@ -60,7 +67,11 @@ func save_to_file(path: String) -> Error:
 		return ERR_INVALID_PARAMETER
 	var dir_path: String = path.get_base_dir()
 	if not dir_path.is_empty():
-		DirAccess.make_dir_recursive_absolute(dir_path)
+		var abs_dir: String = ProjectSettings.globalize_path(dir_path)
+		if not DirAccess.dir_exists_absolute(abs_dir):
+			var mk_err: Error = DirAccess.make_dir_recursive_absolute(abs_dir)
+			if mk_err != OK:
+				return mk_err
 	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		return FileAccess.get_open_error()
@@ -86,7 +97,11 @@ func load_from_file(path: String) -> Error:
 	if not (parsed is Dictionary):
 		return ERR_PARSE_ERROR
 	var data: Dictionary = parsed
-	if int(data.get("version", 0)) != LIBRARY_VERSION:
+	var version_var: Variant = data.get("version", null)
+	if not (version_var is int or version_var is float):
+		return ERR_INVALID_DATA
+	var version_num: float = float(version_var)
+	if not is_finite(version_num) or version_num != float(LIBRARY_VERSION):
 		return ERR_INVALID_DATA
 	var list_var: Variant = data.get("templates", null)
 	if not (list_var is Array):
@@ -101,8 +116,17 @@ func load_from_file(path: String) -> Error:
 		var template: XRHandPoseTemplate = XRHandPoseTemplate.from_dict(item)
 		if template == null:
 			continue
-		loaded.append(template)
+		var replaced: bool = false
+		for j in range(loaded.size()):
+			if loaded[j].template_name == template.template_name:
+				loaded[j] = template
+				replaced = true
+				break
+		if not replaced:
+			loaded.append(template)
 	templates = loaded
+	_mirror_cache.clear()
+	_mirror_cache_count = -1
 	return OK
 
 
@@ -162,6 +186,9 @@ func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", 
 	var second_diff: float = INF
 	var incumbent_diff: float = INF
 	var incumbent_usable: bool = false
+	if _mirror_cache_count != templates.size():
+		_mirror_cache.clear()
+		_mirror_cache_count = templates.size()
 
 	for i in range(templates.size()):
 		var template: XRHandPoseTemplate = templates[i]
@@ -172,7 +199,12 @@ func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", 
 		if template_hand != "any" and template_hand != hand:
 			if not template.mirror_allowed:
 				continue
-			candidate = template.mirrored()
+			var template_id: int = template.get_instance_id()
+			var cached_mirror: XRHandPoseTemplate = _mirror_cache.get(template_id) as XRHandPoseTemplate
+			if cached_mirror == null:
+				cached_mirror = template.mirrored()
+				_mirror_cache[template_id] = cached_mirror
+			candidate = cached_mirror
 		var diff: float = compute_difference(probe, candidate)
 		if not is_finite(diff):
 			continue
@@ -194,7 +226,7 @@ func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", 
 	var chosen_name: String = best_name
 	var chosen_diff: float = best_diff
 	var other_name: String = second_name
-	if incumbent_usable and incumbent_diff - stabilizer < best_diff:
+	if incumbent_usable and incumbent != best_name and incumbent_diff - stabilizer < best_diff:
 		chosen_name = incumbent
 		chosen_diff = incumbent_diff
 		other_name = best_name

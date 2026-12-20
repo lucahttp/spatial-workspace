@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://scripts/ui/spatial_volume_root.gd"
 ## Spline-Inspired Tech Reactive 3D Orb for Godot VR.
 ##
 ## Recreates the iconic tech orb from the Spline tutorial by Vlad Kolokolnikov:
@@ -23,6 +23,7 @@ enum State {
 	COMPOSING,
 	WEAVING,
 	SHAPING,
+	MUTED,
 }
 
 const STATE_NAMES := {
@@ -35,6 +36,7 @@ const STATE_NAMES := {
 	State.COMPOSING: "composing",
 	State.WEAVING: "weaving",
 	State.SHAPING: "shaping",
+	State.MUTED: "muted",
 }
 
 const STATE_LOOK := {
@@ -101,6 +103,14 @@ const STATE_LOOK := {
 		"speed": 1.0,
 		"spread": 1.05,
 	},
+	State.MUTED: {
+		"color": Color(0.84, 0.44, 0.46), # Calm muted coral
+		"rim": Color(0.68, 0.74, 0.82), # Quiet slate rim
+		"energy": 0.30,
+		"speed": 0.12,
+		"spread": 0.82,
+		"pulse_amp": 0.35, # Lower pulse amplitude: calm, restrained motion
+	},
 }
 
 const CLONE_COUNT := 72
@@ -165,7 +175,9 @@ var _target_rim := Color(0.96, 0.98, 1.0)
 var _target_energy := 0.65
 var _target_speed := 0.35
 var _target_spread := 1.0
+var _target_pulse_amp := 1.0
 var _pulse := 0.0
+var _mic_muted := false
 
 # Interaction state
 var _proximity := 0.0
@@ -194,6 +206,28 @@ var _voice_was_playing: bool = false
 ## Creates an organic fluid radial deformation and luminous bloom inspired by Bloub.
 func set_voice_level(level: float) -> void:
 	_voice_energy = lerpf(_voice_energy, clampf(level, 0.0, 1.0), 0.45)
+
+
+## Toggles the calm muted presentation (coral/slate accent, lower pulse).
+## Muted switches the orb to State.MUTED; unmuted restores BREATHING only when
+## the orb is currently in State.MUTED, leaving any other cognitive state alone.
+func set_mic_muted(muted: bool) -> void:
+	_mic_muted = muted
+	if muted:
+		if state != State.MUTED:
+			set_state(State.MUTED)
+		else:
+			_apply_state(State.MUTED, false)
+			_refresh_state_label()
+	else:
+		if state == State.MUTED:
+			set_state(State.BREATHING)
+		else:
+			_refresh_state_label()
+
+
+func is_mic_muted() -> bool:
+	return _mic_muted
 
 
 func _ready() -> void:
@@ -273,46 +307,17 @@ func _setup_nodes() -> void:
 
 
 func _setup_grab_bar() -> void:
-	_grab_bar_root = get_node_or_null("GrabBar") as Node3D
-	if _grab_bar_root == null:
-		_grab_bar_root = Node3D.new()
-		_grab_bar_root.name = "GrabBar"
-		_grab_bar_root.position = Vector3(0.0, GRAB_BAR_OFFSET_Y, 0.0)
-		add_child(_grab_bar_root)
-
-	_grab_bar_mesh = _grab_bar_root.get_node_or_null("GrabBarPill") as MeshInstance3D
-	if _grab_bar_mesh == null:
-		_grab_bar_mesh = MeshInstance3D.new()
-		_grab_bar_mesh.name = "GrabBarPill"
-		var pill := CapsuleMesh.new()
-		pill.radius = 0.0055
-		pill.height = GRAB_BAR_WIDTH
-		pill.radial_segments = 12
-		pill.rings = 4
-		_grab_bar_mesh.mesh = pill
-		_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
-		_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_grab_bar_mat = StandardMaterial3D.new()
-		_grab_bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_grab_bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_grab_bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_grab_bar_mat.albedo_color = Color(0.95, 0.96, 0.98, 0.56)
-		_grab_bar_mesh.material_override = _grab_bar_mat
-		_grab_bar_root.add_child(_grab_bar_mesh)
-
-	_grab_bar_area = _grab_bar_root.get_node_or_null("GrabBarCollider") as Area3D
-	if _grab_bar_area == null:
-		_grab_bar_area = Area3D.new()
-		_grab_bar_area.name = "GrabBarCollider"
-		_grab_bar_area.collision_layer = 2
-		_grab_bar_area.collision_mask = 0
-		_grab_bar_area.monitorable = true
-		var shape := CollisionShape3D.new()
-		var box := BoxShape3D.new()
-		box.size = Vector3(0.17, 0.058, 0.055)
-		shape.shape = box
-		_grab_bar_area.add_child(shape)
-		_grab_bar_root.add_child(_grab_bar_area)
+	var existing := get_node_or_null("GrabBar") as Node3D
+	if existing != null:
+		existing.queue_free()
+	var chrome := get_surface_chrome()
+	chrome.attach(self, Vector3(0.0, GRAB_BAR_OFFSET_Y, 0.0), GRAB_BAR_WIDTH, 0.17, false, 0.0055, 0.042)
+	chrome.half_width = 0.085
+	_grab_bar_root = chrome.root
+	_grab_bar_root.name = "GrabBar"
+	_grab_bar_mesh = chrome.grab_bar_mesh
+	_grab_bar_mat = chrome.grab_bar_mat
+	_grab_bar_area = chrome.grab_bar_area
 
 
 func _setup_voice_player() -> void:
@@ -645,7 +650,8 @@ func _update_visuals(delta: float) -> void:
 		_visuals.basis = Basis(q_cur.slerp(Quaternion.IDENTITY, minf(delta * 3.0, 1.0)))
 
 	# 2. Concentric Projected Rings & Gyro Rotation
-	var breathe := 1.0 + sin(_pulse * 2.5) * 0.05 + _proximity * 0.12
+	var pulse_amp: float = clampf(_target_pulse_amp, 0.0, 1.5)
+	var breathe := 1.0 + sin(_pulse * 2.5) * 0.05 * pulse_amp + _proximity * 0.12
 	if _projected_rings != null:
 		_projected_rings.rotate_y(delta * 0.45 * (1.0 + _proximity * 1.5))
 		_projected_rings.scale = Vector3.ONE * breathe * _bounce_scale
@@ -688,13 +694,14 @@ func _update_cloner(delta: float) -> void:
 		return
 
 	var mm := _cloner.multimesh
-	var breathe_wave := sin(_pulse * 2.8) * 0.003
+	var pulse_amp: float = clampf(_target_pulse_amp, 0.0, 1.5)
+	var breathe_wave := sin(_pulse * 2.8) * 0.003 * pulse_amp
 	var voice_swell := _voice_energy * 0.024
 	var total_spread := _target_spread * (1.0 + _proximity * 0.5)
 
 	for i in range(CLONE_COUNT):
 		var dir := _base_dirs[i]
-		var harmonic := sin(_pulse * 2.2 + float(i) * 0.4) * (0.0035 + _voice_energy * 0.008)
+		var harmonic := sin(_pulse * 2.2 + float(i) * 0.4) * (0.0035 + _voice_energy * 0.008) * pulse_amp
 
 		# Localized distance bloom from the pointer
 		var base_pos := dir * BASE_CLONE_RADIUS
@@ -773,33 +780,7 @@ func _update_grab_bar_facing(delta: float) -> void:
 
 
 func _hit_on_grab_bar(hand: int) -> Dictionary:
-	if _grab_bar_root == null or _xr == null:
-		return {}
-	if _xr.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			var local_tip := _grab_bar_root.to_local(tip_pos)
-			if absf(local_tip.x) <= 0.095 and absf(local_tip.y) <= 0.036 and absf(local_tip.z) <= 0.045:
-				return {"position": tip_pos, "direct": true}
-	if _xr.has_method("get_hand_grab_point"):
-		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
-		if bool(grab_info.get("active", false)):
-			var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			var local_g := _grab_bar_root.to_local(g_pos)
-			if absf(local_g.x) <= 0.095 and absf(local_g.y) <= 0.036 and absf(local_g.z) <= 0.045:
-				return {"position": g_pos, "direct": true}
-	if _grab_bar_area != null and get_world_3d() != null:
-		var origin := _xr.get_aim_origin(hand)
-		var dir := _xr.get_aim_direction(hand)
-		if dir.length_squared() > 0.0001:
-			var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
-			q.collide_with_areas = true
-			q.collide_with_bodies = false
-			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-			if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
-				return {"position": hit["position"] as Vector3, "direct": false}
-	return {}
+	return get_surface_chrome().hit_grab_bar(_xr, hand, self, false, 0.010, 0.036, 0.045)
 
 
 func _begin_orb_drag(hand: int, hit_pos: Vector3, direct: bool, via_pinch: bool, tree: SceneTree) -> void:
@@ -976,23 +957,33 @@ func set_state(new_state: State) -> void:
 		return
 	state = new_state
 	_apply_state(new_state, false)
-	# Trigger elastic spring recoil on state transition
-	_bounce_velocity = -1.9
+	# Trigger elastic spring recoil on state transition (gentler when muting)
+	_bounce_velocity = -0.9 if new_state == State.MUTED else -1.9
 	state_changed.emit(int(state), get_state_name())
+	_refresh_state_label()
+
+
+func _state_label_text(for_state: State) -> String:
+	match for_state:
+		State.LISTENING:
+			return "Escuchando"
+		State.WORKING:
+			return "Pensando"
+		State.SOLVING:
+			return "Resolviendo"
+		State.COMPOSING:
+			return "Hablando"
+		State.CONNECTING:
+			return "Conectando"
+		State.MUTED:
+			return "MIC OFF"
+		_:
+			return "Orbe"
+
+
+func _refresh_state_label() -> void:
 	if _affordance != null and _affordance.has_method("set_label"):
-		var label_str := "Orbe"
-		match state:
-			State.LISTENING:
-				label_str = "Escuchando"
-			State.WORKING:
-				label_str = "Pensando"
-			State.SOLVING:
-				label_str = "Resolviendo"
-			State.COMPOSING:
-				label_str = "Hablando"
-			State.CONNECTING:
-				label_str = "Conectando"
-		_affordance.set_label(label_str)
+		_affordance.set_label(_state_label_text(state))
 
 
 func get_state_name() -> String:
@@ -1006,6 +997,7 @@ func _apply_state(target: State, immediate: bool) -> void:
 	_target_energy = float(look.get("energy", 0.65))
 	_target_speed = float(look.get("speed", 0.35))
 	_target_spread = float(look.get("spread", 1.0))
+	_target_pulse_amp = float(look.get("pulse_amp", 1.0))
 
 	if _affordance != null and _affordance.has_method("set_accent"):
 		_affordance.set_accent(_target_color)

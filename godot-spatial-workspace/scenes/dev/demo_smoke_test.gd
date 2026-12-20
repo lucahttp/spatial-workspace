@@ -717,13 +717,9 @@ func _run_checks() -> void:
 			gmenu.call("set_menu_open", true, Transform3D.IDENTITY)
 			_assert(bool(gmenu.call("is_menu_open")), "HandGaugeMenu3D should open")
 			_assert(g_col != null and g_col.collision_layer == 2, "Open HandGaugeMenu3D collider must have collision_layer=2")
-			var page0_keys: Array = gmenu.call("get_active_gauge_keys")
-			_assert(page0_keys.size() == 4, "HandGaugeMenu3D page 0 should have 4 active gauges")
-			gmenu.call("next_page")
-			var page1_keys: Array = gmenu.call("get_active_gauge_keys")
-			_assert(not page1_keys.is_empty() and page1_keys[0] != page0_keys[0], "HandGaugeMenu3D next_page() should switch active gauge keys")
-			gmenu.call("prev_page")
-			_assert(gmenu.call("get_active_gauge_keys") == page0_keys, "HandGaugeMenu3D prev_page() should restore page 0 keys")
+			_assert(gmenu.has_signal("undo_requested") and gmenu.has_signal("redo_requested"), "Right-hand History Dock must expose undo/redo signals")
+			_assert(gmenu.has_method("update_history_view"), "Right-hand History Dock must expose update_history_view")
+			gmenu.call("update_history_view", 2, 1, [{"actor": "opencode_mcp", "label": "Abrir Browser", "stack": "undo"}])
 			gmenu.call("set_pinned", true)
 			gmenu.call("set_menu_open", false, Transform3D.IDENTITY)
 			_assert(bool(gmenu.call("is_menu_open")), "Pinned HandGaugeMenu3D must stay open across set_menu_open(false)")
@@ -731,9 +727,7 @@ func _run_checks() -> void:
 			gmenu.call("set_menu_open", false, Transform3D.IDENTITY, true)
 			_assert(not bool(gmenu.call("is_menu_open")) and g_col.collision_layer == 0, "Force-closed HandGaugeMenu3D must close and disable collider")
 
-			# Sensor Lab access from the right-hand menu (HandGaugeMenu3D)
-			var sensor_btn: Button = gmenu.call("get_sensor_lab_button") as Button
-			_assert(sensor_btn != null and sensor_btn.text.contains("Sensores"), "HandGaugeMenu3D must expose the 🔬 Sensores button")
+			# Sensor Lab access on demand (no radial dials on right hand)
 			var lab_panel: Node3D = coord.call("get_sensor_lab_panel") as Node3D
 			_assert(lab_panel != null and is_instance_valid(lab_panel), "Workspace must create SensorLabPanel3D on demand")
 			if lab_panel != null:

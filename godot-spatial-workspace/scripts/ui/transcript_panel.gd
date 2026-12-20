@@ -21,8 +21,23 @@ signal live_barge_in_requested()
 signal live_tool_call_requested(call_id: String, tool_name: String, arguments: Dictionary)
 signal live_user_transcript_received(text: String)
 signal live_connection_changed(connected: bool)
+signal stt_transcription_requested(wav_bytes: PackedByteArray)
 
 const THEME := preload("res://assets/themes/vaporwave_sunset.tres")
+const STT_CLIENT_RESULT_SIGNALS: Array[String] = [
+	"transcription_completed",
+	"transcription_received",
+	"text_transcribed",
+	"stt_result",
+]
+const STT_CLIENT_ERROR_SIGNALS: Array[String] = [
+	"transcription_failed",
+	"transcription_error",
+]
+const STT_CLIENT_READY_SIGNAL := "transcription_ready"
+## Cap local utterance PCM buffer at 20 s of mono 16-bit 24 kHz audio.
+const MAX_STT_PCM_BYTES := 24000 * 2 * 20
+const MIC_MUTED_TINT := Color(0.84, 0.44, 0.46, 1.0)
 const LiveModelManagerScript := preload("res://scripts/ai/live_model_manager.gd")
 const RealtimeOrchestratorScript := preload("res://scripts/ai/realtime_agent_orchestrator.gd")
 const AudioCaptureServiceScript := preload("res://scripts/audio/audio_capture_service.gd")
@@ -92,6 +107,9 @@ var _orchestrator: RealtimeOrchestratorScript
 var _audio_capture: AudioCaptureServiceScript
 var _gpt_live: GptLiveClientScript
 var _mic_active := true
+var _stt_client: Node = null
+var _stt_pcm_buffer: PackedByteArray = PackedByteArray()
+var _stt_transcribing: bool = false
 var _eq_bars: Array[ColorRect] = []
 var _time := 0.0
 var _is_speaking := false
@@ -124,6 +142,7 @@ func _ready() -> void:
 	_prevent_virtual_keyboard_hijack()
 	_connect_signals()
 	_connect_orchestrator()
+	_update_mic_button_visual()
 	_refresh_all_ui()
 	_fetch_remote_models(_model_manager.current_provider)
 
@@ -237,6 +256,10 @@ func _on_speech_detected() -> void:
 		return
 	if _gpt_live != null and (_gpt_live.is_live_connected() or _gpt_live.is_live_connecting()):
 		return
+	# Not on GPT Live: capture this utterance locally for STT transcription.
+	_stt_pcm_buffer.clear()
+	if _audio_capture != null:
+		_audio_capture.set_pcm_streaming(true)
 	if _orchestrator.state == _orchestrator.State.IDLE:
 		_orchestrator.trigger_wake_word("Voz detectada en hardware")
 		SpatialAudioScript.play_listening_start(get_tree())
@@ -247,8 +270,20 @@ func _on_speech_finished() -> void:
 		return
 	if _gpt_live != null and (_gpt_live.is_live_connected() or _gpt_live.is_live_connecting()):
 		return
-	if _orchestrator.state == _orchestrator.State.LISTENING:
-		_orchestrator.submit_user_utterance("Comando por voz capturado en el espacio")
+	var wav_bytes: PackedByteArray = _consume_stt_wav_bytes()
+	_sync_pcm_streaming()
+	if _orchestrator != null and _orchestrator.state != _orchestrator.State.IDLE and _orchestrator.state != _orchestrator.State.LISTENING:
+		return
+	var has_listener: bool = not stt_transcription_requested.get_connections().is_empty()
+	var client_ready: bool = _can_invoke_stt_client()
+	if not has_listener and not client_ready:
+		_show_stt_fallback_notice()
+		return
+	_begin_stt_transcribing()
+	if has_listener:
+		stt_transcription_requested.emit(wav_bytes)
+	if client_ready:
+		_invoke_stt_client(wav_bytes)
 
 
 func _on_pcm_chunk_captured(pcm16_24khz: PackedByteArray) -> void:
@@ -256,6 +291,16 @@ func _on_pcm_chunk_captured(pcm16_24khz: PackedByteArray) -> void:
 		return
 	if _gpt_live.is_live_connected():
 		_gpt_live.send_pcm_chunk(pcm16_24khz)
+		_stt_pcm_buffer.clear()
+		return
+	if pcm16_24khz.is_empty():
+		return
+	_stt_pcm_buffer.append_array(pcm16_24khz)
+	if _stt_pcm_buffer.size() > MAX_STT_PCM_BYTES:
+		var overflow: int = _stt_pcm_buffer.size() - MAX_STT_PCM_BYTES
+		if overflow % 2 != 0:
+			overflow += 1
+		_stt_pcm_buffer = _stt_pcm_buffer.slice(overflow)
 
 
 func _on_gpt_live_connection_changed(connected: bool, status_text: String) -> void:
@@ -263,6 +308,7 @@ func _on_gpt_live_connection_changed(connected: bool, status_text: String) -> vo
 		_audio_capture.set_pcm_streaming(connected and _mic_active)
 	if not connected:
 		_is_speaking = false
+		_stt_pcm_buffer.clear()
 	if _orb_state_label != null:
 		_orb_state_label.text = "Conectado" if connected else "Listo"
 	if _start_button != null:
@@ -345,12 +391,7 @@ func _connect_signals() -> void:
 
 	if _voice_mic_btn != null:
 		_voice_mic_btn.toggled.connect(func(active: bool) -> void:
-			_mic_active = active
-			if _audio_capture != null:
-				_audio_capture.set_active(active)
-				if _gpt_live != null:
-					_audio_capture.set_pcm_streaming(active and _gpt_live.is_live_connected())
-			_voice_mic_btn.text = "Mic" if active else "Mic off"
+			set_mic_muted(not active)
 		)
 
 	# Start Button
@@ -1079,6 +1120,213 @@ func get_orchestrator() -> RealtimeOrchestratorScript:
 
 func get_gpt_live_client() -> GptLiveClientScript:
 	return _gpt_live
+
+
+# --- Mic mute + STT transcription hooks -------------------------------------
+
+## Mutes / unmutes the hardware microphone without tearing down GptLiveClient.
+## Updates _mic_active, toggles AudioCaptureService activity and PCM streaming,
+## refreshes the header mic button and emits mic_toggled(active).
+func set_mic_muted(muted: bool) -> void:
+	_mic_active = not muted
+	if _audio_capture != null:
+		_audio_capture.set_active(not muted)
+		var live_connected: bool = _gpt_live != null and _gpt_live.is_live_connected()
+		_audio_capture.set_pcm_streaming((not muted) and live_connected)
+	if muted:
+		_stt_pcm_buffer.clear()
+	_update_mic_button_visual()
+	mic_toggled.emit(_mic_active)
+
+
+## Flips the mic mute state and returns the new muted value (true = muted).
+func toggle_mic_mute() -> bool:
+	var new_muted: bool = not is_mic_muted()
+	set_mic_muted(new_muted)
+	return new_muted
+
+
+func is_mic_muted() -> bool:
+	return not _mic_active
+
+
+## True while an STT request is waiting for submit_transcribed_text().
+func is_transcribing() -> bool:
+	return _stt_transcribing
+
+
+func _update_mic_button_visual() -> void:
+	if _voice_mic_btn == null:
+		return
+	_voice_mic_btn.set_pressed_no_signal(_mic_active)
+	_voice_mic_btn.text = "Mic" if _mic_active else "Mic off"
+	_voice_mic_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if _mic_active else MIC_MUTED_TINT
+
+
+## Binds an optional STT client node (e.g. SpatialSttClient). Supported request
+## methods: transcribe(wav), transcribe_wav(wav) or request_transcription(wav).
+## Result signals (transcription_ready(text, tier, latency_ms) plus the 1-arg
+## names in STT_CLIENT_RESULT_SIGNALS) route to submit_transcribed_text();
+## error signals in STT_CLIENT_ERROR_SIGNALS clear the "Transcribiendo..."
+## status and log a notice.
+func set_stt_client(client: Node) -> void:
+	if _stt_client != null and is_instance_valid(_stt_client):
+		for sig_name in STT_CLIENT_RESULT_SIGNALS:
+			if _stt_client.has_signal(sig_name) and _stt_client.is_connected(sig_name, _on_stt_client_result):
+				_stt_client.disconnect(sig_name, _on_stt_client_result)
+		if _stt_client.has_signal(STT_CLIENT_READY_SIGNAL) and _stt_client.is_connected(STT_CLIENT_READY_SIGNAL, _on_stt_client_transcription_ready):
+			_stt_client.disconnect(STT_CLIENT_READY_SIGNAL, _on_stt_client_transcription_ready)
+		for sig_name in STT_CLIENT_ERROR_SIGNALS:
+			if _stt_client.has_signal(sig_name) and _stt_client.is_connected(sig_name, _on_stt_client_failed):
+				_stt_client.disconnect(sig_name, _on_stt_client_failed)
+	_stt_client = client
+	if _stt_client == null or not is_instance_valid(_stt_client):
+		_stt_client = null
+		return
+	for sig_name in STT_CLIENT_RESULT_SIGNALS:
+		if _stt_client.has_signal(sig_name) and not _stt_client.is_connected(sig_name, _on_stt_client_result):
+			_stt_client.connect(sig_name, _on_stt_client_result)
+	if _stt_client.has_signal(STT_CLIENT_READY_SIGNAL) and not _stt_client.is_connected(STT_CLIENT_READY_SIGNAL, _on_stt_client_transcription_ready):
+		_stt_client.connect(STT_CLIENT_READY_SIGNAL, _on_stt_client_transcription_ready)
+	for sig_name in STT_CLIENT_ERROR_SIGNALS:
+		if _stt_client.has_signal(sig_name) and not _stt_client.is_connected(sig_name, _on_stt_client_failed):
+			_stt_client.connect(sig_name, _on_stt_client_failed)
+
+
+## Delivers the real ES/EN transcription for the last finished utterance.
+func submit_transcribed_text(text: String) -> void:
+	var cleaned: String = text.strip_edges()
+	_finish_stt_status()
+	if cleaned.is_empty():
+		_on_message_logged("STT", "Transcripción vacía · no se pudo entender el audio", "#94a3b8")
+		return
+	_submit_or_send_text(cleaned)
+
+
+func _sync_pcm_streaming() -> void:
+	if _audio_capture == null:
+		return
+	var live_connected: bool = _gpt_live != null and _gpt_live.is_live_connected()
+	_audio_capture.set_pcm_streaming(_mic_active and live_connected)
+
+
+func _can_invoke_stt_client() -> bool:
+	if _stt_client == null or not is_instance_valid(_stt_client):
+		return false
+	return (
+		_stt_client.has_method("transcribe")
+		or _stt_client.has_method("transcribe_wav")
+		or _stt_client.has_method("request_transcription")
+	)
+
+
+func _invoke_stt_client(wav_bytes: PackedByteArray) -> void:
+	if _stt_client == null or not is_instance_valid(_stt_client):
+		return
+	if _stt_client.has_method("transcribe"):
+		var res_v: Variant = _stt_client.call("transcribe", wav_bytes)
+		if res_v is String and not String(res_v).strip_edges().is_empty():
+			submit_transcribed_text.call_deferred(String(res_v))
+	elif _stt_client.has_method("transcribe_wav"):
+		var res_w: Variant = _stt_client.call("transcribe_wav", wav_bytes)
+		if res_w is String and not String(res_w).strip_edges().is_empty():
+			submit_transcribed_text.call_deferred(String(res_w))
+	elif _stt_client.has_method("request_transcription"):
+		_stt_client.call("request_transcription", wav_bytes)
+
+
+func _on_stt_client_transcription_ready(text: String, _tier: String = "", _latency_ms: int = 0) -> void:
+	submit_transcribed_text(text)
+
+
+func _on_stt_client_result(payload: Variant = "") -> void:
+	var text: String = ""
+	if payload is String:
+		text = String(payload)
+	elif payload is StringName:
+		text = String(payload)
+	elif payload is Dictionary:
+		var d: Dictionary = payload as Dictionary
+		text = str(d.get("text", d.get("transcript", d.get("transcription", ""))))
+	submit_transcribed_text(text)
+
+
+func _on_stt_client_failed(message: Variant = "") -> void:
+	_finish_stt_status()
+	var msg: String = str(message).strip_edges()
+	if msg.is_empty() or msg == "<null>":
+		msg = "no se pudo transcribir el audio"
+	elif msg == "empty_audio":
+		msg = "no se capturó audio del micrófono"
+	elif msg == "busy":
+		msg = "ya hay una transcripción en curso"
+	_on_message_logged("STT", "Error de transcripción: %s" % msg, "#94a3b8")
+
+
+func _begin_stt_transcribing() -> void:
+	_stt_transcribing = true
+	if _orb_state_label != null:
+		_orb_state_label.text = "Transcribiendo..."
+	if _pipeline_breadcrumb != null:
+		_pipeline_breadcrumb.text = "Transcribiendo..."
+	_on_message_logged("STT", "Transcribiendo...", "#94a3b8")
+
+
+func _finish_stt_status() -> void:
+	_stt_transcribing = false
+	if _pipeline_breadcrumb != null:
+		_pipeline_breadcrumb.text = "Voz"
+	var live_on: bool = _gpt_live != null and _gpt_live.is_live_connected()
+	if _orb_state_label != null:
+		_orb_state_label.text = "Conectado" if live_on else "Listo"
+
+
+func _show_stt_fallback_notice() -> void:
+	_stt_transcribing = false
+	if _pipeline_breadcrumb != null:
+		_pipeline_breadcrumb.text = "Voz (sin STT)"
+	if _orb_state_label != null:
+		_orb_state_label.text = "Listo"
+	_on_message_logged("STT", "Transcripción no disponible: no hay cliente STT vinculado", "#94a3b8")
+
+
+func _consume_stt_wav_bytes() -> PackedByteArray:
+	var pcm: PackedByteArray = _stt_pcm_buffer
+	_stt_pcm_buffer = PackedByteArray()
+	if pcm.size() % 2 != 0:
+		pcm = pcm.slice(0, pcm.size() - 1)
+	return _pcm16_to_wav(pcm, 24000, 1, 16)
+
+
+## Wraps mono PCM16 little-endian bytes into a RIFF/WAVE container for STT.
+static func _pcm16_to_wav(
+	pcm: PackedByteArray,
+	sample_rate: int = 24000,
+	channels: int = 1,
+	bits_per_sample: int = 16
+) -> PackedByteArray:
+	var data: PackedByteArray = pcm
+	if data.size() % 2 != 0:
+		data = data.slice(0, data.size() - 1)
+	var data_len: int = data.size()
+	var block_align: int = channels * 2
+	var byte_rate: int = sample_rate * block_align
+	var header := PackedByteArray()
+	header.resize(44)
+	header.encode_u32(0, 0x46464952) # "RIFF"
+	header.encode_u32(4, 36 + data_len)
+	header.encode_u32(8, 0x45564157) # "WAVE"
+	header.encode_u32(12, 0x20746d66) # "fmt "
+	header.encode_u32(16, 16)
+	header.encode_u16(20, 1) # PCM format
+	header.encode_u16(22, channels)
+	header.encode_u32(24, sample_rate)
+	header.encode_u32(28, byte_rate)
+	header.encode_u16(32, block_align)
+	header.encode_u16(34, bits_per_sample)
+	header.encode_u32(36, 0x61746164) # "data"
+	header.encode_u32(40, data_len)
+	return header + data
 
 
 ## Toggles a real OpenAI GPT Live WebSocket session when an OPENAI_API_KEY is available,

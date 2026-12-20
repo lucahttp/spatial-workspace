@@ -1597,6 +1597,13 @@ func arrange_workspace(mode: String, params: Dictionary = {}, camera: Camera3D =
 	var right: Vector3 = basis.x
 	var visible: Array[Dictionary] = _visible_entries(registry)
 	var affected: Array[String] = []
+	var arrange_ids: Array[String] = []
+	for ent_pre: Dictionary in visible:
+		var id_pre: String = str(ent_pre.get("id", ""))
+		if not id_pre.is_empty():
+			arrange_ids.append(id_pre)
+	if not arrange_ids.is_empty():
+		_push_undo(arrange_ids, registry)
 	if mode_norm == "arc":
 		var count: int = visible.size()
 		if count == 0:

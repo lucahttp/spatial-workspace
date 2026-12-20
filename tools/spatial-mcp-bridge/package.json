@@ -1,0 +1,16 @@
+{
+  "name": "spatial-mcp-bridge",
+  "version": "1.0.0",
+  "description": "Dual-interface MCP Streamable-HTTP (:4130/mcp) + Godot WebSocket (/ws/godot) bridge for the Spatial Workspace XR.",
+  "type": "module",
+  "private": true,
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test_bridge.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {}
+}

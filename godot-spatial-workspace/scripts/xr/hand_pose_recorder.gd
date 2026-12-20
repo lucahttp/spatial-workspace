@@ -52,7 +52,8 @@ func capture_from_joints(joints: Array[Vector3], is_right: bool, template_name: 
 		return null
 	if library == null:
 		library = XRHandPoseLibrary.new()
-	library.add_template(template)
+	if not library.add_template(template):
+		return null
 	if save:
 		save_library()
 	pose_captured.emit(template)
@@ -68,7 +69,7 @@ func capture_hand_from_tracker(hand_name: String, template_name: String, save: b
 	var joints: Array[Vector3] = []
 	joints.resize(XRHandPoseTemplate.JOINT_COUNT)
 	for i in range(XRHandPoseTemplate.JOINT_COUNT):
-		var joint_transform: Transform3D = tracker.get_hand_joint_transform(i as XRHandTracker.Joint)
+		var joint_transform: Transform3D = tracker.get_hand_joint_transform(i)
 		joints[i] = joint_transform.origin
 	return capture_from_joints(joints, hand_name == "right", template_name, save)
 
@@ -81,6 +82,8 @@ static func _has_hand_data(hand_name: String) -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	if capture_action.is_empty() or Engine.is_editor_hint():
 		return
+	if not InputMap.has_action(capture_action):
+		return
 	if not event.is_action_pressed(capture_action):
 		return
 	_capture_both_hands()
@@ -89,7 +92,12 @@ func _unhandled_input(event: InputEvent) -> void:
 ## Waits one frame (so the joints are from the capture frame) and records every
 ## tracked hand. When both hands are tracked the right one is suffixed "_r".
 func _capture_both_hands() -> void:
-	await get_tree().process_frame
+	var tree := get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	if not is_inside_tree():
+		return
 	var left_ready: bool = _has_hand_data("left")
 	var right_ready: bool = _has_hand_data("right")
 	if not left_ready and not right_ready:

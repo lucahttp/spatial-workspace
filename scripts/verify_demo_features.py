@@ -633,15 +633,6 @@ def check_suite2_godot_contracts() -> None:
             "const RULE_SPECS",
             "const SETTING_SPECS",
             "const PRESETS",
-            '"dominant_hand"',
-            '"one_handed_mode"',
-            '"targeting_priority"',
-            '"mesh_scan_query_ms"',
-            '"mesh_auto_freeze_sec"',
-            '"pinch_release_debounce_ms"',
-            '"snap_capture_cm"',
-            '"snap_detach_cm"',
-            '"web_composition_mode"',
             "get_rule",
             "get_rule_float",
             "get_rule_bool",
@@ -651,6 +642,40 @@ def check_suite2_godot_contracts() -> None:
             "apply_live_json_patch",
             "poll_external_live_json",
             "parse_and_apply_voice_command",
+        ],
+        "scripts/xr/settings_schema.gd": [
+            "const RULE_SPECS",
+            "const SETTING_SPECS",
+            "const PRESETS",
+            '"dominant_hand"',
+            '"one_handed_mode"',
+            '"targeting_priority"',
+            '"mesh_scan_query_ms"',
+            '"mesh_auto_freeze_sec"',
+            '"pinch_release_debounce_ms"',
+            '"snap_capture_cm"',
+            '"snap_detach_cm"',
+            '"web_composition_mode"',
+            '"pinch_aim_latch_enabled"',
+            '"indirect_aim_mode"',
+            '"microgestures_enabled"',
+            '"orbit_shell_windows"',
+            '"spatial_ai_tier"',
+            '"spatial_lan_url"',
+            '"pose_library_enabled"',
+            '"body_poses_enabled"',
+            "get_spec",
+            "coerce_value",
+            "values_differ",
+        ],
+        "scripts/xr/voice_command_parser.gd": [
+            "normalize_text",
+            "looks_like_settings_command",
+            "parse_and_apply_voice_command",
+            "_try_xr_rule_phrase",
+            "_rule_phrase_result",
+            "_rule_phrase_numeric",
+            "_extract_url_token",
         ],
         "scripts/workspace/workspace.gd": [
             "get_scene_registry",
@@ -861,17 +886,128 @@ def check_suite2_godot_contracts() -> None:
             "_play_stream",
         ],
         "scripts/xr/spatial_settings_manager.gd": [
-            '"pinch_aim_latch_enabled"',
-            '"indirect_aim_mode"',
-            '"microgestures_enabled"',
-            '"orbit_shell_windows"',
-            '"spatial_ai_tier"',
-            '"spatial_lan_url"',
             "apply_rules_patch",
             "_try_xr_rule_phrase",
             "_rule_phrase_result",
             "_rule_phrase_numeric",
             "_extract_url_token",
+        ],
+        "scripts/ui/spatial_surface_chrome.gd": [
+            "attach",
+            "set_visible",
+            "set_colliders_enabled",
+            "hit_grab_bar",
+            "hit_close_orb",
+            "update_interaction",
+            "apply_visuals",
+        ],
+        "scripts/ui/spatial_window_3d.gd": [
+            "get_spatial_kind",
+            "get_surface_chrome",
+            "setup_window_chrome",
+            "get_space_controller",
+            "evaluate_space_wall_table_snap",
+            "should_detach_locked_surface",
+        ],
+        "scripts/ui/spatial_volume_root.gd": [
+            "get_spatial_kind",
+            "get_surface_chrome",
+            "setup_volume_chrome",
+            "get_space_controller",
+            "evaluate_space_tabletop_snap",
+        ],
+        "scripts/workspace/space_controller.gd": [
+            "set_mode",
+            "toggle_mode",
+            "start_scan",
+            "freeze_scan",
+            "evaluate_wall_table_snap",
+            "classify_snap_plane",
+            "should_detach_surface",
+            "evaluate_tabletop_snap",
+            "save_anchors",
+            "load_anchors",
+        ],
+        "scripts/workspace/app_registry.gd": [
+            "get_app",
+            "get_kind_label",
+            "get_launcher_entries",
+        ],
+        "scripts/workspace/launcher_volume.gd": [
+            "signal entry_activated",
+            "set_entries",
+            "get_tile_count",
+            "get_tile_titles",
+        ],
+        "scripts/xr/interaction_router.gd": [
+            "evaluate_hand_intent",
+            "can_trigger_pointer_click",
+            "can_claim_grab",
+            "route_template_pose",
+            "route_body_pose",
+            "is_user_manipulating",
+        ],
+        "scripts/xr/xr_session_controller.gd": [
+            "detect_runtime",
+            "start_session",
+            "stop_session",
+            "set_passthrough",
+            "apply_pcvr_chroma_passthrough",
+            "reset_origin_to_camera",
+        ],
+        "scripts/xr/xr_hand_input_processor.gd": [
+            "process_bare_hand_pinch",
+            "process_hand_gesture_modules",
+            "reset_bare_hand_state",
+            "update_hand_pointer_state",
+            "evaluate_hand_rest_zone",
+            "evaluate_hand_overlap",
+            "update_aim_smoothing",
+        ],
+        "scripts/xr/hand_geometry.gd": [
+            "compute_palm_span",
+            "compute_palm_normal",
+            "compute_finger_curls",
+            "compute_feature_geometry",
+        ],
+        "scripts/xr/hand_pose_library.gd": [
+            "load_from_file",
+            "save_to_file",
+            "match_pose",
+            "make_default_library",
+        ],
+        "scripts/xr/hand_body_pose_detector.gd": [
+            "make_default_definitions",
+            "evaluate_all",
+            "reset_hand",
+            "get_definition_count",
+        ],
+        "scripts/xr/hand_action_bridge.gd": [
+            "update_hand",
+            "reset_hand",
+        ],
+        "scripts/workspace/workspace_layout.gd": [
+            "save_xr_layout",
+            "load_xr_layout",
+            "save_locked_surface_anchors",
+            "restore_locked_surface_anchors",
+            "apply_device_profile",
+        ],
+        "scripts/workspace/workspace_generative_host.gd": [
+            "render_spatial_part",
+            "preview_any_file",
+            "show_spatial_map",
+            "open_web_url",
+            "compile_openscad_part",
+        ],
+        "scripts/workspace/workspace_voice_tools.gd": [
+            "_on_gpt_live_tool_call",
+            "apply_voice_settings_command",
+            "handle_gesture_intent",
+        ],
+        "scripts/workspace/workspace_demo_director.gd": [
+            "run_full_demo_showcase",
+            "run_orchestrator_full_demo",
         ],
         "scripts/ui/spatial_panel_3d.gd": [
             "const SNAP_DETACH_ANGLE_DEG",
@@ -1144,6 +1280,7 @@ def check_suite4_python_powershell() -> None:
     py_files = (
         sorted((ROOT / "cloud-spatial-ai").rglob("*.py"))
         + sorted((ROOT / "scripts").rglob("*.py"))
+        + sorted((ROOT / "tools/hand_gesture_ml").rglob("*.py"))
         + [sidecar_server, sidecar_test]
     )
     ps1_files = sorted((ROOT / "cloud-spatial-ai").rglob("*.ps1")) + sorted((ROOT / "scripts").rglob("*.ps1")) + sorted(GODOT_DIR.glob("*.ps1"))
@@ -1202,10 +1339,34 @@ def check_suite4_python_powershell() -> None:
             fail(f"Suite 4: PowerShell parse error in {ps1.relative_to(ROOT)}: {res.stderr or res.stdout}")
             ok = False
 
+    gesture_ml_dir = ROOT / "tools/hand_gesture_ml"
+    gesture_ml_ok = False
+    if (gesture_ml_dir / "tests/test_pipeline.py").exists():
+        env_ml = dict(os.environ)
+        env_ml["PYTHONDONTWRITEBYTECODE"] = "1"
+        try:
+            res_ml = subprocess.run(
+                [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(gesture_ml_dir / "tests")],
+                cwd=str(gesture_ml_dir),
+                env=env_ml,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            ml_out = (res_ml.stdout or "") + (res_ml.stderr or "")
+            if res_ml.returncode != 0:
+                fail(f"Suite 4: hand_gesture_ml tests failed (exit {res_ml.returncode}):\n{ml_out}")
+                ok = False
+            else:
+                gesture_ml_ok = True
+        except subprocess.TimeoutExpired as exc:
+            fail(f"Suite 4: hand_gesture_ml tests timed out: {exc}")
+            ok = False
+
     if ok:
         print(
             f"[PASS] Suite 4: {len(py_files)} Python file(s) & {len(ps1_files)} PowerShell file(s) "
-            + ("compiled/parsed cleanly; spatial-ai-sidecar tests OK" if sidecar_ok else "compiled/parsed cleanly")
+            + ("compiled/parsed cleanly; spatial-ai-sidecar & hand_gesture_ml tests OK" if (sidecar_ok and gesture_ml_ok) else "compiled/parsed cleanly")
         )
 
 

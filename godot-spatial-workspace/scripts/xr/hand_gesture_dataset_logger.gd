@@ -13,6 +13,7 @@ extends Node
 ##   logger.capture_from_joints(joints, 0.088, "thumb_tap")
 
 const ENGINE_PATH := "res://scripts/xr/hand_microgesture_engine.gd"
+const HandGeometryScript := preload("res://scripts/xr/hand_geometry.gd")
 const FEATURE_COUNT := 8
 const JOINT_COUNT := 26
 const HEADER := "label,f0,f1,f2,f3,f4,f5,f6,f7"
@@ -26,48 +27,18 @@ const RIGHT_TRACKER_PATH := "/user/hand_tracker/right"
 
 var _recording: bool = false
 var _engine_script: GDScript = null
-var _joint_enums: Array[XRHand.Joint] = []
+var _file: FileAccess = null
 
 
 func _ready() -> void:
 	var script_var: Resource = load(ENGINE_PATH)
 	if script_var is GDScript:
 		_engine_script = script_var
-	_joint_enums.clear()
-	var values: Array = XRHand.Joint.values()
-	for i in range(JOINT_COUNT):
-		if i < values.size():
-			_joint_enums.append(values[i] as XRHand.Joint)
 
 
-func begin_recording() -> void:
-	_recording = true
-
-
-func stop_recording() -> void:
-	_recording = false
-
-
-func is_recording() -> bool:
-	return _recording
-
-
-func clear_dataset() -> bool:
-	if not FileAccess.file_exists(output_path):
+func _ensure_open_file() -> bool:
+	if _file != null:
 		return true
-	var abs_path: String = ProjectSettings.globalize_path(output_path)
-	var err: Error = DirAccess.remove_absolute(abs_path)
-	return err == OK
-
-
-func append_row(features: PackedFloat32Array, label: String) -> bool:
-	if features.size() != FEATURE_COUNT:
-		push_warning("XRHandGestureDatasetLogger: se esperaban %d features, llegaron %d" % [FEATURE_COUNT, features.size()])
-		return false
-	if label.strip_edges().is_empty():
-		push_warning("XRHandGestureDatasetLogger: etiqueta vacia, fila descartada")
-		return false
-
 	var base_dir: String = output_path.get_base_dir()
 	if not base_dir.is_empty():
 		var abs_dir: String = ProjectSettings.globalize_path(base_dir)
@@ -76,27 +47,93 @@ func append_row(features: PackedFloat32Array, label: String) -> bool:
 			if mk_err != OK:
 				push_warning("XRHandGestureDatasetLogger: no se pudo crear %s (error %d)" % [abs_dir, mk_err])
 				return false
-
-	var file: FileAccess = null
 	if FileAccess.file_exists(output_path):
-		file = FileAccess.open(output_path, FileAccess.READ_WRITE)
-		if file == null:
+		_file = FileAccess.open(output_path, FileAccess.READ_WRITE)
+		if _file == null:
 			push_warning("XRHandGestureDatasetLogger: no se pudo abrir %s" % output_path)
 			return false
-		file.seek_end()
+		if _file.get_length() == 0:
+			_file.store_line(HEADER)
+		else:
+			_file.seek_end()
 	else:
-		file = FileAccess.open(output_path, FileAccess.WRITE)
-		if file == null:
+		_file = FileAccess.open(output_path, FileAccess.WRITE)
+		if _file == null:
 			push_warning("XRHandGestureDatasetLogger: no se pudo crear %s" % output_path)
 			return false
-		file.store_line(HEADER)
+		_file.store_line(HEADER)
+	return true
+
+
+func _close_file() -> void:
+	if _file != null:
+		_file.flush()
+		_file.close()
+		_file = null
+
+
+func _exit_tree() -> void:
+	_close_file()
+
+
+func begin_recording() -> void:
+	_recording = true
+	if not _ensure_open_file():
+		_recording = false
+
+
+func stop_recording() -> void:
+	_close_file()
+	_recording = false
+
+
+func is_recording() -> bool:
+	return _recording
+
+
+func clear_dataset() -> bool:
+	_close_file()
+	var result_ok: bool = true
+	if FileAccess.file_exists(output_path):
+		var abs_path: String = ProjectSettings.globalize_path(output_path)
+		var err: Error = DirAccess.remove_absolute(abs_path)
+		result_ok = err == OK
+	if _recording:
+		if not _ensure_open_file():
+			_recording = false
+	return result_ok
+
+
+func append_row(features: PackedFloat32Array, label: String) -> bool:
+	if features.size() != FEATURE_COUNT:
+		push_warning("XRHandGestureDatasetLogger: se esperaban %d features, llegaron %d" % [FEATURE_COUNT, features.size()])
+		return false
+	var clean_label: String = label.strip_edges()
+	if clean_label.is_empty():
+		push_warning("XRHandGestureDatasetLogger: etiqueta vacia, fila descartada")
+		return false
+	if clean_label.contains(",") or clean_label.contains("\n") or clean_label.contains("\r"):
+		push_warning("XRHandGestureDatasetLogger: etiqueta con separador CSV invalido, fila descartada")
+		return false
+	for i in range(FEATURE_COUNT):
+		if not is_finite(features[i]):
+			push_warning("XRHandGestureDatasetLogger: feature %d no finita, fila descartada" % i)
+			return false
+
+	var opened_temporarily: bool = false
+	if _file == null:
+		if not _ensure_open_file():
+			return false
+		opened_temporarily = not _recording
 
 	var parts: PackedStringArray = PackedStringArray()
-	parts.append(label.strip_edges())
+	parts.append(clean_label)
 	for i in range(FEATURE_COUNT):
 		parts.append("%.6f" % features[i])
-	file.store_line(",".join(parts))
-	file.flush()
+	_file.store_line(",".join(parts))
+	_file.flush()
+	if opened_temporarily:
+		_close_file()
 	return true
 
 
@@ -131,16 +168,8 @@ func _try_load_engine() -> void:
 
 func _read_joints(tracker: XRHandTracker) -> Array[Vector3]:
 	var joints: Array[Vector3] = []
-	if _joint_enums.size() != JOINT_COUNT:
-		_joint_enums.clear()
-		var values: Array = XRHand.Joint.values()
-		for i in range(JOINT_COUNT):
-			if i < values.size():
-				_joint_enums.append(values[i] as XRHand.Joint)
 	for i in range(JOINT_COUNT):
-		if i >= _joint_enums.size():
-			break
-		var xform: Transform3D = tracker.get_hand_joint_transform(_joint_enums[i])
+		var xform: Transform3D = tracker.get_hand_joint_transform(i)
 		joints.append(xform.origin)
 	return joints
 
@@ -164,10 +193,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not _recording:
 		return
+	if capture_action.is_empty() or not InputMap.has_action(capture_action):
+		return
 	if not event.is_action_pressed(capture_action):
 		return
 
-	await get_tree().process_frame
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	if not is_inside_tree():
+		return
 
 	var tracker: XRHandTracker = _pick_tracker()
 	if tracker == null:
@@ -175,4 +211,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	var joints: Array[Vector3] = _read_joints(tracker)
 	if joints.size() != JOINT_COUNT:
 		return
-	capture_from_joints(joints, 0.088, pending_label)
+	var span: float = 0.088
+	var computed_span: float = HandGeometryScript.compute_palm_span(joints)
+	if is_finite(computed_span) and computed_span > 0.01:
+		span = computed_span
+	capture_from_joints(joints, span, pending_label)

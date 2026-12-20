@@ -1,5 +1,5 @@
 class_name SpatialNote
-extends Node3D
+extends "res://scripts/ui/spatial_window_3d.gd"
 ## Anchored spatial note: a small frosted visionOS glass card that carries a
 ## short text in the 3D workspace.
 ##
@@ -176,90 +176,21 @@ func _make_unshaded_mat(color: Color) -> StandardMaterial3D:
 
 
 func _setup_grab_bar() -> void:
-	_grab_bar_root = Node3D.new()
+	var chrome := get_surface_chrome()
+	chrome.attach(self, GRAB_BAR_POSITION, GRAB_BAR_WIDTH, GRAB_BAR_WIDTH + 0.02, true, 0.006, 0.028)
+	_grab_bar_root = chrome.root
 	_grab_bar_root.name = "GrabBar"
-	_grab_bar_root.position = GRAB_BAR_POSITION
-	add_child(_grab_bar_root)
-
-	_grab_bar_mesh = MeshInstance3D.new()
-	_grab_bar_mesh.name = "GrabBarPill"
-	var capsule := CapsuleMesh.new()
-	capsule.radius = 0.006
-	capsule.height = GRAB_BAR_WIDTH
-	capsule.radial_segments = 12
-	capsule.rings = 4
-	_grab_bar_mesh.mesh = capsule
-	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
-	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_grab_bar_mat = _make_unshaded_mat(GRAB_BAR_COLOR_IDLE)
-	_grab_bar_mesh.material_override = _grab_bar_mat
-	_grab_bar_root.add_child(_grab_bar_mesh)
-
-	_grab_bar_area = Area3D.new()
-	_grab_bar_area.name = "GrabBarCollider"
-	_grab_bar_area.collision_layer = 2
-	_grab_bar_area.collision_mask = 0
-	_grab_bar_area.monitorable = true
-	_grab_bar_area.monitoring = false
-	var bar_shape := CollisionShape3D.new()
-	var bar_box := BoxShape3D.new()
-	bar_box.size = Vector3(GRAB_BAR_WIDTH + 0.02, 0.034, 0.034)
-	bar_shape.shape = bar_box
-	_grab_bar_area.add_child(bar_shape)
-	_grab_bar_root.add_child(_grab_bar_area)
-
-	_close_orb_mesh = MeshInstance3D.new()
-	_close_orb_mesh.name = "CloseOrb"
-	var sphere_mesh := SphereMesh.new()
-	sphere_mesh.radius = 0.012
-	sphere_mesh.height = 0.024
-	sphere_mesh.radial_segments = 16
-	sphere_mesh.rings = 8
-	_close_orb_mesh.mesh = sphere_mesh
-	_close_orb_mesh.position = CLOSE_ORB_OFFSET
-	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
-	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_close_orb_mat = _make_unshaded_mat(CLOSE_ORB_COLOR_IDLE)
-	_close_orb_mesh.material_override = _close_orb_mat
-	_grab_bar_root.add_child(_close_orb_mesh)
-
-	var glyph := Label3D.new()
-	glyph.name = "CloseGlyph"
-	glyph.text = "x"
-	glyph.font_size = 24
-	glyph.pixel_size = 0.00045
-	glyph.position = CLOSE_ORB_OFFSET + Vector3(0.0, 0.0, 0.007)
-	glyph.modulate = Color(0.96, 0.98, 1.0, 0.94)
-	glyph.outline_size = 0
-	glyph.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_grab_bar_root.add_child(glyph)
-
-	_close_orb_area = Area3D.new()
-	_close_orb_area.name = "CloseOrbCollider"
-	_close_orb_area.position = CLOSE_ORB_OFFSET
-	_close_orb_area.collision_layer = 2
-	_close_orb_area.collision_mask = 0
-	_close_orb_area.monitorable = true
-	_close_orb_area.monitoring = false
-	var orb_shape := CollisionShape3D.new()
-	var orb_box := BoxShape3D.new()
-	orb_box.size = Vector3(0.038, 0.038, 0.032)
-	orb_shape.shape = orb_box
-	_close_orb_area.add_child(orb_shape)
-	_grab_bar_root.add_child(_close_orb_area)
+	_grab_bar_mesh = chrome.grab_bar_mesh
+	_grab_bar_mat = chrome.grab_bar_mat
+	_grab_bar_area = chrome.grab_bar_area
+	_close_orb_mesh = chrome.close_orb_mesh
+	_close_orb_mat = chrome.close_orb_mat
+	_close_orb_area = chrome.close_orb_area
 	_update_grab_bar_visuals()
 
 
 func _update_grab_bar_visuals() -> void:
-	if _grab_bar_mat != null:
-		if _dragging:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_DRAG
-		elif _grab_bar_hovered:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_HOVER
-		else:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_IDLE
-	if _close_orb_mat != null:
-		_close_orb_mat.albedo_color = CLOSE_ORB_COLOR_HOVER if _close_orb_hovered else CLOSE_ORB_COLOR_IDLE
+	get_surface_chrome().apply_visuals(_dragging)
 
 
 func _is_hand_over_ui_surface(xr: Node, hand: int) -> bool:
@@ -269,84 +200,30 @@ func _is_hand_over_ui_surface(xr: Node, hand: int) -> bool:
 
 
 func _hit_on_grab_bar(xr: Node, hand: int) -> Dictionary:
-	if _grab_bar_root == null or xr == null:
+	var hit: Dictionary = get_surface_chrome().hit_grab_bar(xr, hand, self, false, 0.010, 0.032, 0.046)
+	if hit.is_empty():
 		return {}
-	var half_x: float = GRAB_BAR_WIDTH * 0.5 + 0.01
-	if xr.has_method("get_hand_grab_point"):
-		var grab_info: Dictionary = xr.call("get_hand_grab_point", hand)
-		if bool(grab_info.get("active", false)):
-			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			if gp != Vector3.ZERO:
-				var local_g: Vector3 = _grab_bar_root.to_local(gp)
-				if absf(local_g.x) <= half_x and absf(local_g.y) <= 0.032 and absf(local_g.z) <= 0.046:
-					return {"position": gp, "direct": true, "depth": 0.0}
-	if xr.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = xr.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			var local_t: Vector3 = _grab_bar_root.to_local(tip_pos)
-			if absf(local_t.x) <= half_x and absf(local_t.y) <= 0.032 and absf(local_t.z) <= 0.046:
-				return {"position": tip_pos, "direct": true, "depth": 0.0}
-	if _grab_bar_area == null or get_world_3d() == null:
-		return {}
-	if not xr.has_method("get_aim_origin") or not xr.has_method("get_aim_direction"):
-		return {}
-	var origin: Vector3 = xr.call("get_aim_origin", hand)
-	var dir: Vector3 = xr.call("get_aim_direction", hand)
-	if dir.length_squared() < 0.0001:
-		return {}
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
-	q.collide_with_areas = true
-	q.collide_with_bodies = false
-	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-	if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
-		var hp: Vector3 = hit["position"] as Vector3
-		return {"position": hp, "direct": false, "depth": origin.distance_to(hp)}
-	return {}
+	var is_direct: bool = bool(hit.get("direct", false))
+	var hp: Vector3 = hit.get("position", global_position) as Vector3
+	var depth: float = 0.0
+	if not is_direct and xr != null and xr.has_method("get_aim_origin"):
+		var origin: Vector3 = xr.call("get_aim_origin", hand) as Vector3
+		depth = origin.distance_to(hp)
+	hit["depth"] = depth
+	return hit
 
 
 func _hit_on_close_orb(xr: Node, hand: int) -> bool:
-	if _close_orb_mesh == null or xr == null:
-		return false
-	# Ray only: no fingertip-proximity clicks.
-	if _close_orb_area != null and get_world_3d() != null:
-		if xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
-			var origin: Vector3 = xr.call("get_aim_origin", hand)
-			var dir: Vector3 = xr.call("get_aim_direction", hand)
-			if dir.length_squared() > 0.0001:
-				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
-				q.collide_with_areas = true
-				q.collide_with_bodies = false
-				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-				if not hit.is_empty() and hit.get("collider") == _close_orb_area:
-					return true
-	return false
+	return get_surface_chrome().hit_close_orb(xr, hand, self)
 
 
 func _update_grab_bar_and_close(xr: Node) -> bool:
-	_grab_bar_hovered = false
-	_close_orb_hovered = false
-	for hand: int in [0, 1]:
-		if not _grab_bar_hovered and not _hit_on_grab_bar(xr, hand).is_empty():
-			_grab_bar_hovered = true
-		var on_close := _hit_on_close_orb(xr, hand)
-		if on_close:
-			_close_orb_hovered = true
-			var close_armed := true
-			if xr.has_method("is_using_bare_hand") and bool(xr.call("is_using_bare_hand", hand)) and xr.has_method("is_hand_pointer_armed"):
-				close_armed = bool(xr.call("is_hand_pointer_armed", hand))
-			var just: bool = close_armed and (bool(xr.call("is_trigger_just_pressed", hand)) if xr.has_method("is_trigger_just_pressed") else false)
-			if just:
-				if not _close_consumed[hand] and not _trigger_consumed[hand]:
-					_close_consumed[hand] = true
-					_trigger_consumed[hand] = true
-					_close_note()
-					return true
-			elif xr.has_method("is_trigger_pressed") and not bool(xr.call("is_trigger_pressed", hand)):
-				_close_consumed[hand] = false
-		elif xr.has_method("is_trigger_pressed") and not bool(xr.call("is_trigger_pressed", hand)):
-			_close_consumed[hand] = false
-	_update_grab_bar_visuals()
+	var state: Dictionary = get_surface_chrome().update_interaction(xr, self, _dragging, false)
+	_grab_bar_hovered = bool(state.get("hovered_bar", false))
+	_close_orb_hovered = bool(state.get("hovered_close", false))
+	if bool(state.get("close_requested", false)):
+		_close_note()
+		return true
 	return false
 
 
@@ -463,41 +340,39 @@ func _process(delta: float) -> void:
 		_unlock_surface_internal()
 
 	var snapped := false
-	if get_world_3d() != null and Time.get_ticks_msec() >= _snap_suppress_until_ms:
+	if Time.get_ticks_msec() >= _snap_suppress_until_ms:
 		var origin: Vector3 = xr.call("get_aim_origin", _drag_hand)
 		var dir: Vector3 = xr.call("get_aim_direction", _drag_hand)
-		if dir.length_squared() > 0.0001 and origin != Vector3.ZERO:
-			var room_q := PhysicsRayQueryParameters3D.create(origin, target_pos + dir.normalized() * 0.05, 0x0001)
-			room_q.collide_with_bodies = true
-			room_q.collide_with_areas = false
-			var room_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(room_q)
-			if not room_hit.is_empty():
-				var hp: Vector3 = room_hit["position"]
-				var hn: Vector3 = (room_hit["normal"] as Vector3).normalized()
-				var is_wall: bool = absf(hn.y) <= 0.5 and (hn.x * hn.x + hn.z * hn.z) > 0.01
-				var is_table: bool = hn.y >= 0.85
-				var plane_distance: float = absf((target_pos - hp).dot(hn))
-				if (is_wall or is_table) and plane_distance <= SNAP_CAPTURE_M:
-					_snap_dwell_timer += delta
-					if _snap_dwell_timer >= SNAP_DWELL_SEC:
-						_snap_candidate = true
-						_locked_surface_pos = hp
-						_locked_surface_normal = hn
-						target_pos = hp + hn * SNAP_OFFSET_M
-						if is_wall:
-							_locked_yaw = atan2(hn.x, hn.z)
-							rotation.y = _locked_yaw
-							snapped = true
-						else:
-							rotation.x = 0.0
-							rotation.z = 0.0
-						if _snap_sound_armed:
-							_snap_sound_armed = false
-							_play_snap_sound(target_pos)
+		var snap_eval: Dictionary = evaluate_space_wall_table_snap(
+			origin,
+			dir,
+			target_pos,
+			SNAP_CAPTURE_M,
+			SNAP_OFFSET_M,
+			SNAP_OFFSET_M
+		)
+		if bool(snap_eval.get("matched", false)):
+			var hp: Vector3 = snap_eval.get("hit_pos", target_pos) as Vector3
+			var hn: Vector3 = snap_eval.get("normal", Vector3.UP) as Vector3
+			var is_wall: bool = String(snap_eval.get("kind", "wall")) == "wall"
+			_snap_dwell_timer += delta
+			if _snap_dwell_timer >= SNAP_DWELL_SEC:
+				_snap_candidate = true
+				_locked_surface_pos = hp
+				_locked_surface_normal = hn
+				target_pos = snap_eval.get("snap_pos", target_pos) as Vector3
+				if is_wall:
+					_locked_yaw = float(snap_eval.get("yaw", rotation.y))
+					rotation.y = _locked_yaw
+					snapped = true
 				else:
-					_reset_snap_candidate()
-			else:
-				_reset_snap_candidate()
+					rotation.x = 0.0
+					rotation.z = 0.0
+				if _snap_sound_armed:
+					_snap_sound_armed = false
+					_play_snap_sound(target_pos)
+		else:
+			_reset_snap_candidate()
 
 	global_position = target_pos
 	if _snap_candidate:
@@ -515,17 +390,17 @@ func _process(delta: float) -> void:
 ## True once the dragged pose leaves the detach hysteresis of the anchored
 ## surface (0.22 m off the plane or more than 30 degrees of rotation).
 func _should_detach_note(target_pos: Vector3) -> bool:
-	var dist_from_plane: float = absf((target_pos - _locked_surface_pos).dot(_locked_surface_normal))
-	if dist_from_plane > SNAP_DETACH_M:
-		return true
-	var dir_now: Vector3 = target_pos - _locked_note_pos
-	var start_flat: Vector3 = _locked_grab_dir - _locked_surface_normal * _locked_grab_dir.dot(_locked_surface_normal)
-	var now_flat: Vector3 = dir_now - _locked_surface_normal * dir_now.dot(_locked_surface_normal)
-	if start_flat.length_squared() > 0.0004 and now_flat.length_squared() > 0.0004:
-		var angle: float = start_flat.normalized().angle_to(now_flat.normalized())
-		if angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
-			return true
-	return false
+	return should_detach_locked_surface(
+		target_pos,
+		_locked_surface_pos,
+		_locked_surface_normal,
+		_locked_note_pos,
+		_locked_grab_dir,
+		Vector3.ZERO,
+		Vector3.ZERO,
+		SNAP_DETACH_M,
+		SNAP_DETACH_ANGLE_DEG
+	)
 
 
 func _lock_note_surface() -> void:

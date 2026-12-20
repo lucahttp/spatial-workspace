@@ -1,25 +1,42 @@
 class_name SpatialSpaceController
 extends Node
-## Owns the “Space” layer of the visionOS model: Shared Space vs Full Space,
-## the room scan lifecycle (mesh/planes/semantics) and surface anchors.
+## Owns the "Space" layer of the visionOS model: Shared Space vs Full Space,
+## the room scan lifecycle (mesh/planes/semantics), single-owner surface
+## snapping for Windows & Volumes, and surface anchors.
 ##
 ## It is a thin facade over SpatialEnvironment + PicoSpatialMeshManager so the
-## rest of the workspace talks to one concept instead of scattering scan and
-## anchor logic across panels, volumes and the workspace.
+## rest of the workspace talks to one concept instead of scattering scan, snap,
+## and anchor logic across panels, volumes and the workspace.
 
 signal space_mode_changed(mode: String)
 signal scan_state_changed(state: String, coverage: float)
+signal surface_snapped(node_name: String, surface_kind: String, world_pos: Vector3)
 
 enum SpaceMode { SHARED_SPACE, FULL_SPACE }
+
+const ROOM_COLLISION_MASK := 0x0001
+const DEFAULT_SNAP_CAPTURE_M := 0.10
+const DEFAULT_SNAP_DETACH_M := 0.22
+const DEFAULT_SNAP_DETACH_ANGLE_DEG := 30.0
+const DEFAULT_WALL_OFFSET_M := 0.04
+const DEFAULT_TABLE_OFFSET_M := 0.015
+const DEFAULT_TABLETOP_NORMAL_THRESHOLD := 0.85
 
 var mode: SpaceMode = SpaceMode.SHARED_SPACE
 var _workspace: Node = null
 var _xr_manager: Node = null
 
 
+func _ready() -> void:
+	if not is_in_group("space_controller"):
+		add_to_group("space_controller")
+
+
 func setup(workspace: Node, xr_manager: Node) -> void:
 	_workspace = workspace
 	_xr_manager = xr_manager
+	if not is_in_group("space_controller"):
+		add_to_group("space_controller")
 
 
 func get_mode_name() -> String:
@@ -120,6 +137,144 @@ func get_scan_coverage() -> float:
 		if raw is float or raw is int:
 			return float(raw)
 	return 0.0
+
+
+# --- Single-owner surface snapping ------------------------------------------
+
+## Evaluates magnetic wall/table snapping for Windows (SpatialWindow3D /
+## SpatialPanel3D / SpatialNote). First tests the room physics layer (0x0001),
+## then falls back to semantic surfaces registered in SpatialEnvironment.
+func evaluate_wall_table_snap(
+	world: World3D,
+	origin: Vector3,
+	dir: Vector3,
+	target_pos: Vector3,
+	capture_m: float = DEFAULT_SNAP_CAPTURE_M,
+	wall_offset_m: float = DEFAULT_WALL_OFFSET_M,
+	table_offset_m: float = DEFAULT_TABLE_OFFSET_M
+) -> Dictionary:
+	if world != null and dir.length_squared() > 0.0001:
+		var room_q := PhysicsRayQueryParameters3D.create(origin, target_pos + dir.normalized() * 0.06, ROOM_COLLISION_MASK)
+		room_q.collide_with_bodies = true
+		room_q.collide_with_areas = false
+		var room_hit: Dictionary = world.direct_space_state.intersect_ray(room_q)
+		if not room_hit.is_empty():
+			var hit_pos: Vector3 = room_hit["position"] as Vector3
+			var hit_normal: Vector3 = (room_hit["normal"] as Vector3).normalized()
+			var classified := classify_snap_plane(hit_pos, hit_normal, target_pos, capture_m, wall_offset_m, table_offset_m)
+			if bool(classified.get("matched", false)):
+				return classified
+	# Semantic surface fallback when physics mesh has a gap.
+	var nearest: Dictionary = find_nearest_surface(target_pos, capture_m * 1.25, "")
+	if not nearest.is_empty():
+		var s_pos: Variant = nearest.get("position", null)
+		var s_normal: Variant = nearest.get("normal", null)
+		if s_pos is Vector3 and s_normal is Vector3:
+			var classified_sem := classify_snap_plane(
+				s_pos as Vector3,
+				(s_normal as Vector3).normalized(),
+				target_pos,
+				capture_m,
+				wall_offset_m,
+				table_offset_m
+			)
+			if bool(classified_sem.get("matched", false)):
+				return classified_sem
+	return {"matched": false}
+
+
+## Pure geometric wall/table classifier so unit tests can validate snap math
+## without needing a physics world.
+static func classify_snap_plane(
+	hit_pos: Vector3,
+	hit_normal: Vector3,
+	target_pos: Vector3,
+	capture_m: float = DEFAULT_SNAP_CAPTURE_M,
+	wall_offset_m: float = DEFAULT_WALL_OFFSET_M,
+	table_offset_m: float = DEFAULT_TABLE_OFFSET_M
+) -> Dictionary:
+	var n: Vector3 = hit_normal.normalized() if hit_normal.length_squared() > 0.0001 else Vector3.UP
+	var is_wall: bool = absf(n.y) <= 0.5 and (n.x * n.x + n.z * n.z) > 0.01
+	var is_table: bool = n.y >= DEFAULT_TABLETOP_NORMAL_THRESHOLD
+	var plane_distance: float = absf((target_pos - hit_pos).dot(n))
+	if not (is_wall or is_table) or plane_distance > capture_m:
+		return {"matched": false, "plane_distance": plane_distance}
+	var snap_offset: float = wall_offset_m if is_wall else table_offset_m
+	return {
+		"matched": true,
+		"kind": "wall" if is_wall else "table",
+		"hit_pos": hit_pos,
+		"normal": n,
+		"snap_pos": hit_pos + n * snap_offset,
+		"yaw": atan2(n.x, n.z) if is_wall else 0.0,
+		"plane_distance": plane_distance,
+	}
+
+
+## Pure hysteresis check for detaching a locked Window from its wall/table.
+static func should_detach_surface(
+	target_pos: Vector3,
+	locked_surface_pos: Vector3,
+	locked_surface_normal: Vector3,
+	locked_panel_pos: Vector3,
+	locked_grab_dir: Vector3,
+	locked_aim_dir: Vector3,
+	current_aim_dir: Vector3,
+	detach_m: float = DEFAULT_SNAP_DETACH_M,
+	detach_angle_deg: float = DEFAULT_SNAP_DETACH_ANGLE_DEG
+) -> bool:
+	var dist_from_plane: float = absf((target_pos - locked_surface_pos).dot(locked_surface_normal))
+	if dist_from_plane > detach_m:
+		return true
+	if locked_aim_dir.length_squared() > 0.0001 and current_aim_dir.length_squared() > 0.0001:
+		var aim_angle: float = locked_aim_dir.normalized().angle_to(current_aim_dir.normalized())
+		if aim_angle > deg_to_rad(detach_angle_deg):
+			return true
+	var dir_now: Vector3 = target_pos - locked_panel_pos
+	var start_flat: Vector3 = locked_grab_dir - locked_surface_normal * locked_grab_dir.dot(locked_surface_normal)
+	var now_flat: Vector3 = dir_now - locked_surface_normal * dir_now.dot(locked_surface_normal)
+	if start_flat.length_squared() > 0.0004 and now_flat.length_squared() > 0.0004:
+		var angle: float = start_flat.normalized().angle_to(now_flat.normalized())
+		if angle > deg_to_rad(detach_angle_deg):
+			return true
+	return false
+
+
+## Evaluates downward tabletop/floor snapping for Volumes (SpatialVolumeRoot /
+## SpatialVolume3D). Returns match info + preview disc transform.
+func evaluate_tabletop_snap(
+	world: World3D,
+	base_origin: Vector3,
+	max_drop_m: float = 6.0,
+	clearance_m: float = 0.012,
+	normal_threshold: float = DEFAULT_TABLETOP_NORMAL_THRESHOLD
+) -> Dictionary:
+	if world == null:
+		return {"matched": false}
+	var query := PhysicsRayQueryParameters3D.create(base_origin, base_origin + Vector3.DOWN * max_drop_m, ROOM_COLLISION_MASK)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var hit: Dictionary = world.direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return {"matched": false}
+	var hit_normal: Vector3 = (hit["normal"] as Vector3).normalized()
+	if hit_normal.y < normal_threshold:
+		return {"matched": false}
+	var hit_pos: Vector3 = hit["position"] as Vector3
+	var basis_out: Basis = Basis.IDENTITY
+	if hit_normal.y < 0.9995:
+		basis_out = Basis(Quaternion(Vector3.UP, hit_normal))
+	return {
+		"matched": true,
+		"hit_pos": hit_pos,
+		"normal": hit_normal,
+		"target_base": hit_pos + hit_normal * clearance_m,
+		"preview_transform": Transform3D(basis_out, hit_pos + hit_normal * 0.004),
+	}
+
+
+func notify_surface_snapped(node_name: String, surface_kind: String, world_pos: Vector3) -> void:
+	surface_snapped.emit(node_name, surface_kind, world_pos)
 
 
 # --- Surfaces, semantics and anchors ---------------------------------------

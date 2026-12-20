@@ -65,12 +65,17 @@ def _vlog(message: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
 class SidecarConfig:
     """Runtime configuration sourced from environment variables."""
 
-    def __init__(self, env=None, host=None, port=None, token=None):
+    def __init__(self, env=None, host=None, port=None, token=None, allow_unauth_lan=None):
         env = os.environ if env is None else env
-        self.host = (host if host is not None else env.get("SPATIAL_SIDECAR_HOST", "0.0.0.0")) or "0.0.0.0"
+        self.host = (host if host is not None else env.get("SPATIAL_SIDECAR_HOST", "127.0.0.1")) or "127.0.0.1"
         raw_port = port if port is not None else env.get("SPATIAL_SIDECAR_PORT", "8765")
         try:
             self.port = int(raw_port)
@@ -81,6 +86,11 @@ class SidecarConfig:
 
         tok = token if token is not None else env.get("SPATIAL_LAN_TOKEN", "")
         self.lan_token = (tok or "").strip()
+        if allow_unauth_lan is not None:
+            self.allow_unauth_lan = bool(allow_unauth_lan)
+        else:
+            raw_unauth = (env.get("SPATIAL_ALLOW_UNAUTH_LAN") or "").strip().lower()
+            self.allow_unauth_lan = raw_unauth in ("1", "true", "yes", "on")
 
         self.vlm_base_url = (env.get("SPATIAL_VLM_BASE_URL") or "").strip()
         self.vlm_model = (env.get("SPATIAL_VLM_MODEL") or DEFAULT_VLM_MODEL).strip() or DEFAULT_VLM_MODEL
@@ -1538,9 +1548,15 @@ def _local_layout(payload: dict, nodes: list, version: int, endpoint: str):
 class SidecarServer:
     """In-process wrapper around ThreadingHTTPServer plus scene graph state."""
 
-    def __init__(self, host=None, port=None, token=None, config=None, env=None):
+    def __init__(self, host=None, port=None, token=None, config=None, env=None, allow_unauth_lan=None):
         if config is None:
-            config = SidecarConfig(env=env, host=host, port=port, token=token)
+            config = SidecarConfig(
+                env=env,
+                host=host,
+                port=port,
+                token=token,
+                allow_unauth_lan=allow_unauth_lan,
+            )
         else:
             if host is not None:
                 config.host = host
@@ -1548,6 +1564,13 @@ class SidecarServer:
                 config.port = int(port)
             if token is not None:
                 config.lan_token = (token or "").strip()
+            if allow_unauth_lan is not None:
+                config.allow_unauth_lan = bool(allow_unauth_lan)
+        if not is_loopback_host(config.host) and not config.lan_token and not config.allow_unauth_lan:
+            raise ValueError(
+                "Binding spatial-ai-sidecar to a non-loopback host requires SPATIAL_LAN_TOKEN "
+                "(or explicit SPATIAL_ALLOW_UNAUTH_LAN=1)."
+            )
         self.config = config
 
         self._lock = threading.RLock()
@@ -2347,8 +2370,8 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--host",
-        default=os.environ.get("SPATIAL_SIDECAR_HOST", "0.0.0.0"),
-        help="Bind host (default: 0.0.0.0 or SPATIAL_SIDECAR_HOST)",
+        default=os.environ.get("SPATIAL_SIDECAR_HOST", "127.0.0.1"),
+        help="Bind host (default: 127.0.0.1 or SPATIAL_SIDECAR_HOST; non-loopback requires SPATIAL_LAN_TOKEN)",
     )
     parser.add_argument(
         "--port",
@@ -2356,9 +2379,19 @@ def main(argv=None) -> int:
         default=int(os.environ.get("SPATIAL_SIDECAR_PORT", "8765") or "8765"),
         help="Bind port (default: 8765 or SPATIAL_SIDECAR_PORT)",
     )
+    parser.add_argument(
+        "--allow-unauthenticated-lan",
+        action="store_true",
+        default=False,
+        help="Explicitly allow binding to a non-loopback interface without SPATIAL_LAN_TOKEN",
+    )
     args = parser.parse_args(argv)
 
-    sidecar = SidecarServer(host=args.host, port=args.port)
+    sidecar = SidecarServer(
+        host=args.host,
+        port=args.port,
+        allow_unauth_lan=args.allow_unauthenticated_lan,
+    )
     print(
         f"[{SERVICE_NAME}] listening on http://{sidecar.host}:{sidecar.port} "
         f"(vlm_lan={sidecar.config.has_vlm}, gemini_cloud={sidecar.config.has_gemini}, "

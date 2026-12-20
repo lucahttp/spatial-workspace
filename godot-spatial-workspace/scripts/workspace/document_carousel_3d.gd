@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://scripts/ui/spatial_volume_root.gd"
 ## Document carousel: a cylindrical arrangement of reference cards with
 ## visionOS-style bottom GrabBar movement, prev/next navigation, magnetic snap
 ## and drop-zones (Archive/Trash).
@@ -261,102 +261,20 @@ func _build_nav_button(label_str: String, pos: Vector3, _dir: float) -> Node3D:
 # --- visionOS GrabBar + CloseOrb -------------------------------------------
 
 func _setup_grab_bar() -> void:
-	_grab_bar_root = get_node_or_null("GrabBar") as Node3D
-	if _grab_bar_root == null:
-		_build_grab_bar_runtime()
-	if _grab_bar_root == null:
-		return
-	_grab_bar_mesh = _grab_bar_root.get_node_or_null("GrabBarPill") as MeshInstance3D
-	_grab_bar_area = _grab_bar_root.get_node_or_null("GrabBarCollider") as Area3D
-	_close_orb_mesh = _grab_bar_root.get_node_or_null("CloseOrb") as MeshInstance3D
-	_close_orb_area = _grab_bar_root.get_node_or_null("CloseOrbCollider") as Area3D
-	if _grab_bar_mesh != null:
-		_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
-		_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_grab_bar_mat = _grab_bar_mesh.material_override as StandardMaterial3D
-		if _grab_bar_mat == null:
-			_grab_bar_mat = _make_unshaded_mat(GRAB_BAR_COLOR_IDLE)
-			_grab_bar_mesh.material_override = _grab_bar_mat
-	if _close_orb_mesh != null:
-		_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
-		_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_close_orb_mat = _close_orb_mesh.material_override as StandardMaterial3D
-		if _close_orb_mat == null:
-			_close_orb_mat = _make_unshaded_mat(CLOSE_ORB_COLOR_IDLE)
-			_close_orb_mesh.material_override = _close_orb_mat
-	_update_grab_bar_visuals()
-
-
-func _build_grab_bar_runtime() -> void:
-	_grab_bar_root = Node3D.new()
+	var existing := get_node_or_null("GrabBar") as Node3D
+	if existing != null:
+		existing.queue_free()
+	var chrome := get_surface_chrome()
+	chrome.attach(self, GRAB_BAR_POSITION, GRAB_BAR_WIDTH, GRAB_BAR_WIDTH + 0.02, true, 0.007, 0.030)
+	_grab_bar_root = chrome.root
 	_grab_bar_root.name = "GrabBar"
-	_grab_bar_root.position = GRAB_BAR_POSITION
-	add_child(_grab_bar_root)
-
-	_grab_bar_mesh = MeshInstance3D.new()
-	_grab_bar_mesh.name = "GrabBarPill"
-	var pill := CapsuleMesh.new()
-	pill.radius = 0.007
-	pill.height = GRAB_BAR_WIDTH
-	pill.radial_segments = 12
-	pill.rings = 4
-	_grab_bar_mesh.mesh = pill
-	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
-	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_grab_bar_mat = _make_unshaded_mat(GRAB_BAR_COLOR_IDLE)
-	_grab_bar_mesh.material_override = _grab_bar_mat
-	_grab_bar_root.add_child(_grab_bar_mesh)
-
-	_grab_bar_area = Area3D.new()
-	_grab_bar_area.name = "GrabBarCollider"
-	_grab_bar_area.collision_layer = 2
-	_grab_bar_area.collision_mask = 0
-	_grab_bar_area.monitorable = true
-	var bar_shape := CollisionShape3D.new()
-	var bar_box := BoxShape3D.new()
-	bar_box.size = Vector3(GRAB_BAR_WIDTH + 0.02, 0.036, 0.036)
-	bar_shape.shape = bar_box
-	_grab_bar_area.add_child(bar_shape)
-	_grab_bar_root.add_child(_grab_bar_area)
-
-	_close_orb_mesh = MeshInstance3D.new()
-	_close_orb_mesh.name = "CloseOrb"
-	var orb_mesh := SphereMesh.new()
-	orb_mesh.radius = 0.015
-	orb_mesh.height = 0.030
-	orb_mesh.radial_segments = 16
-	orb_mesh.rings = 8
-	_close_orb_mesh.mesh = orb_mesh
-	_close_orb_mesh.position = CLOSE_ORB_OFFSET
-	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
-	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_close_orb_mat = _make_unshaded_mat(CLOSE_ORB_COLOR_IDLE)
-	_close_orb_mesh.material_override = _close_orb_mat
-	_grab_bar_root.add_child(_close_orb_mesh)
-
-	var glyph := Label3D.new()
-	glyph.name = "CloseGlyph"
-	glyph.text = "x"
-	glyph.font_size = 28
-	glyph.pixel_size = 0.00055
-	glyph.position = CLOSE_ORB_OFFSET + Vector3(0.0, 0.0, 0.008)
-	glyph.modulate = Color(0.96, 0.98, 1.0, 0.94)
-	glyph.outline_size = 0
-	glyph.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_grab_bar_root.add_child(glyph)
-
-	_close_orb_area = Area3D.new()
-	_close_orb_area.name = "CloseOrbCollider"
-	_close_orb_area.position = CLOSE_ORB_OFFSET
-	_close_orb_area.collision_layer = 2
-	_close_orb_area.collision_mask = 0
-	_close_orb_area.monitorable = true
-	var orb_shape := CollisionShape3D.new()
-	var orb_box := BoxShape3D.new()
-	orb_box.size = Vector3(0.044, 0.044, 0.036)
-	orb_shape.shape = orb_box
-	_close_orb_area.add_child(orb_shape)
-	_grab_bar_root.add_child(_close_orb_area)
+	_grab_bar_mesh = chrome.grab_bar_mesh
+	_grab_bar_mat = chrome.grab_bar_mat
+	_grab_bar_area = chrome.grab_bar_area
+	_close_orb_mesh = chrome.close_orb_mesh
+	_close_orb_mat = chrome.close_orb_mat
+	_close_orb_area = chrome.close_orb_area
+	_update_grab_bar_visuals()
 
 
 func _make_unshaded_mat(color: Color) -> StandardMaterial3D:
@@ -369,40 +287,16 @@ func _make_unshaded_mat(color: Color) -> StandardMaterial3D:
 
 
 func _update_grab_bar_visuals() -> void:
-	if _grab_bar_mat != null:
-		if _dragging_group:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_DRAG
-		elif _grab_bar_hovered:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_HOVER
-		else:
-			_grab_bar_mat.albedo_color = GRAB_BAR_COLOR_IDLE
-	if _grab_bar_mesh != null:
-		var target_scale := 1.06 if (_grab_bar_hovered or _dragging_group) else 1.0
-		_grab_bar_mesh.scale = Vector3(target_scale, target_scale, target_scale)
-	if _close_orb_mat != null:
-		_close_orb_mat.albedo_color = CLOSE_ORB_COLOR_HOVER if _close_orb_hovered else CLOSE_ORB_COLOR_IDLE
+	get_surface_chrome().apply_visuals(_dragging_group)
 
 
 func _update_grab_bar_and_close() -> bool:
-	_grab_bar_hovered = false
-	_close_orb_hovered = false
-	if _grab_bar_root != null and _xr != null:
-		for hand: int in [0, 1]:
-			if not _grab_bar_hovered and not _hit_on_grab_bar(hand).is_empty():
-				_grab_bar_hovered = true
-			if _hit_on_close_orb(hand):
-				_close_orb_hovered = true
-				if _xr.is_trigger_just_pressed(hand):
-					if not _close_consumed[hand] and not _trigger_consumed[hand]:
-						_close_consumed[hand] = true
-						_trigger_consumed[hand] = true
-						_close_gallery()
-						return true
-				elif not _xr.is_trigger_pressed(hand):
-					_close_consumed[hand] = false
-			elif not _xr.is_trigger_pressed(hand):
-				_close_consumed[hand] = false
-	_update_grab_bar_visuals()
+	var state: Dictionary = get_surface_chrome().update_interaction(_xr, self, _dragging_group, false)
+	_grab_bar_hovered = bool(state.get("hovered_bar", false))
+	_close_orb_hovered = bool(state.get("hovered_close", false))
+	if bool(state.get("close_requested", false)):
+		_close_gallery()
+		return true
 	return false
 
 
@@ -417,58 +311,14 @@ func _close_gallery() -> void:
 
 
 func _hit_on_grab_bar(hand: int) -> Dictionary:
-	if _grab_bar_root == null or _xr == null:
-		return {}
-	var half_x: float = GRAB_BAR_WIDTH * 0.5 + 0.01
-	if _xr.has_method("get_hand_grab_point"):
-		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
-		if bool(grab_info.get("active", false)):
-			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			if gp != Vector3.ZERO:
-				var local_g: Vector3 = _grab_bar_root.to_local(gp)
-				if absf(local_g.x) <= half_x and absf(local_g.y) <= 0.032 and absf(local_g.z) <= 0.048:
-					return {"position": gp, "direct": true, "group": true}
-	if _xr.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			var local_t: Vector3 = _grab_bar_root.to_local(tip_pos)
-			if absf(local_t.x) <= half_x and absf(local_t.y) <= 0.032 and absf(local_t.z) <= 0.048:
-				return {"position": tip_pos, "direct": true, "group": true}
-	if _grab_bar_area != null and get_world_3d() != null:
-		var origin: Vector3 = _xr.get_aim_origin(hand)
-		var direction: Vector3 = _xr.get_aim_direction(hand)
-		if direction.length_squared() > 0.0001:
-			var hit: Dictionary = _raycast(origin, origin + direction.normalized() * RAY_LENGTH)
-			if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
-				return {"position": hit["position"] as Vector3, "direct": false, "group": true}
-	return {}
+	var hit: Dictionary = get_surface_chrome().hit_grab_bar(_xr, hand, self, false, 0.010, 0.032, 0.048)
+	if not hit.is_empty():
+		hit["group"] = true
+	return hit
 
 
 func _hit_on_close_orb(hand: int) -> bool:
-	if _close_orb_mesh == null or _xr == null:
-		return false
-	var orb_pos: Vector3 = _close_orb_mesh.global_position
-	if _xr.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			if tip_pos.distance_to(orb_pos) <= 0.034:
-				return true
-	if _xr.has_method("get_hand_grab_point"):
-		var grab_info: Dictionary = _xr.call("get_hand_grab_point", hand)
-		if bool(grab_info.get("active", false)):
-			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-			if gp != Vector3.ZERO and gp.distance_to(orb_pos) <= 0.036:
-				return true
-	if _close_orb_area != null and get_world_3d() != null:
-		var origin: Vector3 = _xr.get_aim_origin(hand)
-		var direction: Vector3 = _xr.get_aim_direction(hand)
-		if direction.length_squared() > 0.0001:
-			var hit: Dictionary = _raycast(origin, origin + direction.normalized() * RAY_LENGTH)
-			if not hit.is_empty() and hit.get("collider") == _close_orb_area:
-				return true
-	return false
+	return get_surface_chrome().hit_close_orb(_xr, hand, self)
 
 
 # --- Cards -----------------------------------------------------------------

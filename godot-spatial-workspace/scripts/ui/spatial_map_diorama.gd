@@ -10,19 +10,19 @@ signal map_loaded(place_name: String, latitude: float, longitude: float)
 signal map_error(reason: String)
 
 const NOMINATIM_ENDPOINT := "https://nominatim.openstreetmap.org/search"
-const IMAGERY_ENDPOINT := "https://tile.openstreetmap.org"
+const IMAGERY_ENDPOINT := "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile"
 const TERRARIUM_ENDPOINT := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium"
 const USER_AGENT := "SpatialWorkspaceXR/1.0 (Godot XR diorama)"
 
-const GRID_RESOLUTION := 33
-const DEFAULT_ZOOM := 14
+const GRID_RESOLUTION := 65
+const DEFAULT_ZOOM := 13
 const DEFAULT_MAP_WIDTH := 0.65
 const DEFAULT_MAP_DEPTH := 0.65
-const DEFAULT_RELIEF_HEIGHT := 0.075
+const DEFAULT_RELIEF_HEIGHT := 0.085
 const DEFAULT_BASE_HEIGHT := 0.05
-const DEFAULT_PLACE := "Cerro de la Silla"
-const DEFAULT_LATITUDE := 21.0182
-const DEFAULT_LONGITUDE := -99.4022
+const DEFAULT_PLACE := "Bariloche"
+const DEFAULT_LATITUDE := -41.1335
+const DEFAULT_LONGITUDE := -71.3103
 const TILE_PIXELS := 256
 const PIN_COLOR := Color(0.88, 0.24, 0.24)
 const LABEL_COLOR := Color(0.94, 0.97, 0.94)
@@ -314,7 +314,7 @@ func load_coordinates(lat: float, lon: float, label: String = "") -> void:
 	_imagery_texture = null
 
 	var tile: Vector2i = lat_lon_to_tile(lat, lon, zoom)
-	var imagery_url: String = IMAGERY_ENDPOINT + "/" + str(zoom) + "/" + str(tile.x) + "/" + str(tile.y) + ".png"
+	var imagery_url: String = IMAGERY_ENDPOINT + "/" + str(zoom) + "/" + str(tile.y) + "/" + str(tile.x)
 	var terrain_url: String = TERRARIUM_ENDPOINT + "/" + str(zoom) + "/" + str(tile.x) + "/" + str(tile.y) + ".png"
 	var headers := PackedStringArray(["User-Agent: " + USER_AGENT])
 
@@ -367,7 +367,11 @@ func _on_imagery_completed(result: int, response_code: int, _resp_headers: Packe
 		build_offline_demo_diorama()
 		return
 	var image := Image.new()
-	var err: Error = image.load_png_from_buffer(body)
+	var err: Error = image.load_jpg_from_buffer(body)
+	if err != OK:
+		err = image.load_png_from_buffer(body)
+	if err != OK:
+		err = image.load_webp_from_buffer(body)
 	if err != OK:
 		map_error.emit("La imagen del mapa es ilegible: " + str(err))
 		_loading = false
@@ -384,7 +388,11 @@ func _on_terrain_completed(result: int, response_code: int, _resp_headers: Packe
 		build_offline_demo_diorama()
 		return
 	var image := Image.new()
-	var err: Error = image.load_png_from_buffer(body)
+	var err: Error = image.load_jpg_from_buffer(body)
+	if err != OK:
+		err = image.load_png_from_buffer(body)
+	if err != OK:
+		err = image.load_webp_from_buffer(body)
 	if err != OK:
 		map_error.emit("La elevacion es ilegible: " + str(err))
 		_loading = false

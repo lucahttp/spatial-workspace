@@ -15,20 +15,27 @@ const CATEGORY_ADVANCED := "Avanzado"
 
 const APPS := [
 	{"id": "notes", "title": "Notas", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Notas espaciales"},
-	{"id": "web", "title": "Web / Preview", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Navegador y documentos"},
+	{"id": "web", "title": "Browser", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Navegador WebView real y PDF"},
+	{"id": "files", "title": "Archivos", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Explorador de archivos del proyecto", "dev": false},
+	{"id": "diff", "title": "Diff", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Cambios de la sesión y git", "dev": false},
+	{"id": "terminal", "title": "Terminal", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Comandos con dictado y SafetyGate", "dev": false},
 	{"id": "articles", "title": "Artículos", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.VOLUME, "description": "Gestor giratorio de fuentes"},
 	{"id": "map", "title": "Mapa 3D", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.VOLUME, "description": "Diorama del entorno"},
 	{"id": "ideas", "title": "Ideas", "category": CATEGORY_AI, "kind": Kind.VOLUME, "description": "Grafo de conocimiento"},
 	{"id": "generate", "title": "Generar UI", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Interfaz declarativa por IA"},
+	{"id": "agent_studio", "title": "Agente IA", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "OpenCode v2 con streaming y superficies", "dev": false},
+	{"id": "side_chat", "title": "Side Chat", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Chat contextual junto a una superficie", "dev": false},
 	{"id": "scan", "title": "Escanear", "category": CATEGORY_AI, "kind": Kind.SPACE_ACTION, "description": "Escanear y anclar el espacio"},
 	{"id": "sensors", "title": "Sensores", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Cámaras y NPU", "dev": true},
 	{"id": "agents", "title": "Agentes", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Tareas y artefactos", "dev": true},
 	{"id": "settings", "title": "Ajustes", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Configuración"},
+	{"id": "spotlight", "title": "Spotlight", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Búsqueda rápida y comandos", "dev": false},
 	{"id": "help", "title": "Ayuda", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Gestos y atajos"},
 	{"id": "desktop", "title": "Mostrar escritorio", "category": CATEGORY_SYSTEM, "kind": Kind.SPACE_ACTION, "description": "Solo orbe y menú"},
 	{"id": "space_mode", "title": "Espacio completo", "category": CATEGORY_SYSTEM, "kind": Kind.SPACE_ACTION, "description": "Cambiar Shared / Full Space"},
 	{"id": "voice", "title": "Voz", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Transcripción y voz"},
 	{"id": "diagnostics", "title": "Diagnóstico", "category": CATEGORY_ADVANCED, "kind": Kind.WINDOW, "description": "FPS y estado XR", "dev": true},
+	{"id": "gestures", "title": "Gestos Lab", "category": CATEGORY_ADVANCED, "kind": Kind.WINDOW, "description": "Poses manuales y grabación", "dev": true},
 	{"id": "code", "title": "Código", "category": CATEGORY_ADVANCED, "kind": Kind.WINDOW, "description": "Editor integrado", "dev": true},
 ]
 

@@ -811,6 +811,10 @@ func preview_file(path_or_url: String, options: Dictionary = {}) -> Dictionary:
 			return _preview_local_openscad(record, target, options)
 		MIME_CATEGORY_FOLDER:
 			return preview_folder(target, [], options)
+		MIME_CATEGORY_PDF:
+			return _preview_local_web_media(record, target, "pdf", options)
+		MIME_CATEGORY_VIDEO:
+			return _preview_local_web_media(record, target, "video", options)
 		MIME_CATEGORY_TEXT, MIME_CATEGORY_MARKDOWN, MIME_CATEGORY_CODE, MIME_CATEGORY_CSV, MIME_CATEGORY_TABLE, MIME_CATEGORY_JSON:
 			return _preview_local_text(record, target, options)
 		_:
@@ -1540,6 +1544,28 @@ func _parse_commons_results(body: PackedByteArray, limit: int) -> Array:
 				"page": "https://commons.wikimedia.org/wiki/File:" + file_title.uri_encode(),
 			})
 	return results
+
+
+func _preview_local_web_media(record: Dictionary, path: String, mode: String, options: Dictionary) -> Dictionary:
+	if _web_panel_script == null or _host_3d == null:
+		return _preview_local_binary(record, path, options)
+	var web_panel: Node3D = _web_panel_script.new() as Node3D
+	if web_panel == null:
+		return _preview_local_binary(record, path, options)
+	web_panel.name = "QuickLookWebPanel_%s" % mode
+	_host_3d.add_child(web_panel)
+	_place_node(web_panel, _active_previews.size())
+	var title_txt: String = String(record.get("title", path.get_file()))
+	if mode == "pdf" and web_panel.has_method("open_pdf"):
+		web_panel.call("open_pdf", path, title_txt)
+	elif mode == "video" and web_panel.has_method("play_video"):
+		web_panel.call("play_video", path, title_txt)
+	elif web_panel.has_method("load_url"):
+		web_panel.call("load_url", path, title_txt)
+	record["node"] = web_panel
+	record["renderer"] = "spatial_web_panel_3d"
+	_register_preview(record)
+	return record
 
 
 # --- Local binary fallback --------------------------------------------------
