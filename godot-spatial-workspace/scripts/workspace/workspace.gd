@@ -29,6 +29,9 @@ const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
 const SpatialUiRenderer2DScript := preload("res://scripts/ui/spatial_ui_renderer_2d.gd")
 const SpatialVolumeRenderer3DScript := preload("res://scripts/ui/spatial_volume_renderer_3d.gd")
 const SensorLabPanelScript := preload("res://scripts/ui/sensor_lab_panel_3d.gd")
+const AppRegistryScript := preload("res://scripts/workspace/app_registry.gd")
+const LauncherVolumeScript := preload("res://scripts/workspace/launcher_volume.gd")
+const SpaceControllerScript := preload("res://scripts/workspace/space_controller.gd")
 
 const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
 
@@ -117,6 +120,11 @@ var _spatial_engines_initialized: bool = false
 var _last_synced_hover_id: String = ""
 var _spatial_env: Node3D = null
 var _pending_surface_anchors: Dictionary = {}
+var _launcher: Node3D = null
+var _space: SpatialSpaceController = null
+var _help_window: Node3D = null
+var _launcher_signature: String = ""
+var _clean_startup_done: bool = false
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -247,6 +255,7 @@ func _ready() -> void:
 
 	_setup_orchestrator_services()
 	_init_spatial_ai_engines()
+	_setup_desktop_shell()
 
 	_demo_tour_timer = Timer.new()
 	_demo_tour_timer.name = "DemoTourTimer"
@@ -263,6 +272,312 @@ func _ready() -> void:
 	_showcase_timer.autostart = false
 	_showcase_timer.timeout.connect(_on_orchestrator_showcase_tick)
 	add_child(_showcase_timer)
+
+
+# --- Desktop shell (visionOS model: Windows / Volumes / Spaces) ------------
+
+func _setup_desktop_shell() -> void:
+	if _space == null:
+		_space = SpaceControllerScript.new()
+		_space.name = "SpaceController"
+		add_child(_space)
+		_space.setup(self, _xr_manager)
+	if _launcher == null:
+		_launcher = LauncherVolumeScript.new()
+		_launcher.name = "LauncherVolume"
+		add_child(_launcher)
+		if _launcher.has_signal("entry_activated"):
+			_launcher.connect("entry_activated", _on_launcher_entry_activated)
+		if _launcher.has_signal("close_requested"):
+			_launcher.connect("close_requested", _on_launcher_close_requested)
+		var cam: Camera3D = _active_spatial_camera()
+		var origin := Vector3(0.0, 1.55, 0.0)
+		var fwd := Vector3(0.0, 0.0, -1.0)
+		if cam != null:
+			origin = cam.global_position
+			fwd = -cam.global_basis.z
+			fwd.y = 0.0
+			if fwd.length_squared() > 0.0001:
+				fwd = fwd.normalized()
+		var pos: Vector3 = origin + fwd * 1.15
+		pos.y = origin.y - 0.22
+		_launcher.global_position = pos
+	if _help_window == null:
+		_build_help_window()
+	call_deferred("_apply_clean_desktop_state")
+
+
+func _build_help_window() -> void:
+	_help_window = PANEL_SCENE.instantiate() as Node3D
+	if _help_window == null:
+		return
+	_help_window.name = "HelpWindow"
+	_help_window.visible = false
+	if _help_window.get("panel_size") != null:
+		_help_window.set("panel_size", Vector2(0.78, 0.5))
+	add_child(_help_window)
+	if _help_window.has_signal("close_requested"):
+		_help_window.connect("close_requested", func() -> void: _help_window.visible = false)
+	var content: Control = _ensure_panel_content_root(_help_window)
+	if content == null:
+		return
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 26)
+	margin.add_theme_constant_override("margin_right", 26)
+	margin.add_theme_constant_override("margin_top", 26)
+	margin.add_theme_constant_override("margin_bottom", 26)
+	content.add_child(margin)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	margin.add_child(col)
+	var title := Label.new()
+	title.text = "Cómo usar"
+	title.add_theme_font_size_override("font_size", 26)
+	col.add_child(title)
+	var body := Label.new()
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_theme_font_size_override("font_size", 15)
+	body.text = "Manos\n• Señalá con el índice (resto cerrado) para activar el puntero.\n• Pinchá pulgar-índice para hacer click.\n• Agarrá una ventana desde su barra inferior para moverla.\n• Dos manos: escalá y rotá.\n\nControles PICO\n• Trigger: click · Grip: mover · A / X: voz\n\nMenú\n• Abrí apps, enfocá ventanas abiertas o volvé a Mostrar escritorio."
+	col.add_child(body)
+
+
+func _apply_clean_desktop_state() -> void:
+	_clean_startup_done = true
+	for node in [_studio, _preview, _carousel, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _bars]:
+		if node != null and node is Node3D:
+			(node as Node3D).visible = false
+	if _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel):
+		_sensor_lab_panel.visible = false
+	if _help_window != null and is_instance_valid(_help_window):
+		_help_window.visible = false
+	if _orb != null:
+		_orb.visible = true
+		_orb.position = Vector3(0.0, 1.56, -0.96)
+		_orb.rotation = Vector3.ZERO
+		_orb.scale = Vector3.ONE
+	if _launcher != null:
+		_launcher.visible = true
+	_launcher_signature = ""
+	_refresh_launcher_entries()
+
+
+func show_desktop() -> void:
+	for node in [_studio, _preview, _carousel, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _help_window]:
+		if node != null and node is Node3D:
+			(node as Node3D).visible = false
+	if _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel):
+		_sensor_lab_panel.visible = false
+	for note in _spatial_notes:
+		if note != null and is_instance_valid(note) and note is Node3D:
+			(note as Node3D).visible = false
+	if _launcher != null:
+		_launcher.visible = true
+	_launcher_signature = ""
+	_refresh_launcher_entries()
+	_status("Escritorio limpio")
+
+
+func toggle_launcher() -> void:
+	if _launcher == null:
+		return
+	_launcher.visible = not _launcher.visible
+	_status("Menú %s" % ("abierto" if _launcher.visible else "cerrado"))
+
+
+func _on_launcher_close_requested() -> void:
+	if _launcher != null:
+		_launcher.visible = false
+	_status("Menú cerrado (decí “menú” o “escritorio” para reabrirlo)")
+
+
+func _on_launcher_entry_activated(entry_id: String) -> void:
+	var id: String = entry_id.strip_edges()
+	match id:
+		"desktop":
+			show_desktop()
+		"space_mode":
+			if _space != null:
+				_space.toggle_mode()
+				_status("Espacio: %s" % ("compartido" if _space.is_shared_space() else "completo"))
+		"scan":
+			if _spatial_lab != null:
+				_spatial_lab.visible = true
+			start_quick_room_scan()
+		_:
+			open_app(id)
+	_launcher_signature = ""
+	_refresh_launcher_entries()
+
+
+func _app_node(app_id: String) -> Node3D:
+	match app_id:
+		"web":
+			return _preview
+		"articles":
+			return _carousel
+		"ideas":
+			return _graph
+		"settings", "voice":
+			return _transcript
+		"help":
+			return _help_window
+		"sensors":
+			if _sensor_lab_panel == null or not is_instance_valid(_sensor_lab_panel):
+				_ensure_sensor_lab_panel()
+			return _sensor_lab_panel
+		"agents":
+			return _orchestrator_hub
+		"diagnostics":
+			return _spatial_lab
+		"code":
+			return _studio
+	return null
+
+
+func _is_app_open(app_id: String) -> bool:
+	match app_id:
+		"notes":
+			for note in _spatial_notes:
+				if note != null and is_instance_valid(note) and note is Node3D and (note as Node3D).visible:
+					return true
+			return false
+		"map":
+			for rec_v in _generative_parts.values():
+				if rec_v is Dictionary and String((rec_v as Dictionary).get("kind", "")) == "volume":
+					var n_v: Variant = (rec_v as Dictionary).get("node", null)
+					if n_v is Node3D and is_instance_valid(n_v as Node3D) and (n_v as Node3D).visible:
+						return true
+			return false
+		"generate":
+			for rec_v in _generative_parts.values():
+				if rec_v is Dictionary:
+					var n_v2: Variant = (rec_v as Dictionary).get("node", null)
+					if n_v2 is Node3D and is_instance_valid(n_v2 as Node3D) and (n_v2 as Node3D).visible:
+						return true
+			return false
+		"scan":
+			return _space != null and _space.get_scan_state() != "idle" and _space.get_scan_state() != "unavailable"
+	var node: Node3D = _app_node(app_id)
+	return node != null and is_instance_valid(node) and node.visible
+
+
+func _refresh_launcher_entries() -> void:
+	if _launcher == null or not is_instance_valid(_launcher) or not _launcher.has_method("set_entries"):
+		return
+	var entries: Array = AppRegistryScript.get_launcher_entries(false)
+	var sig_parts: Array[String] = []
+	for entry_v in entries:
+		var entry: Dictionary = entry_v as Dictionary
+		var app_id: String = String(entry.get("id", ""))
+		var is_open: bool = _is_app_open(app_id)
+		entry["open"] = is_open
+		if is_open:
+			sig_parts.append(app_id)
+	var sig: String = "v2:%d:%s" % [entries.size(), ",".join(sig_parts)]
+	if sig == _launcher_signature:
+		return
+	_launcher_signature = sig
+	_launcher.call("set_entries", entries)
+
+
+func _update_launcher_if_needed() -> void:
+	var parts: Array[String] = []
+	var apps: Array = AppRegistryScript.get_launcher_entries(false)
+	for app_v in apps:
+		var app_id: String = String((app_v as Dictionary).get("id", ""))
+		if _is_app_open(app_id):
+			parts.append(app_id)
+	var sig: String = "v2:%d:%s" % [apps.size(), ",".join(parts)]
+	if sig != _launcher_signature:
+		_refresh_launcher_entries()
+
+
+func _place_node_in_front(node: Node3D, is_volume: bool) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var cam: Camera3D = _active_spatial_camera()
+	var origin := Vector3(0.0, 1.55, 0.0)
+	var fwd := Vector3(0.0, 0.0, -1.0)
+	if cam != null:
+		origin = cam.global_position
+		fwd = -cam.global_basis.z
+		fwd.y = 0.0
+		if fwd.length_squared() > 0.0001:
+			fwd = fwd.normalized()
+	var dist: float = 1.05 if is_volume else 1.25
+	var target: Vector3 = origin + fwd * dist
+	target.y = origin.y - (0.10 if is_volume else 0.05)
+	node.global_position = target
+	var to_user: Vector3 = origin - target
+	to_user.y = 0.0
+	if to_user.length_squared() > 0.0001:
+		node.rotation.y = atan2(to_user.x, to_user.z)
+
+
+func open_app(app_id: String) -> void:
+	match app_id:
+		"notes":
+			spawn_spatial_note()
+		"settings":
+			if _transcript != null:
+				_transcript.visible = true
+			_open_transcript_settings("xr")
+		"voice":
+			if _transcript != null:
+				_transcript.visible = true
+		"scan":
+			if _spatial_lab != null:
+				_spatial_lab.visible = true
+			start_quick_room_scan()
+		"map":
+			var has_map := false
+			for rec_v in _generative_parts.values():
+				if rec_v is Dictionary and String((rec_v as Dictionary).get("kind", "")) == "volume":
+					has_map = true
+					break
+			if not has_map:
+				show_spatial_map("", {"title": "Mapa 3D"})
+		"generate":
+			var has_gen := false
+			for rec_v in _generative_parts.values():
+				if rec_v is Dictionary:
+					has_gen = true
+					break
+			if not has_gen:
+				var demo_spec := {
+					"schema_version": 1,
+					"part_id": "demo_ui",
+					"title": "Panel generado",
+					"container": "window",
+					"root": {"type": "stack", "children": [
+						{"type": "heading", "text": "Sistema listo"},
+						{"type": "text", "text": "Interfaz generada en tiempo real."},
+					]},
+				}
+				render_spatial_part(demo_spec, {"title": "Panel generado"})
+			else:
+				for rec_v in _generative_parts.values():
+					if rec_v is Dictionary:
+						var gn_v: Variant = (rec_v as Dictionary).get("node", null)
+						if gn_v is Node3D and is_instance_valid(gn_v as Node3D):
+							(gn_v as Node3D).visible = true
+							_place_node_in_front(gn_v as Node3D, String((rec_v as Dictionary).get("kind", "")) == "volume")
+		_:
+			var node: Node3D = _app_node(app_id)
+			if node == null or not is_instance_valid(node):
+				return
+			if not node.visible:
+				node.visible = true
+				var is_vol: bool = app_id == "articles" or app_id == "ideas"
+				_place_node_in_front(node, is_vol)
+			elif app_id in ["web", "articles", "ideas", "help"]:
+				# Already open: bring it back in front as the focused window/volume.
+				_place_node_in_front(node, app_id == "articles" or app_id == "ideas")
+			SpatialAudioScript.play_click(get_tree(), node.global_position if node.is_inside_tree() else Vector3.ZERO)
+	_status("App: %s" % app_id)
+	_launcher_signature = ""
+	_refresh_launcher_entries()
 
 
 ## Wires CodeStudio 2D signals (detach views, run code).
@@ -367,6 +682,13 @@ func _on_voice_command_submitted(utterance: String) -> void:
 			_status("Galería abierta")
 	elif low.contains("ordenar arco"):
 		arrange_spatial_workspace("arc")
+	elif low.contains("menú") or low.contains("menu") or low.contains("inicio"):
+		toggle_launcher()
+	elif low.contains("mostrar escritorio") or low.contains("escritorio"):
+		show_desktop()
+	elif low.contains("espacio completo") or low.contains("shared space"):
+		if _space != null:
+			_space.toggle_mode()
 	if _orb != null and _orb.has_method("set_state"):
 		_orb.set_state(_orb.State.LISTENING)
 		SpatialAudioScript.play_listening_start(get_tree(), _orb.global_position)
@@ -1008,16 +1330,22 @@ func reset_xr_layout() -> void:
 		_transcript.visible = true
 	if _orchestrator_hub != null:
 		_orchestrator_hub.visible = true
-	if _spatial_lab != null:
-		_spatial_lab.visible = true
+	if _help_window != null and is_instance_valid(_help_window):
+		_help_window.visible = false
+	if _launcher != null:
+		_launcher.visible = true
 	if _orb != null:
 		_orb.position = Vector3(0.0, 1.56, -0.96)
 		_orb.rotation = Vector3.ZERO
 		_orb.scale = Vector3.ONE
+		_orb.visible = true
+	_launcher_signature = ""
+	_refresh_launcher_entries()
 	SpatialAudioScript.play_chime(get_tree())
 
 
 func _process(delta: float) -> void:
+	_update_launcher_if_needed()
 	_sync_pointer_hover_samples()
 	if _object_controller != null and _object_controller.get_deferred_count() > 0:
 		var applied_deferred: Array[Dictionary] = _object_controller.process_deferred_queue(_active_spatial_camera())
@@ -1623,6 +1951,14 @@ func _get_pico_mesh_manager() -> Node3D:
 ## Starts a guided quick room scan. A negative duration resolves the
 ## `mesh_auto_freeze_sec` interaction rule (default 10 s).
 func start_quick_room_scan(duration_sec: float = -1.0) -> Dictionary:
+	if _space != null:
+		var space_res: Dictionary = _space.start_scan(duration_sec)
+		if bool(space_res.get("ok", false)):
+			_status("Escaneo: %.0f s (%s)" % [float(space_res.get("duration_sec", 10.0)), String(space_res.get("scan_state", "scanning"))])
+		else:
+			_status("Escaneo no disponible")
+		_launcher_signature = ""
+		return space_res
 	var duration: float = duration_sec
 	if duration < 0.0:
 		var mgr: SpatialSettingsManagerScript = get_settings_manager()
@@ -1650,6 +1986,12 @@ func start_quick_room_scan(duration_sec: float = -1.0) -> Dictionary:
 
 ## Freezes the live room scan and reports its final coverage.
 func freeze_room_scan() -> Dictionary:
+	if _space != null:
+		var space_res: Dictionary = _space.freeze_scan()
+		if bool(space_res.get("ok", false)):
+			_status("Escaneo congelado: %s · %.0f%%" % [String(space_res.get("scan_state", "")), float(space_res.get("coverage_ratio", 0.0)) * 100.0])
+		_launcher_signature = ""
+		return space_res
 	var mesh: Node3D = _get_pico_mesh_manager()
 	if mesh == null or not mesh.has_method("freeze_scanning"):
 		return {"ok": false, "scan_state": "unavailable", "coverage_ratio": 0.0}
@@ -1756,19 +2098,25 @@ func save_locked_surface_anchors() -> bool:
 		}
 	if anchors.is_empty():
 		return false
+	if _space != null:
+		return _space.save_anchors(anchors)
 	return bool(env.call("save_surface_anchors", anchors))
 
 
 ## Restores every persisted locked surface anchor that matches an active panel
 ## or note. Unmatched records stay queued until their panel is recreated.
 func restore_locked_surface_anchors() -> int:
-	var env: Node3D = _get_spatial_environment()
-	if env == null or not env.has_method("load_surface_anchors"):
-		return 0
-	var anchors_var: Variant = env.call("load_surface_anchors")
-	if not (anchors_var is Dictionary):
-		return 0
-	var anchors: Dictionary = anchors_var
+	var anchors: Dictionary = {}
+	if _space != null:
+		anchors = _space.load_anchors()
+	else:
+		var env: Node3D = _get_spatial_environment()
+		if env == null or not env.has_method("load_surface_anchors"):
+			return 0
+		var anchors_var: Variant = env.call("load_surface_anchors")
+		if not (anchors_var is Dictionary):
+			return 0
+		anchors = anchors_var as Dictionary
 	var restored: int = 0
 	for key_v in anchors.keys():
 		var key: String = str(key_v)
@@ -3062,15 +3410,26 @@ func _apply_xr_layout(tween: Tween) -> void:
 	if _preview != null:
 		_preview.visible = false
 	if _transcript != null:
-		_transcript.visible = true
+		_transcript.visible = false
 	if _orchestrator_hub != null:
-		_orchestrator_hub.visible = true
+		_orchestrator_hub.visible = false
 	if _spatial_lab != null:
-		_spatial_lab.visible = true
+		_spatial_lab.visible = false
+	if _carousel != null:
+		_carousel.visible = false
+	if _graph != null:
+		_graph.visible = false
+	if _pads != null:
+		_pads.visible = false
+	if _bars != null:
+		_bars.visible = false
 	if _orb != null:
-		_animate_node(tween, _orb, Vector3(0.0, 1.86, -1.08), Vector3.ZERO, Vector3.ONE)
+		_animate_node(tween, _orb, Vector3(0.0, 1.56, -0.96), Vector3.ZERO, Vector3.ONE)
+	# Desktop shell: saved layout only restores positions of the apps that the
+	# user opens explicitly from the Menu (never forces dev panels on screen).
 	if tween == null and FileAccess.file_exists(XR_LAYOUT_SAVE_PATH):
 		load_xr_layout()
+	call_deferred("_apply_clean_desktop_state")
 
 
 func _animate_node(tween: Tween, node: Node3D, target_pos: Vector3, target_rot: Vector3, target_scale: Vector3) -> void:

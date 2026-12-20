@@ -1281,7 +1281,9 @@ def main() -> int:
     check_suite2_godot_contracts()
     check_suite3_scene_integrity()
     check_suite4_python_powershell()
-    check_suite5_webxr_and_build()
+    # Suite 5 (legacy WebXR/Vite app) moved to the `deprecated/webxr` branch.
+    print("\n=== Suite 5: Legacy web app ===")
+    print("[SKIP] Legacy WebXR/Vite app archived on branch deprecated/webxr")
     print("\n" + ("ALL VERIFICATION SUITES PASSED" if not FAILURES else f"FAILED ({len(FAILURES)} issues)"))
     return 0 if not FAILURES else 1
 
