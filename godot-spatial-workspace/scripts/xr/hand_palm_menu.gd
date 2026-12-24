@@ -18,11 +18,17 @@ const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
 
-const PANEL_SIZE := Vector2(0.32, 0.082)
-const PIXEL_SIZE := Vector2i(640, 164)
-const GRACE_HOLD_SEC := 0.25
+const PANEL_SIZE := Vector2(0.27, 0.135)
+const PIXEL_SIZE := Vector2i(540, 270)
+const GRACE_HOLD_SEC := 0.35
+const ANCHOR_UP_OFFSET_M := 0.115
+const ANCHOR_TO_CAM_OFFSET_M := 0.020
+const ANCHOR_DEADBAND_M := 0.015
+const FREEZE_APPROACH_DIST_M := 0.14
+const HOVER_HOLD_DIST_M := 0.18
 
-## Compact ergonomics: 5 pills share 640 px at 18 px body font.
+## Compact Aeri quick-dock: 4x2 default (~124 x 119 px tiles) with 3 columns
+## for compact/custom lists (<= 6 items), keeping 18 px labels unclipped.
 const BUTTON_GAP_PX := 8
 const BUTTON_FONT_PX: int = VisionOSThemeScript.BODY_FONT_MID_PX
 
@@ -37,7 +43,7 @@ const POKE_EXIT_M := 0.032
 const POKE_COOLDOWN_MS := 220
 const OPPOSITE_HAND := 1
 
-const DEFAULT_ACTIONS: Array[String] = ["menu", "spotlight", "mic_mute", "desktop", "recenter"]
+const DEFAULT_ACTIONS: Array[String] = ["sensor_lab", "mic_mute", "agent_studio", "toggle_mr", "desktop", "recenter", "spawn_note", "spotlight"]
 const ACTION_LABELS := {
 	"menu": "Menú",
 	"spotlight": "Spotlight",
@@ -45,24 +51,26 @@ const ACTION_LABELS := {
 	"agent_studio": "Agente",
 	"desktop": "Escritorio",
 	"recenter": "Recentrar",
+	"spawn_note": "+ Nota",
+	"toggle_mr": "MR/VR",
+	"sensor_lab": "Sensor Lab",
+	"sensors": "Sensor Lab",
 	# Legacy action ids kept for existing configurations.
 	"voice": "Voz",
-	"spawn_note": "Nota",
-	"toggle_mr": "MR",
 	"reset_layout": "Reset",
 	"settings": "Ajustes",
 }
 
 const TINT_BASE_BG := Color(1.0, 1.0, 1.0, 0.10)
-const TINT_BASE_BORDER := Color(1.0, 1.0, 1.0, 0.16)
-const TINT_SKY_BG := Color(0.42, 0.72, 0.98, 0.34)
-const TINT_SKY_BORDER := Color(0.68, 0.87, 1.0, 0.64)
-const TINT_CORAL_BG := Color(0.96, 0.46, 0.42, 0.32)
-const TINT_CORAL_BORDER := Color(1.0, 0.66, 0.62, 0.58)
-const TINT_MINT_BG := Color(0.42, 0.82, 0.70, 0.28)
-const TINT_MINT_BORDER := Color(0.70, 0.95, 0.86, 0.52)
-const TINT_AMBER_BG := Color(0.95, 0.74, 0.40, 0.26)
-const TINT_AMBER_BORDER := Color(1.0, 0.86, 0.62, 0.48)
+const TINT_BASE_BORDER := Color(0.0, 0.0, 0.0, 0.0)
+const TINT_SKY_BG := Color(0.9412, 0.9412, 0.9412, 1.0)
+const TINT_SKY_BORDER := Color(0.0, 0.0, 0.0, 0.0)
+const TINT_CORAL_BG := Color(1.0, 0.1882, 0.2824, 0.95)
+const TINT_CORAL_BORDER := Color(0.0, 0.0, 0.0, 0.0)
+const TINT_MINT_BG := Color(0.2902, 0.8706, 0.5020, 0.22)
+const TINT_MINT_BORDER := Color(0.0, 0.0, 0.0, 0.0)
+const TINT_AMBER_BG := Color(1.0, 0.7020, 0.2784, 0.26)
+const TINT_AMBER_BORDER := Color(0.0, 0.0, 0.0, 0.0)
 
 static var _shadow_texture: ImageTexture = null
 
@@ -80,7 +88,7 @@ var _anchor_xf: Transform3D = Transform3D.IDENTITY
 var _grace_timer: float = 0.0
 var _travel_tween: Tween = null
 
-var _row: HBoxContainer = null
+var _row: GridContainer = null
 var _button_theme: Theme = null
 var _actions: Array[String] = []
 var _action_buttons: Dictionary = {}
@@ -89,11 +97,15 @@ var _launcher_open: bool = false
 var _spotlight_open: bool = false
 var _mic_muted: bool = false
 var _desktop_hidden: bool = false
+var _sensor_lab_open: bool = false
 
 var _poke_touching: bool = false
 var _poke_hovering: bool = false
 var _poke_last_pixel: Vector2 = Vector2.ZERO
 var _poke_cooldown_until_ms: int = 0
+var _poke_prev_local_z: float = 1.0
+var _last_deadband_target: Vector3 = Vector3.ZERO
+var _has_deadband_target: bool = false
 
 
 func _ready() -> void:
@@ -124,7 +136,7 @@ func _build_menu_nodes() -> void:
 	_viewport.size = PIXEL_SIZE
 	_viewport.transparent_bg = true
 	_viewport.handle_input_locally = true
-	_viewport.msaa_2d = Viewport.MSAA_2X
+	_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_viewport)
 
@@ -134,10 +146,10 @@ func _build_menu_nodes() -> void:
 	mat.set_shader_parameter("content_tex", viewport_tex)
 	mat.set_shader_parameter("surface_tex", viewport_tex)
 	mat.set_shader_parameter("aspect_ratio", PANEL_SIZE.x / maxf(PANEL_SIZE.y, 0.01))
-	mat.set_shader_parameter("corner_radius", 0.08)
-	mat.set_shader_parameter("border_width", 0.010)
-	mat.set_shader_parameter("glass_tint", Color(0.10, 0.11, 0.14, 0.78))
-	mat.set_shader_parameter("border_color", Color(1.0, 1.0, 1.0, 0.30))
+	mat.set_shader_parameter("corner_radius", 0.048)
+	mat.set_shader_parameter("border_width", 0.005)
+	mat.set_shader_parameter("glass_tint", Color(0.0471, 0.0392, 0.0549, 0.96))
+	mat.set_shader_parameter("border_color", Color(0.949, 0.941, 0.961, 0.14))
 	mat.set_shader_parameter("hover_mix", 0.0)
 	mat.set_shader_parameter("focus_dim", 1.0)
 	mat.set_shader_parameter("panel_alpha", 1.0)
@@ -159,10 +171,11 @@ func _build_menu_nodes() -> void:
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_panel.add_child(margin)
 
-	_row = HBoxContainer.new()
+	_row = GridContainer.new()
 	_row.name = "ActionRow"
-	_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	_row.add_theme_constant_override("separation", BUTTON_GAP_PX)
+	_row.columns = 3
+	_row.add_theme_constant_override("h_separation", BUTTON_GAP_PX)
+	_row.add_theme_constant_override("v_separation", BUTTON_GAP_PX)
 	_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(_row)
 
@@ -253,11 +266,11 @@ func _make_compact_button_theme() -> Theme:
 	return theme
 
 
-func _make_pill_style(bg: Color, border: Color, radius: int = 16, margin: Vector4 = Vector4(8.0, 8.0, 8.0, 8.0)) -> StyleBoxFlat:
+func _make_pill_style(bg: Color, border: Color, radius: int = 12, margin: Vector4 = Vector4(8.0, 8.0, 8.0, 8.0)) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
-	sb.set_border_width_all(1)
+	sb.set_border_width_all(0 if border.a <= 0.001 else 1)
 	sb.set_corner_radius_all(radius)
 	sb.content_margin_left = margin.x
 	sb.content_margin_top = margin.y
@@ -268,17 +281,15 @@ func _make_pill_style(bg: Color, border: Color, radius: int = 16, margin: Vector
 	return sb
 
 
-func _apply_pill_style(btn: Button, bg: Color, border: Color) -> void:
+func _apply_pill_style(btn: Button, bg: Color, border: Color, dark_text: bool = false) -> void:
 	if btn == null:
 		return
 	var margin := Vector4(8.0, 8.0, 8.0, 8.0)
 	var hover_bg: Color = bg.lerp(Color(1.0, 1.0, 1.0, minf(bg.a + 0.08, 1.0)), 0.35)
-	var hover_border: Color = border.lerp(Color(1.0, 1.0, 1.0, minf(border.a + 0.14, 1.0)), 0.45)
 	var pressed_bg: Color = hover_bg.lerp(Color(1.0, 1.0, 1.0, minf(hover_bg.a + 0.06, 1.0)), 0.35)
-	var pressed_border: Color = hover_border.lerp(Color(1.0, 1.0, 1.0, minf(hover_border.a + 0.10, 1.0)), 0.4)
-	var normal: StyleBoxFlat = _make_pill_style(bg, border, 16, margin)
-	var hover: StyleBoxFlat = _make_pill_style(hover_bg, hover_border, 16, margin)
-	var pressed: StyleBoxFlat = _make_pill_style(pressed_bg, pressed_border, 16, margin)
+	var normal: StyleBoxFlat = _make_pill_style(bg, border, 12, margin)
+	var hover: StyleBoxFlat = _make_pill_style(hover_bg, border, 12, margin)
+	var pressed: StyleBoxFlat = _make_pill_style(pressed_bg, border, 12, margin)
 	btn.add_theme_stylebox_override("normal", normal)
 	btn.add_theme_stylebox_override("hover", hover)
 	btn.add_theme_stylebox_override("pressed", pressed)
@@ -287,6 +298,11 @@ func _apply_pill_style(btn: Button, bg: Color, border: Color) -> void:
 	btn.add_theme_stylebox_override("hover_mirrored", hover)
 	btn.add_theme_stylebox_override("pressed_mirrored", pressed)
 	btn.add_theme_stylebox_override("hover_pressed_mirrored", pressed)
+	var text_col: Color = VisionOSThemeScript.TEXT_ON_LIGHT if dark_text else VisionOSThemeScript.TEXT_PRIMARY
+	btn.add_theme_color_override("font_color", text_col)
+	btn.add_theme_color_override("font_hover_color", text_col)
+	btn.add_theme_color_override("font_pressed_color", text_col)
+	btn.add_theme_color_override("font_hover_pressed_color", text_col)
 
 
 func _bind_settings_manager() -> void:
@@ -323,10 +339,14 @@ func _read_configured_actions() -> Array[String]:
 				var aid: String = str(item_v).strip_edges().to_lower()
 				if not aid.is_empty() and not out.has(aid):
 					out.append(aid)
-	# Auto-migrate stale pre-redesign default profile saved on device so users
-	# immediately receive the new frosted quick-dock (Mic IA, Agente, Escritorio, Recentrar).
-	var legacy_default: Array[String] = ["voice", "spawn_note", "toggle_mr", "recenter", "reset_layout", "settings"]
-	if out.is_empty() or out == legacy_default:
+	# Auto-migrate stale saved profiles so users receive the left-hand quick
+	# dock with the one-tap Sensor Lab shortcut. Apps live on the right hand;
+	# Spotlight stays available on both docks.
+	var legacy_default_v1: Array[String] = ["voice", "spawn_note", "toggle_mr", "recenter", "reset_layout", "settings"]
+	var legacy_default_v2: Array[String] = ["menu", "spotlight", "mic_mute", "desktop", "recenter"]
+	var legacy_default_v3: Array[String] = ["mic_mute", "agent_studio", "toggle_mr", "desktop", "recenter", "spawn_note"]
+	var has_legacy_pair: bool = out.has("voice") and out.has("settings") and not out.has("mic_mute")
+	if out.is_empty() or out == legacy_default_v1 or out == legacy_default_v2 or out == legacy_default_v3 or has_legacy_pair:
 		out.clear()
 		for default_id in DEFAULT_ACTIONS:
 			out.append(default_id)
@@ -347,6 +367,7 @@ func rebuild_from_actions(actions: Array) -> void:
 	_actions = parsed
 	if _row == null:
 		return
+	_row.columns = 4 if parsed.size() > 6 else 3
 	for child in _row.get_children():
 		_row.remove_child(child)
 		child.queue_free()
@@ -387,15 +408,23 @@ func _apply_action_pills() -> void:
 		btn.text = _label_for_action(action_id)
 		var bg: Color = TINT_BASE_BG
 		var border: Color = TINT_BASE_BORDER
+		var dark_text := false
 		match action_id:
 			"menu":
 				if _launcher_open:
 					bg = TINT_SKY_BG
 					border = TINT_SKY_BORDER
+					dark_text = true
 			"spotlight":
 				if _spotlight_open:
 					bg = TINT_SKY_BG
 					border = TINT_SKY_BORDER
+					dark_text = true
+			"sensor_lab", "sensors":
+				if _sensor_lab_open:
+					bg = TINT_SKY_BG
+					border = TINT_SKY_BORDER
+					dark_text = true
 			"mic_mute":
 				if _mic_muted:
 					bg = TINT_CORAL_BG
@@ -407,7 +436,7 @@ func _apply_action_pills() -> void:
 				if _desktop_hidden:
 					bg = TINT_AMBER_BG
 					border = TINT_AMBER_BORDER
-		_apply_pill_style(btn, bg, border)
+		_apply_pill_style(btn, bg, border, dark_text)
 
 
 func set_launcher_open(open: bool) -> void:
@@ -427,6 +456,11 @@ func set_mic_muted(muted: bool) -> void:
 
 func set_desktop_hidden(hidden: bool) -> void:
 	_desktop_hidden = hidden
+	_apply_action_pills()
+
+
+func set_sensor_lab_open(open: bool) -> void:
+	_sensor_lab_open = open
 	_apply_action_pills()
 
 
@@ -494,19 +528,43 @@ func _process(delta: float) -> void:
 	if not _menu_open:
 		return
 	_update_opposite_index_poke()
+	if _xr_manager != null and _xr_manager.has_method("sync_palm_menu_open_state"):
+		_xr_manager.call("sync_palm_menu_open_state", 0, _menu_open)
+	if _is_poke_hand_approaching(FREEZE_APPROACH_DIST_M):
+		return
 	var cam := get_viewport().get_camera_3d()
 	if cam != null:
-		var target_pos := _anchor_xf.origin
-		global_position = global_position.lerp(target_pos, clampf(delta * 12.0, 0.0, 1.0))
 		var to_cam := cam.global_position - global_position
+		var cam_dir := to_cam.normalized() if to_cam.length_squared() > 0.001 else Vector3.BACK
+		var raw_target := _anchor_xf.origin + Vector3.UP * ANCHOR_UP_OFFSET_M + cam_dir * ANCHOR_TO_CAM_OFFSET_M
+		if not _has_deadband_target or raw_target.distance_to(_last_deadband_target) >= ANCHOR_DEADBAND_M:
+			_last_deadband_target = raw_target
+			_has_deadband_target = true
+		global_position = global_position.lerp(_last_deadband_target, clampf(delta * 10.0, 0.0, 1.0))
 		if to_cam.length_squared() > 0.001:
-			var flat := Vector3(to_cam.x, to_cam.y * 0.35, to_cam.z).normalized()
-			var yaw := atan2(flat.x, flat.z)
+			var to_cam_n := to_cam.normalized()
+			var yaw := atan2(to_cam_n.x, to_cam_n.z)
+			var target_pitch := clampf(-asin(clampf(to_cam_n.y, -0.9, 0.9)) * 0.65, deg_to_rad(-45.0), deg_to_rad(15.0))
 			rotation.y = lerp_angle(rotation.y, yaw, clampf(delta * 10.0, 0.0, 1.0))
-			rotation.x = lerpf(rotation.x, -0.18, clampf(delta * 10.0, 0.0, 1.0))
+			rotation.x = lerpf(rotation.x, target_pitch, clampf(delta * 10.0, 0.0, 1.0))
 
 
 # --- Dedicated near-field opposite-index tap detector -----------------------
+
+func _is_poke_hand_approaching(dist_limit_m: float) -> bool:
+	if _xr_manager == null and is_inside_tree():
+		_xr_manager = get_tree().get_first_node_in_group("xr_manager")
+	if _xr_manager == null or not _xr_manager.has_method("get_hand_index_tip_position"):
+		return false
+	var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", OPPOSITE_HAND)
+	if not bool(tip_info.get("active", false)):
+		return false
+	var tip_var: Variant = tip_info.get("position", null)
+	if not (tip_var is Vector3):
+		return false
+	var local: Vector3 = _surface.to_local(tip_var as Vector3)
+	return absf(local.x) <= PANEL_SIZE.x * 0.5 + 0.06 and absf(local.y) <= PANEL_SIZE.y * 0.5 + 0.06 and absf(local.z) <= dist_limit_m
+
 
 func _update_opposite_index_poke() -> void:
 	if not _menu_open or _surface == null or _viewport == null:
@@ -531,20 +589,33 @@ func _update_opposite_index_poke() -> void:
 	var half_y: float = PANEL_SIZE.y * 0.5
 	var within_xy: bool = absf(local.x) <= half_x and absf(local.y) <= half_y
 	var plane_dist: float = absf(local.z)
+	if within_xy and plane_dist <= HOVER_HOLD_DIST_M:
+		_grace_timer = maxf(_grace_timer, GRACE_HOLD_SEC)
+	if _xr_manager.has_method("set_near_field_interaction"):
+		_xr_manager.call("set_near_field_interaction", OPPOSITE_HAND, within_xy and plane_dist <= 0.15)
 	if not within_xy or plane_dist >= POKE_EXIT_M:
 		_poke_touching = false
+		_poke_prev_local_z = local.z
 		_set_poke_hover(false, Vector2.ZERO)
 		return
 	var uv := Vector2(local.x / PANEL_SIZE.x + 0.5, 0.5 - local.y / PANEL_SIZE.y)
 	var pixel := Vector2(uv.x * float(_viewport.size.x), uv.y * float(_viewport.size.y))
 	_set_poke_hover(true, pixel)
-	if plane_dist <= POKE_ENTER_M:
+	var crossed_front: bool = _poke_prev_local_z > 0.012 and local.z >= -0.015 and local.z <= POKE_ENTER_M
+	var idx_ok: bool = true
+	if _xr_manager.has_method("is_index_extended"):
+		idx_ok = bool(_xr_manager.call("is_index_extended", OPPOSITE_HAND))
+	var hand_free: bool = true
+	if _xr_manager.has_method("get_grip_owner"):
+		hand_free = _xr_manager.call("get_grip_owner", OPPOSITE_HAND) == null
+	if crossed_front and idx_ok and hand_free:
 		if not _poke_touching:
 			_poke_touching = true
 			var now_ms: int = Time.get_ticks_msec()
 			if now_ms >= _poke_cooldown_until_ms:
 				_poke_cooldown_until_ms = now_ms + POKE_COOLDOWN_MS
 				_trigger_poke_at_pixel(pixel)
+	_poke_prev_local_z = local.z
 
 
 func _trigger_poke_at_pixel(pixel: Vector2) -> void:
@@ -601,6 +672,9 @@ func _set_poke_hover(hovering: bool, pixel: Vector2) -> void:
 
 func _reset_poke_state() -> void:
 	_poke_touching = false
+	_poke_prev_local_z = 1.0
+	if _xr_manager != null and _xr_manager.has_method("set_near_field_interaction"):
+		_xr_manager.call("set_near_field_interaction", OPPOSITE_HAND, false)
 	if _poke_hovering and _viewport != null:
 		_poke_hovering = false
 		_viewport.notify_mouse_exited()
@@ -614,6 +688,10 @@ func set_menu_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY) ->
 		return
 	var changed := _menu_open != open
 	_menu_open = open
+	if _xr_manager != null and _xr_manager.has_method("sync_palm_menu_open_state"):
+		_xr_manager.call("sync_palm_menu_open_state", 0, _menu_open)
+	if not open:
+		_has_deadband_target = false
 	if _viewport != null:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if open else SubViewport.UPDATE_DISABLED
 	if _collider != null:

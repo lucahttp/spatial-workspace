@@ -658,6 +658,32 @@ func build_session_update_payload() -> Dictionary:
 						"required": ["scad_code"],
 					},
 				},
+				{
+					"type": "function",
+					"name": "search_3d_models",
+					"description": "Busca modelos 3D reales CC0 (.glb) en internet y los coloca en un arco interactivo frente al usuario.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"query": {"type": "string", "description": "Descripción o tipo de modelo 3D a buscar (ej. silla, linterna, pato, modelos 3d)."},
+							"count": {"type": "integer", "description": "Cantidad de modelos a mostrar (1..4)."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "create_3d_object",
+					"description": "Crea un objeto 3D multi-parte instantáneo (silla, mesa, lámpara, estantería, taza, pirámide, cubo, toroide, esfera) frente al usuario.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"description": {"type": "string", "description": "Descripción del objeto 3D a armar (ej. 'silla en 3D')."},
+							"title": {"type": "string", "description": "Título opcional."},
+							"use_openscad": {"type": "boolean", "description": "Intentar refinar via sidecar OpenSCAD si está disponible."},
+						},
+						"required": ["description"],
+					},
+				},
 			],
 			"tool_choice": "auto",
 		},

@@ -79,6 +79,14 @@ func load_saved_layout() -> bool:
 	return false
 
 
+func clear_saved_layout() -> bool:
+	var removed := false
+	if FileAccess.file_exists(SAVED_LAYOUT_PATH):
+		removed = DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVED_LAYOUT_PATH)) == OK
+	clear_layout()
+	return removed
+
+
 func clear_layout() -> void:
 	if is_instance_valid(_layout_root):
 		_layout_root.queue_free()

@@ -60,11 +60,18 @@ var _pulse_timers: Array[float] = []
 var _pulse_kinds: Array[String] = []
 ## Depth-only hand proxies used for MR occlusion in passthrough.
 var _depth_proxies: Array[MultiMeshInstance3D] = []
+## Reusable joint buffers (two hands) and cached XR reference frame.
+var _joint_pos_buf: Array = [[], []]
+var _frame_world_scale: float = 1.0
+var _frame_reference: Transform3D = Transform3D.IDENTITY
 
 
 func _ready() -> void:
 	_xr_manager = get_tree().get_first_node_in_group("xr_manager")
 	for i in HAND_PATHS.size():
+		var buf: Array[Vector3] = []
+		buf.resize(JOINT_COUNT)
+		_joint_pos_buf[i] = buf
 		var mmi := _make_hand_mesh()
 		mmi.name = "HandJoints%d" % i
 		add_child(mmi)
@@ -294,13 +301,31 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	var orb := _pinch_orbs[idx]
 	var mat := _pinch_mats[idx]
 	var tracker := XRServer.get_tracker(tracker_path) as XRHandTracker
+	var grace_active: bool = _xr_manager != null \
+		and _xr_manager.has_method("is_hand_tracking_grace_active") \
+		and bool(_xr_manager.call("is_hand_tracking_grace_active", idx))
 	if tracker == null or not tracker.has_tracking_data:
+		# Hold the last articulated pose during a 1-2 frame tracker dropout so
+		# the hands never blink out mid-gesture.
+		if grace_active:
+			return
+		_hide_hand_visuals(idx)
+		return
+	if _xr_manager != null and _xr_manager.has_method("_hand_tracker_has_valid_pose") and not bool(_xr_manager.call("_hand_tracker_has_valid_pose", idx)):
+		if grace_active:
+			return
 		_hide_hand_visuals(idx)
 		return
 	var palm_flags: int = int(tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM))
-	if palm_flags != 0 and (palm_flags & XRHandTracker.HAND_JOINT_FLAG_POSITION_TRACKED) == 0:
+	var pos_mask: int = XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID | XRHandTracker.HAND_JOINT_FLAG_POSITION_TRACKED
+	if palm_flags != 0 and (palm_flags & pos_mask) == 0:
+		if grace_active:
+			return
 		_hide_hand_visuals(idx)
 		return
+	# Cache the XR reference frame once per hand/frame instead of per joint.
+	_frame_world_scale = float(XRServer.get_world_scale())
+	_frame_reference = XRServer.get_reference_frame()
 	var raw_palm_origin: Vector3 = _adjusted_joint_transform(tracker, XRHandTracker.HAND_JOINT_PALM).origin
 	if not raw_palm_origin.is_finite() or raw_palm_origin.length_squared() <= 1e-6:
 		_hide_hand_visuals(idx)
@@ -335,8 +360,7 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 	bmi.visible = show_skel
 
 	var mm := mmi.multimesh
-	var joint_pos: Array[Vector3] = []
-	joint_pos.resize(JOINT_COUNT)
+	var joint_pos: Array[Vector3] = _joint_pos_buf[idx] as Array[Vector3]
 	var palm_xf := Transform3D.IDENTITY
 	for joint in JOINT_COUNT:
 		var xf := _adjusted_joint_transform(tracker, joint)
@@ -365,6 +389,15 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 				mm.set_instance_transform(index_tip_joint, Transform3D(tip_xf.basis, clamped_tip))
 
 	var bm := bmi.multimesh
+	# Stable per-bone frames: use the palm normal + knuckle lateral axis as
+	# roll references instead of a fixed world vector, so bones pointing along
+	# +/-X or +/-Y never flip 90 degrees (PICO emulator retargeting insight).
+	var hand_is_right: bool = idx == 1
+	var palm_normal_world: Vector3 = XRHandGeometry.compute_palm_normal(joint_pos, hand_is_right)
+	var lateral_hint: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] - joint_pos[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL]
+	if not lateral_hint.is_finite() or lateral_hint.length_squared() < 1e-8:
+		lateral_hint = Vector3.RIGHT if hand_is_right else Vector3.LEFT
+	var prev_bone_z: Vector3 = Vector3.ZERO
 	for b_idx in BONE_PAIRS.size():
 		var pair: Array = BONE_PAIRS[b_idx]
 		var a: Vector3 = joint_pos[int(pair[0])]
@@ -374,12 +407,11 @@ func _update_hand(idx: int, tracker_path: String) -> void:
 		if length < 0.001:
 			bm.set_instance_transform(b_idx, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), a))
 			continue
-		var y_axis := delta_v / length
-		var ref := Vector3.RIGHT if absf(y_axis.dot(Vector3.RIGHT)) < 0.9 else Vector3.FORWARD
-		var x_axis := y_axis.cross(ref).normalized()
-		var z_axis := x_axis.cross(y_axis).normalized()
-		var basis := Basis(x_axis, y_axis * length, z_axis)
-		bm.set_instance_transform(b_idx, Transform3D(basis, (a + b) * 0.5))
+		var basis := XRHandGeometry.stable_bone_basis(a, b, palm_normal_world, lateral_hint, prev_bone_z)
+		if basis.determinant() == 0.0:
+			basis = Basis.IDENTITY
+		prev_bone_z = basis.z
+		bm.set_instance_transform(b_idx, Transform3D(Basis(basis.x, basis.y * length, basis.z), (a + b) * 0.5))
 
 	var thumb_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_THUMB_TIP]
 	var index_tip: Vector3 = joint_pos[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
@@ -500,8 +532,8 @@ func _adjusted_joint_transform(tracker: XRHandTracker, joint: int) -> Transform3
 	var xf := tracker.get_hand_joint_transform(joint)
 	if not _is_transform_finite(xf):
 		xf = Transform3D.IDENTITY
-	xf.origin *= float(XRServer.get_world_scale())
-	return XRServer.get_reference_frame() * xf
+	xf.origin *= _frame_world_scale
+	return _frame_reference * xf
 
 
 static func _is_transform_finite(xf: Transform3D) -> bool:

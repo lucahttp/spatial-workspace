@@ -72,11 +72,20 @@ if (-not $SkipStt) {
 
 # 4. OpenCode v2 Server (:4096)
 if (-not $SkipOpenCode) {
+    $OpenCodeExe = $null
     $OpenCodeCmd = Get-Command opencode -ErrorAction SilentlyContinue
     if ($OpenCodeCmd) {
-        Start-StackProcess -Label "OpenCode v2 Server (:4096)" -FilePath $OpenCodeCmd.Source -ArgumentList @("serve", "--hostname", $BindHost, "--port", "4096")
+        $OpenCodeExe = $OpenCodeCmd.Source
     } else {
-        Write-Warning "opencode CLI no encontrado en PATH; omitiendo opencode serve."
+        $BunOpenCode = Join-Path $env:USERPROFILE ".bun\bin\opencode.exe"
+        if (Test-Path $BunOpenCode) {
+            $OpenCodeExe = $BunOpenCode
+        }
+    }
+    if ($OpenCodeExe) {
+        Start-StackProcess -Label "OpenCode v2 Server (:4096)" -FilePath $OpenCodeExe -ArgumentList @("serve", "--hostname", $BindHost, "--port", "4096")
+    } else {
+        Write-Warning "opencode CLI no encontrado en PATH ni en ~/.bun/bin/opencode.exe; omitiendo opencode serve."
     }
 }
 

@@ -19,6 +19,7 @@ const PoseRecorder = preload("res://scripts/xr/hand_pose_recorder.gd")
 const DatasetLogger = preload("res://scripts/xr/hand_gesture_dataset_logger.gd")
 const BodyDetector = preload("res://scripts/xr/hand_body_pose_detector.gd")
 const ActionBridge = preload("res://scripts/xr/hand_action_bridge.gd")
+const HandInputProcessor = preload("res://scripts/xr/xr_hand_input_processor.gd")
 
 var _failures: PackedStringArray = PackedStringArray()
 var _checks: int = 0
@@ -76,6 +77,7 @@ func _make_synthetic_hand(is_right: bool, mode: String) -> Array[Vector3]:
 
 func _run_checks() -> void:
 	_test_geometry_and_pose_engine()
+	_test_index_pointing_and_clicks()
 	_test_microgesture_and_mlp()
 	_test_gesture_state_machine()
 	_test_pose_library_and_recorder()
@@ -122,6 +124,77 @@ func _test_geometry_and_pose_engine() -> void:
 	var point_res: Dictionary = point_engine.call("update_hand", 1, _make_synthetic_hand(true, "point"), head, 0.02)
 	_assert(bool(point_res.get("is_point_poke", false)), "point pose detected")
 	_assert(not bool(point_res.get("grip", false)), "point never triggers grip")
+
+
+func _test_index_pointing_and_clicks() -> void:
+	# 1. Angled pointing hand (40 deg right from -Z) validates true index ray.
+	var angled := _make_synthetic_hand(true, "point")
+	var finger_dir := Vector3(sin(deg_to_rad(40.0)), 0.0, -cos(deg_to_rad(40.0))).normalized()
+	var i_meta: Vector3 = angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL]
+	var i_prox: Vector3 = i_meta + finger_dir * 0.045
+	angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] = i_prox
+	angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE] = i_prox + finger_dir * 0.036
+	angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL] = i_prox + finger_dir * 0.062
+	angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = i_prox + finger_dir * 0.082
+
+	var idx_ray: Dictionary = HandGeometry.compute_index_pointing_ray(angled)
+	_assert(bool(idx_ray.get("valid", false)), "compute_index_pointing_ray valid on angled finger")
+	var idx_dir: Vector3 = idx_ray.get("direction", Vector3.ZERO) as Vector3
+	var idx_origin: Vector3 = idx_ray.get("origin", Vector3.ZERO) as Vector3
+	_assert(rad_to_deg(idx_dir.angle_to(finger_dir)) < 2.0, "index ray tracks angled phalanx direction")
+	var expected_origin: Vector3 = angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL].lerp(angled[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE], 0.55)
+	_assert(idx_origin.distance_to(expected_origin) < 0.001, "index ray origin sits along index finger shaft")
+
+	var head_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 1.60, 0.0))
+	var aim_res: Dictionary = HandInputProcessor.compute_bare_hand_aim_ray(angled, head_xf, 1, 1.0, 0.0)
+	_assert(bool(aim_res.get("active", false)), "compute_bare_hand_aim_ray active when pointing")
+	var aim_dir: Vector3 = aim_res.get("direction", Vector3.ZERO) as Vector3
+	var err_deg: float = rad_to_deg(aim_dir.angle_to(finger_dir))
+	_assert(err_deg < 8.0, "bare-hand pointing aim aligns within 8 deg of index finger (got %.2f deg)" % err_deg)
+
+	# 2. Pre-pinch lock prevents aim snap when curling index toward thumb.
+	var dipped := angled.duplicate()
+	var dip_dir := Vector3(0.0, -sin(deg_to_rad(45.0)), -cos(deg_to_rad(45.0))).normalized()
+	dipped[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE] = i_prox + dip_dir * 0.036
+	dipped[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL] = i_prox + dip_dir * 0.062
+	dipped[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = i_prox + dip_dir * 0.082
+	var locked_aim: Dictionary = HandInputProcessor.compute_bare_hand_aim_ray(dipped, head_xf, 1, 1.0, 0.65, idx_dir, idx_origin)
+	var locked_dir: Vector3 = locked_aim.get("direction", Vector3.ZERO) as Vector3
+	var lock_drift: float = rad_to_deg(locked_dir.angle_to(aim_dir))
+	_assert(lock_drift < 2.0, "pre-pinch cached finger direction prevents snap/dip (drift %.2f deg)" % lock_drift)
+
+	# 3. Pointing hysteresis stays armed when middle/ring relax slightly (~0.36 curl).
+	var hyst_engine = PoseEngine.new()
+	var head := Vector3(0.0, 1.6, -0.3)
+	var enter_res: Dictionary = hyst_engine.call("update_hand", 1, _make_synthetic_hand(true, "point"), head, 0.02)
+	_assert(bool(enter_res.get("is_point_poke", false)), "hysteresis enters point pose")
+	var relaxed := _make_synthetic_hand(true, "point")
+	for base in [XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL, XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL]:
+		var m: Vector3 = relaxed[base]
+		var d0 := Vector3(0.0, 0.0, -1.0)
+		var d1 := d0.rotated(Vector3.RIGHT, deg_to_rad(-42.0))
+		var d2 := d0.rotated(Vector3.RIGHT, deg_to_rad(-84.0))
+		var d3 := d0.rotated(Vector3.RIGHT, deg_to_rad(-126.0))
+		relaxed[base + 1] = m + d0 * 0.050
+		relaxed[base + 2] = relaxed[base + 1] + d1 * 0.035
+		relaxed[base + 3] = relaxed[base + 2] + d2 * 0.025
+		relaxed[base + 4] = relaxed[base + 3] + d3 * 0.018
+	var mid_curls: Dictionary = HandGeometry.compute_finger_curls(relaxed)
+	var m_curl: float = float(mid_curls.get("middle", 0.0))
+	var r_curl: float = float(mid_curls.get("ring", 0.0))
+	_assert(m_curl > 0.32 and m_curl < 0.42 and r_curl > 0.32 and r_curl < 0.42, "relaxed test pose sits inside hysteresis band (m=%.2f r=%.2f)" % [m_curl, r_curl])
+	var stay_res: Dictionary = hyst_engine.call("update_hand", 1, relaxed, head, 0.02)
+	_assert(bool(stay_res.get("is_point_poke", false)), "pointing hysteresis stays active during slight relaxation")
+
+	# 4. Middle-finger thumb pinch while index stays straight clicks without breaking is_pinch_middle==false.
+	var mc_engine = PoseEngine.new()
+	var mc_hand := _make_synthetic_hand(true, "point")
+	mc_hand[XRHandTracker.HAND_JOINT_THUMB_TIP] = mc_hand[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP] + Vector3(0.004, 0.0, 0.0)
+	var mc_res: Dictionary = mc_engine.call("update_hand", 1, mc_hand, head, 0.02)
+	_assert(bool(mc_res.get("is_pointing_middle_click", false)), "middle-thumb pinch activates is_pointing_middle_click")
+	_assert(bool(mc_res.get("trigger", false)), "is_pointing_middle_click drives trigger=true")
+	_assert(bool(mc_res.get("is_point_poke", false)), "is_pointing_middle_click keeps pointing pose active")
+	_assert(not bool(mc_res.get("is_pinch_middle", false)), "is_pinch_middle diagnostic contract remains false")
 
 
 func _test_microgesture_and_mlp() -> void:

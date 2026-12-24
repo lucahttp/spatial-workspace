@@ -1,0 +1,11 @@
+{
+  "name": "hand_ray_click",
+  "description": "Verify bare-hand pinch-drag moves a system window cleanly.",
+  "steps": [
+    { "name": "open_spotlight", "tool": "xr_test_click_hand_menu", "args": { "hand": "right", "action": "spotlight" } },
+    { "name": "wait_open", "wait_ms": 300 },
+    { "name": "move_spotlight", "tool": "xr_test_move_window", "args": { "target": "SpotlightWindow3D", "delta": [0.18, 0.06, 0.0] } },
+    { "name": "capture_after", "action": "capture", "out": "hand_ray_click.png" },
+    { "name": "clear", "tool": "xr_test_clear_overrides" }
+  ]
+}

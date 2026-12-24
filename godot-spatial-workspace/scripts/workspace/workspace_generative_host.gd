@@ -5,6 +5,8 @@ extends RefCounted
 
 const PANEL_SCENE := preload("res://scenes/ui/spatial_panel_3d.tscn")
 const RuntimeMeshLoaderScript := preload("res://scripts/ui/runtime_mesh_loader.gd")
+const Procedural3DBuilderScript := preload("res://scripts/ui/procedural_3d_builder.gd")
+const Web3DModelFetcherScript := preload("res://scripts/ui/web_3d_model_fetcher.gd")
 const SpatialMapDioramaScript := preload("res://scripts/ui/spatial_map_diorama.gd")
 const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 const SpatialUiParserScript := preload("res://scripts/ui/spatial_ui_parser.gd")
@@ -505,7 +507,15 @@ func compile_openscad_part(ws: Node, scad_code: String, title: String = "OpenSCA
 			sidecar_url = cfg_url
 		vol.scale = Vector3.ONE * clampf(smgr.get_float("default_volume_scale"), 0.4, 2.0)
 
+	# Store SCAD code for anchor fidelity
+	vol.set_meta("scad_code", scad_code)
+
 	var compiled_started: bool = false
+	var built_fb: Dictionary = Procedural3DBuilderScript.build_object_node(resolved_title)
+	var fb_node: Variant = built_fb.get("node", null)
+	if fb_node is Node3D:
+		vol.set_content_node(fb_node as Node3D, true)
+		vol.set_meta("procedural_fallback", true)
 	if not scad_code.strip_edges().is_empty() and DisplayServer.get_name() != "headless":
 		compiled_started = true
 		RuntimeMeshLoaderScript.request_openscad_compile(host_3d, scad_code, sidecar_url, func(res: Dictionary) -> void:
@@ -514,9 +524,12 @@ func compile_openscad_part(ws: Node, scad_code: String, title: String = "OpenSCA
 			var n_var: Variant = res.get("node", null)
 			if bool(res.get("ok", false)) and n_var is Node3D:
 				vol.set_content_node(n_var as Node3D, true)
+				vol.set_meta("procedural_fallback", false)
+				vol.set_meta("openscad_refined", true)
+				vol.set_meta("scad_code", scad_code)
 				ws._status("OpenSCAD: %s" % resolved_title)
 			else:
-				ws._status("Error OpenSCAD: %s" % str(res.get("error", "")))
+				ws._status("3D procedural activo (%s · sidecar offline)" % resolved_title)
 		)
 
 	_apply_settings_to_generative_node(ws, vol)
@@ -528,6 +541,211 @@ func compile_openscad_part(ws: Node, scad_code: String, title: String = "OpenSCA
 		"title": resolved_title,
 		"sidecar_url": sidecar_url,
 		"compile_dispatched": compiled_started,
+		"scad_code": scad_code,
+		"node": vol,
+	}
+
+
+func search_3d_models_web(ws: Node, query: String = "", count: int = 3, options: Dictionary = {}) -> Dictionary:
+	if not ws._spatial_engines_initialized:
+		ws._init_spatial_ai_engines()
+	var n_count: int = clampi(count, 1, 4)
+	var matches: Array[Dictionary] = Web3DModelFetcherScript.search_catalog(query, n_count)
+	var host_3d: Node3D = ws._get_generative_host()
+	var smgr: SpatialSettingsManagerScript = ws.get_settings_manager()
+	var vol_scale: float = clampf(smgr.get_float("default_volume_scale"), 0.4, 2.0) if smgr != null else 1.0
+	var cam: Camera3D = ws._active_spatial_camera()
+	var origin: Vector3 = Vector3(0.0, 1.38, 0.0)
+	var forward: Vector3 = Vector3(0.0, 0.0, -1.0)
+	if cam != null and is_instance_valid(cam):
+		origin = cam.global_position
+		forward = -cam.global_basis.z
+		forward.y = 0.0
+		forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3(0.0, 0.0, -1.0)
+
+	var spawned: Array[Dictionary] = []
+	var spawned_nodes: Array[Node3D] = []
+	var spread_deg: float = 20.0
+	var base_dist: float = maxf(float(options.get("distance_m", 1.22)), ws.GENERATIVE_PLACE_MIN_M)
+	for i in range(matches.size()):
+		var entry: Dictionary = matches[i]
+		ws._generative_counter += 1
+		var part_id: String = "web3d_%s_%d" % [String(entry.get("id", "m")), ws._generative_counter]
+		_evict_generative_if_needed(ws, part_id)
+		var vol := SpatialVolume3DScript.new()
+		vol.name = "Web3DModel_%s_%d" % [String(entry.get("id", "m")), ws._generative_counter]
+		vol.volume_id = part_id
+		vol.volume_title = String(entry.get("title", "Modelo 3D"))
+		vol.volume_bounds = Vector3(0.38, 0.38, 0.38)
+		vol.snap_to_tabletop = false
+		vol.turntable_enabled = true
+		host_3d.add_child(vol)
+		var centered_i: float = float(i) - float(matches.size() - 1) * 0.5
+		var angle_rad: float = deg_to_rad(centered_i * spread_deg)
+		var dir: Vector3 = forward.rotated(Vector3.UP, angle_rad)
+		var pos: Vector3 = origin + dir * base_dist
+		pos.y = origin.y + 0.04 + (0.06 if (i % 2 == 1) else -0.04)
+		vol.global_position = pos
+		var to_user: Vector3 = origin - pos
+		to_user.y = 0.0
+		if to_user.length_squared() > 0.0001:
+			vol.rotation = Vector3(0.0, atan2(to_user.x, to_user.z), 0.0)
+		vol.scale = Vector3.ONE * vol_scale
+		vol.set_meta("face_orbit", true)
+		vol.set_meta("provenance", "catalogo_cc0")
+		vol.set_meta("provider", "catalogo_cc0")
+		# Store source_url and glb_url for anchor fidelity (before async fetch completes)
+		var glb_url: String = String(entry.get("glb_url", ""))
+		if not glb_url.is_empty():
+			vol.set_meta("source_url", glb_url)
+			vol.set_meta("glb_url", glb_url)
+		Web3DModelFetcherScript.fetch_and_attach_glb(host_3d, entry, vol, func(fetch_res: Dictionary) -> void:
+			if bool(fetch_res.get("glb_loaded", false)):
+				ws._status("GLB listo: %s" % String(fetch_res.get("title", "")))
+		)
+		_apply_settings_to_generative_node(ws, vol)
+		_track_generative_part(ws, part_id, vol, "volume", vol.volume_title, [part_id, vol.volume_title, "modelo 3d", "glb"], {"url": String(entry.get("glb_url", "")), "query": query})
+		spawned_nodes.append(vol)
+		spawned.append({
+			"part_id": part_id,
+			"node_name": vol.name,
+			"title": vol.volume_title,
+			"glb_url": String(entry.get("glb_url", "")),
+			"fallback_kind": String(entry.get("fallback_kind", "cube")),
+			"provider": "catalogo_cc0",
+			"source": "khronos_gltf_sample_assets",
+		})
+
+	var rt: Variant = ws.call("get_agent_runtime") if ws.has_method("get_agent_runtime") else null
+	if rt != null and rt.has_method("record_action") and not spawned_nodes.is_empty():
+		var refs: Array = []
+		for n in spawned_nodes:
+			refs.append(weakref(n))
+		rt.call("record_action", str(options.get("actor", "orb_voice")), "Buscar modelos 3D (%d)" % spawned.size(), func() -> void:
+			for wr in refs:
+				var obj: Variant = (wr as WeakRef).get_ref()
+				if obj is Node3D and is_instance_valid(obj):
+					(obj as Node3D).visible = false
+		, func() -> void:
+			for wr in refs:
+				var obj: Variant = (wr as WeakRef).get_ref()
+				if obj is Node3D and is_instance_valid(obj):
+					(obj as Node3D).visible = true
+		)
+
+	ws._show_settings_toast("Catálogo 3D CC0: %d modelos" % spawned.size())
+	return {
+		"ok": true,
+		"query": query,
+		"count": spawned.size(),
+		"models": spawned,
+		"reply": "Dale",
+		"provider": "catalogo_cc0",
+		"provenance": "Catálogo CC0 (Khronos glTF-Sample-Assets)",
+	}
+
+
+func create_3d_object(ws: Node, description: String, options: Dictionary = {}) -> Dictionary:
+	if not ws._spatial_engines_initialized:
+		ws._init_spatial_ai_engines()
+	var built: Dictionary = Procedural3DBuilderScript.build_object_node(description)
+	var kind: String = String(built.get("kind", "chair"))
+	var resolved_title: String = String(options.get("title", built.get("title", "Objeto 3D"))).strip_edges()
+	if resolved_title.is_empty():
+		resolved_title = String(built.get("title", "Objeto 3D"))
+	var scad_code: String = String(built.get("scad_code", ""))
+	ws._generative_counter += 1
+	var part_id: String = "obj3d_%s_%d" % [kind, ws._generative_counter]
+	_evict_generative_if_needed(ws, part_id)
+
+	var host_3d: Node3D = ws._get_generative_host()
+	var vol := SpatialVolume3DScript.new()
+	vol.name = "Gen3D_%s_%d" % [kind.capitalize(), ws._generative_counter]
+	vol.volume_id = part_id
+	vol.volume_title = resolved_title
+	vol.volume_bounds = Vector3(0.46, 0.56, 0.46) if kind == "chair" else Vector3(0.44, 0.44, 0.44)
+	vol.snap_to_tabletop = false
+	vol.turntable_enabled = false
+	host_3d.add_child(vol)
+
+	var cam: Camera3D = ws._active_spatial_camera()
+	var origin: Vector3 = Vector3(0.0, 1.38, 0.0)
+	var forward: Vector3 = Vector3(0.0, 0.0, -1.0)
+	if cam != null and is_instance_valid(cam):
+		origin = cam.global_position
+		forward = -cam.global_basis.z
+		forward.y = 0.0
+		forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3(0.0, 0.0, -1.0)
+	var dist: float = maxf(float(options.get("distance_m", 1.18)), ws.GENERATIVE_PLACE_MIN_M)
+	var pos: Vector3 = origin + forward * dist
+	pos.y = origin.y - 0.06
+	vol.global_position = pos
+	var to_user: Vector3 = origin - pos
+	to_user.y = 0.0
+	if to_user.length_squared() > 0.0001:
+		vol.rotation = Vector3(0.0, atan2(to_user.x, to_user.z) + deg_to_rad(-22.0), 0.0)
+	vol.set_meta("face_orbit", true)
+
+	var obj_node: Variant = built.get("node", null)
+	if obj_node is Node3D:
+		vol.set_content_node(obj_node as Node3D, true)
+	vol.set_meta("object_kind", kind)
+	vol.set_meta("procedural_3d", true)
+	vol.set_meta("generator", "procedural")
+	vol.set_meta("provenance", "procedural")
+	# Store SCAD code template for anchor fidelity (even if not dispatched)
+	vol.set_meta("scad_code", scad_code)
+
+	var smgr: SpatialSettingsManagerScript = ws.get_settings_manager()
+	if smgr != null:
+		vol.scale = Vector3.ONE * clampf(smgr.get_float("default_volume_scale"), 0.4, 2.0)
+
+	var use_openscad: bool = bool(options.get("use_openscad", false))
+	var scad_dispatched: bool = false
+	if use_openscad and not scad_code.is_empty() and DisplayServer.get_name() != "headless":
+		var sidecar_url: String = "http://127.0.0.1:4120"
+		if smgr != null and not smgr.get_string("openscad_sidecar_url").strip_edges().is_empty():
+			sidecar_url = smgr.get_string("openscad_sidecar_url").strip_edges()
+		scad_dispatched = true
+		RuntimeMeshLoaderScript.request_openscad_compile(host_3d, scad_code, sidecar_url, func(res: Dictionary) -> void:
+			if not is_instance_valid(vol):
+				return
+			var n_var: Variant = res.get("node", null)
+			if bool(res.get("ok", false)) and n_var is Node3D:
+				vol.set_content_node(n_var as Node3D, true)
+				vol.set_meta("openscad_refined", true)
+				vol.set_meta("scad_code", scad_code)
+				ws._status("OpenSCAD refinó: %s" % resolved_title)
+		)
+
+	_apply_settings_to_generative_node(ws, vol)
+	_track_generative_part(ws, part_id, vol, "volume", resolved_title, [part_id, resolved_title, kind, "3d"], {"kind": kind, "description": description})
+	var rt: Variant = ws.call("get_agent_runtime") if ws.has_method("get_agent_runtime") else null
+	if rt != null and rt.has_method("record_action"):
+		var vol_ref: WeakRef = weakref(vol)
+		rt.call("record_action", str(options.get("actor", "orb_voice")), "Crear %s" % resolved_title, func() -> void:
+			var obj: Variant = vol_ref.get_ref()
+			if obj is Node3D and is_instance_valid(obj):
+				(obj as Node3D).visible = false
+		, func() -> void:
+			var obj: Variant = vol_ref.get_ref()
+			if obj is Node3D and is_instance_valid(obj):
+				(obj as Node3D).visible = true
+		)
+
+	ws._show_settings_toast("3D procedural: %s" % resolved_title)
+	return {
+		"ok": true,
+		"part_id": part_id,
+		"node_name": vol.name,
+		"kind": kind,
+		"title": resolved_title,
+		"openscad_dispatched": scad_dispatched,
+		"reply": "Dale",
+		"generator": "procedural",
+		"provenance": "Procedural multiparte" + (" + OpenSCAD" if scad_dispatched else ""),
+		"description": description,
+		"scad_code": scad_code,
 		"node": vol,
 	}
 

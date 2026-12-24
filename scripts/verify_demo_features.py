@@ -167,6 +167,12 @@ def check_suite2_godot_contracts() -> None:
             "set_visual_mode",
             "clear_meshes",
             "trigger_room_capture",
+            "save_mesh_snapshot",
+            "load_mesh_snapshot",
+            "clear_saved_snapshot",
+            "simulate_provider_state_change",
+            "simulate_room_capture_result",
+            "get_visual_mode_name",
         ],
         "scripts/xr/pico_ondevice_ai_manager.gd": [
             "is_demo_mode",
@@ -554,6 +560,10 @@ def check_suite2_godot_contracts() -> None:
             "get_stats",
             "get_mesh_blocks_snapshot",
             "is_scanning_active",
+            "const VISUAL_MODE_NAMES",
+            "signal mesh_provider_state_changed",
+            "signal room_capture_finished",
+            "var snapshot_path",
         ],
         "scripts/xr/spatial_environment.gd": [
             "const ANCHORS_SAVE_PATH",

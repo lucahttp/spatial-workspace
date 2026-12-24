@@ -28,7 +28,7 @@ const DRAG_DEADZONE_M := 0.024
 const SEARCH_PLACEHOLDER := "Buscar apps, archivos, acciones o preguntar a la IA..."
 const DICT_IDLE_TEXT := "🎙️ Dictar"
 const DICT_ACTIVE_TEXT := "🎙️ Grabando..."
-const ACCENT_CORAL := Color(0.84, 0.44, 0.46)
+const ACCENT_CORAL := Color(1.0, 0.1882, 0.2824)
 const ACCENT_TRANSPARENT := Color(0.0, 0.0, 0.0, 0.0)
 
 const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
@@ -36,6 +36,7 @@ const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdsh
 const ViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const AppRegistryScript := preload("res://scripts/workspace/app_registry.gd")
+const ContextChromeScript := preload("res://scripts/ui/context_chrome.gd")
 
 const FILTER_CHIPS := [
 	{"id": "all", "label": "Todo"},
@@ -93,16 +94,28 @@ const BUILTIN_QUICK_ACTIONS := [
 		"keywords": "rehacer redo adelante reaplicar",
 	},
 	{
-		"id": "new_opencode_thread",
+		"id": "new_thread",
 		"title": "Nuevo hilo OpenCode",
 		"subtitle": "Abre una conversación nueva con el agente",
-		"keywords": "nuevo hilo thread opencode chat agente conversacion",
+		"keywords": "nuevo hilo thread new_thread opencode chat agente conversacion",
 	},
 	{
 		"id": "toggle_mic_mute",
 		"title": "Silenciar / Activar Mic IA",
 		"subtitle": "Activa o silencia el micrófono del asistente",
 		"keywords": "silenciar activar mic microfono mute unmute voz ia",
+	},
+	{
+		"id": "search_3d_models",
+		"title": "Buscar modelos 3D en internet",
+		"subtitle": "Trae modelos GLB públicos frente a vos",
+		"keywords": "buscar modelos 3d internet web glb gltf objetos traer descargar",
+	},
+	{
+		"id": "create_3d_chair",
+		"title": "Armar una silla en 3D",
+		"subtitle": "Genera una silla 3D multi-parte frente a vos",
+		"keywords": "armar crear silla chair mueble 3d generar construir objeto",
 	},
 ]
 
@@ -188,12 +201,15 @@ var _search_field: PanelContainer = null
 var _search_edit: LineEdit = null
 var _clear_btn: Button = null
 var _dict_btn: Button = null
+var _scope_button: Button = null
 var _dictation_status_panel: PanelContainer = null
 var _dictation_status_label: Label = null
 var _results_scroll: ScrollContainer = null
 var _results_list: VBoxContainer = null
+var _footer: HBoxContainer = null
 var _footer_label: Label = null
 var _filter_chips: Dictionary = {}
+var _chrome_context: Node = null
 
 # Spotlight state
 var _query: String = ""
@@ -263,6 +279,7 @@ func _ready() -> void:
 	else:
 		_rebuild_results()
 	_update_dictation_ui()
+	_update_footer_visibility()
 
 
 func _notification(what: int) -> void:
@@ -303,22 +320,43 @@ func _input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key := event as InputEventKey
+	# With the overflow popover open, ContextChrome owns Esc/Tab/arrows.
+	if _chrome_context != null and bool(_chrome_context.call("is_menu_open")):
+		return
 	if key.pressed and not key.echo:
 		if key.keycode == KEY_ESCAPE:
 			get_viewport().set_input_as_handled()
 			request_close()
 			return
-		if key.keycode == KEY_ENTER or key.keycode == KEY_KP_ENTER:
+		var owner: Control = _viewport.gui_get_focus_owner() if _viewport != null else null
+		var editing_search: bool = owner == _search_edit
+		if key.keycode == KEY_TAB:
+			# Let the inner viewport move focus through rows/chips/scope/close.
+			_push_key_to_viewport(key)
 			get_viewport().set_input_as_handled()
-			trigger_top_result()
 			return
-	if _search_edit != null and key.pressed and not key.echo and not _search_edit.has_focus():
-		_search_edit.grab_focus()
-	if _viewport != null:
-		var dup := key.duplicate() as InputEventKey
-		if dup != null:
-			_viewport.push_input(dup, true)
+		if key.keycode == KEY_ENTER or key.keycode == KEY_KP_ENTER:
+			if editing_search or owner == null:
+				get_viewport().set_input_as_handled()
+				trigger_top_result()
+				return
+			# A focused row/button handles Enter itself.
+			_push_key_to_viewport(key)
+			get_viewport().set_input_as_handled()
+			return
+		var typing: bool = key.unicode > 32 and key.unicode != 127 and not key.ctrl_pressed and not key.alt_pressed and not key.meta_pressed
+		if not editing_search and typing and _search_edit != null:
+			_search_edit.grab_focus()
+	_push_key_to_viewport(key)
 	get_viewport().set_input_as_handled()
+
+
+func _push_key_to_viewport(key: InputEventKey) -> void:
+	if _viewport == null or key == null:
+		return
+	var dup := key.duplicate() as InputEventKey
+	if dup != null:
+		_viewport.push_input(dup, true)
 
 
 # ---------------------------------------------------------------------------
@@ -330,11 +368,15 @@ func open_spotlight(initial_query: String = "") -> void:
 	visible = true
 	_is_open = true
 	_sync_active_state()
+	if _chrome_context != null and _chrome_context.has_method("close_menu"):
+		_chrome_context.call("close_menu")
 	if _built:
+		_set_active_filter("all", false)
 		set_query_text(initial_query, true)
 		if _results_scroll != null:
 			_results_scroll.scroll_vertical = 0
 	else:
+		_active_filter = "all"
 		_query = initial_query
 	if is_inside_tree() and get_tree() != null:
 		SpatialAudioScript.play_spotlight(get_tree(), global_position)
@@ -343,6 +385,8 @@ func open_spotlight(initial_query: String = "") -> void:
 ## Hides the Spotlight bar and clears transient dictation/search state.
 func close_spotlight() -> void:
 	_is_open = false
+	if _chrome_context != null and _chrome_context.has_method("close_menu"):
+		_chrome_context.call("close_menu")
 	_cancel_drag()
 	if _remote_debounce != null:
 		_remote_debounce.stop()
@@ -472,7 +516,7 @@ func _build_viewport_and_surface() -> void:
 	_viewport.transparent_bg = true
 	_viewport.handle_input_locally = true
 	_viewport.gui_embed_subwindows = true
-	_viewport.msaa_2d = Viewport.MSAA_2X
+	_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if visible else SubViewport.UPDATE_DISABLED
 	add_child(_viewport)
@@ -488,10 +532,10 @@ func _build_viewport_and_surface() -> void:
 	mat.shader = VisionOSGlassShader
 	mat.set_shader_parameter("content_tex", _viewport.get_texture())
 	mat.set_shader_parameter("aspect_ratio", WINDOW_SIZE_M.x / maxf(WINDOW_SIZE_M.y, 0.01))
-	mat.set_shader_parameter("corner_radius", 0.055)
-	mat.set_shader_parameter("border_width", 0.006)
-	mat.set_shader_parameter("border_color", Color(1.0, 1.0, 1.0, 0.30))
-	mat.set_shader_parameter("glass_tint", Color(0.10, 0.11, 0.14, 0.72))
+	mat.set_shader_parameter("corner_radius", 0.032)
+	mat.set_shader_parameter("border_width", 0.004)
+	mat.set_shader_parameter("border_color", Color(0.949, 0.941, 0.961, 0.14))
+	mat.set_shader_parameter("glass_tint", Color(0.0471, 0.0392, 0.0549, 0.88))
 	mat.set_shader_parameter("hover_mix", 0.0)
 	mat.set_shader_parameter("focus_dim", 1.0)
 	mat.set_shader_parameter("panel_alpha", 1.0)
@@ -640,13 +684,20 @@ func _build_ui() -> void:
 	_viewport.add_child(root)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	_chrome_context = ContextChromeScript.new()
+	_chrome_context.name = "ContextChrome"
+	root.add_child(_chrome_context)
+	_chrome_context.call("setup", root, _bridge, 18.0)
+	_chrome_context.call("set_dwell_exempt", true)
+	_chrome_context.set("menu_provider", Callable(self, "_build_scope_menu_items"))
+
 	var margin := MarginContainer.new()
 	margin.name = "Margin"
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_theme_constant_override("margin_left", 22)
 	margin.add_theme_constant_override("margin_top", 18)
 	margin.add_theme_constant_override("margin_right", 22)
-	margin.add_theme_constant_override("margin_bottom", 16)
+	margin.add_theme_constant_override("margin_bottom", 140)
 	root.add_child(margin)
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -660,7 +711,7 @@ func _build_ui() -> void:
 	var search_bar := HBoxContainer.new()
 	search_bar.name = "SearchBar"
 	search_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	search_bar.custom_minimum_size = Vector2(0.0, 64.0)
+	search_bar.custom_minimum_size = Vector2(0.0, 86.0)
 	search_bar.add_theme_constant_override("separation", 10)
 	column.add_child(search_bar)
 
@@ -726,12 +777,13 @@ func _build_ui() -> void:
 	_clear_btn = Button.new()
 	_clear_btn.name = "ClearButton"
 	_clear_btn.text = "×"
-	_clear_btn.focus_mode = Control.FOCUS_NONE
-	_clear_btn.custom_minimum_size = Vector2(42.0, 42.0)
+	_clear_btn.focus_mode = Control.FOCUS_ALL
+	_clear_btn.custom_minimum_size = Vector2(66.0, 66.0)
 	_clear_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_clear_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_clear_btn.tooltip_text = "Limpiar búsqueda"
-	_clear_btn.add_theme_font_size_override("font_size", 26)
+	_clear_btn.add_theme_font_size_override("font_size", 28)
+	VisionOSThemeScript.enforce_button_ergonomics(_clear_btn)
 	_apply_clear_button_styles()
 	_clear_btn.pressed.connect(_on_clear_pressed)
 	_clear_btn.visible = not _query.is_empty()
@@ -739,16 +791,17 @@ func _build_ui() -> void:
 
 	_dict_btn = Button.new()
 	_dict_btn.name = "DictateButton"
-	_dict_btn.text = DICT_IDLE_TEXT
-	_dict_btn.focus_mode = Control.FOCUS_NONE
-	_dict_btn.custom_minimum_size = Vector2(190.0, 64.0)
-	_dict_btn.size_flags_vertical = Control.SIZE_FILL
+	_dict_btn.text = "🎙"
+	_dict_btn.focus_mode = Control.FOCUS_ALL
+	_dict_btn.custom_minimum_size = Vector2(66.0, 66.0)
+	_dict_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_dict_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_dict_btn.tooltip_text = "Dictar búsqueda por voz"
-	_dict_btn.add_theme_font_size_override("font_size", 20)
+	_dict_btn.add_theme_font_size_override("font_size", 24)
 	_dict_btn.pressed.connect(_on_dictate_pressed)
+	VisionOSThemeScript.enforce_button_ergonomics(_dict_btn)
 	_apply_dict_button_styles()
-	search_bar.add_child(_dict_btn)
+	search_row.add_child(_dict_btn)
 
 	# --- Dictation status banner -----------------------------------------
 	_dictation_status_panel = PanelContainer.new()
@@ -789,33 +842,18 @@ func _build_ui() -> void:
 	_dictation_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	status_row.add_child(_dictation_status_label)
 
-	# --- Filter chips -----------------------------------------------------
+	# --- Scope selector (single popover trigger replaces the 6 chips) -----
 	var filter_row := HBoxContainer.new()
 	filter_row.name = "FilterRow"
 	filter_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	filter_row.add_theme_constant_override("separation", 8)
+	filter_row.add_theme_constant_override("separation", 22)
 	column.add_child(filter_row)
 
-	var chip_group := ButtonGroup.new()
 	_filter_chips.clear()
-	for chip_def_v in FILTER_CHIPS:
-		var chip_def: Dictionary = chip_def_v as Dictionary
-		var chip_id: String = String(chip_def.get("id", "all"))
-		var chip := Button.new()
-		chip.name = "FilterChip_%s" % chip_id
-		chip.text = String(chip_def.get("label", chip_id))
-		chip.toggle_mode = true
-		chip.button_group = chip_group
-		chip.focus_mode = Control.FOCUS_NONE
-		chip.custom_minimum_size = Vector2(0.0, 46.0)
-		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		chip.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		chip.add_theme_font_size_override("font_size", 16)
-		_apply_chip_styles(chip)
-		chip.set_pressed_no_signal(chip_id == _active_filter)
-		chip.toggled.connect(_on_filter_chip_toggled.bind(chip_id))
-		filter_row.add_child(chip)
-		_filter_chips[chip_id] = chip
+	_scope_button = _chrome_context.call("make_menu_button", "ScopeMenu", "Todo ▾", "Alcance y acciones") as Button
+	_scope_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_scope_button.custom_minimum_size = Vector2(190.0, 66.0)
+	filter_row.add_child(_scope_button)
 
 	# --- Scrollable results ----------------------------------------------
 	_results_scroll = ScrollContainer.new()
@@ -825,28 +863,30 @@ func _build_ui() -> void:
 	_results_scroll.custom_minimum_size = Vector2(0.0, 180.0)
 	_results_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_results_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	_results_scroll.follow_focus = false
+	_results_scroll.follow_focus = true
 	column.add_child(_results_scroll)
 
 	_results_list = VBoxContainer.new()
 	_results_list.name = "ResultsList"
 	_results_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_results_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_results_list.add_theme_constant_override("separation", 8)
+	_results_list.add_theme_constant_override("separation", 22)
 	_results_scroll.add_child(_results_list)
 
-	# --- Footer -----------------------------------------------------------
+	# --- Footer (fades in only while the search field has focus) ----------
 	var footer := HBoxContainer.new()
 	footer.name = "Footer"
 	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	footer.add_theme_constant_override("separation", 10)
+	footer.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	column.add_child(footer)
+	_footer = footer
 
 	_footer_label = Label.new()
 	_footer_label.name = "FooterStatus"
 	_footer_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_footer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_footer_label.add_theme_font_size_override("font_size", 13)
+	_footer_label.add_theme_font_size_override("font_size", 14)
 	_footer_label.add_theme_color_override("font_color", Color(0.74, 0.78, 0.84, 0.85))
 	_footer_label.clip_text = true
 	_footer_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -854,12 +894,23 @@ func _build_ui() -> void:
 
 	var footer_hint := Label.new()
 	footer_hint.name = "FooterHint"
-	footer_hint.text = "🎙️ Voz: Dictar · ↵ Enter · Esc cerrar"
+	footer_hint.text = "🎙 Voz: Dictar · ↵ Enter · Esc cerrar"
 	footer_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	footer_hint.add_theme_font_size_override("font_size", 13)
+	footer_hint.add_theme_font_size_override("font_size", 14)
 	footer_hint.add_theme_color_override("font_color", Color(0.74, 0.78, 0.84, 0.72))
 	footer_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	footer.add_child(footer_hint)
+
+	var ornament_close := Button.new()
+	ornament_close.name = "OrnamentCloseButton"
+	ornament_close.text = "✕"
+	ornament_close.tooltip_text = "Cerrar Spotlight (Esc)"
+	ornament_close.focus_mode = Control.FOCUS_NONE
+	ornament_close.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	ornament_close.add_theme_font_size_override("font_size", 24)
+	ornament_close.pressed.connect(request_close)
+	_chrome_context.call("add_ornament_control", ornament_close)
+	_chrome_context.call("style_icon_button", ornament_close, false)
 
 
 # ---------------------------------------------------------------------------
@@ -891,11 +942,11 @@ func _make_stylebox(
 func _apply_clear_button_styles() -> void:
 	if _clear_btn == null:
 		return
-	_clear_btn.add_theme_stylebox_override("normal", _make_stylebox(Color(1.0, 1.0, 1.0, 0.0), ACCENT_TRANSPARENT, 21, 0.0, 0.0, 0))
-	_clear_btn.add_theme_stylebox_override("hover", _make_stylebox(Color(1.0, 1.0, 1.0, 0.16), Color(1.0, 1.0, 1.0, 0.24), 21, 0.0, 0.0))
-	_clear_btn.add_theme_stylebox_override("pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.26), Color(1.0, 1.0, 1.0, 0.34), 21, 0.0, 0.0))
-	_clear_btn.add_theme_stylebox_override("hover_pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.30), Color(1.0, 1.0, 1.0, 0.40), 21, 0.0, 0.0))
-	_clear_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_clear_btn.add_theme_stylebox_override("normal", _make_stylebox(Color(1.0, 1.0, 1.0, 0.0), ACCENT_TRANSPARENT, 33, 0.0, 0.0, 0))
+	_clear_btn.add_theme_stylebox_override("hover", _make_stylebox(Color(1.0, 1.0, 1.0, 0.16), Color(1.0, 1.0, 1.0, 0.24), 33, 0.0, 0.0))
+	_clear_btn.add_theme_stylebox_override("pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.26), Color(1.0, 1.0, 1.0, 0.34), 33, 0.0, 0.0))
+	_clear_btn.add_theme_stylebox_override("hover_pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.30), Color(1.0, 1.0, 1.0, 0.40), 33, 0.0, 0.0))
+	_clear_btn.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, 33, 2, 3.0))
 	_clear_btn.add_theme_color_override("font_color", Color(0.86, 0.90, 0.95, 0.86))
 	_clear_btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
 	_clear_btn.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0, 1.0))
@@ -905,40 +956,22 @@ func _apply_clear_button_styles() -> void:
 func _apply_chip_styles(chip: Button) -> void:
 	if chip == null:
 		return
-	chip.add_theme_stylebox_override("normal", _make_stylebox(Color(1.0, 1.0, 1.0, 0.07), Color(1.0, 1.0, 1.0, 0.14), 16, 10.0, 8.0))
-	chip.add_theme_stylebox_override("hover", _make_stylebox(Color(1.0, 1.0, 1.0, 0.16), Color(1.0, 1.0, 1.0, 0.30), 16, 10.0, 8.0))
-	chip.add_theme_stylebox_override("pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.27), Color(1.0, 1.0, 1.0, 0.46), 16, 10.0, 8.0))
-	chip.add_theme_stylebox_override("hover_pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.32), Color(1.0, 1.0, 1.0, 0.54), 16, 10.0, 8.0))
-	chip.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	chip.add_theme_color_override("font_color", Color(0.80, 0.84, 0.90, 0.92))
+	chip.add_theme_stylebox_override("normal", VisionOSThemeScript.make_chip_style(false, Vector4(10.0, 8.0, 10.0, 8.0)))
+	chip.add_theme_stylebox_override("hover", _make_stylebox(Color(1.0, 1.0, 1.0, 0.16), ACCENT_TRANSPARENT, 10, 10.0, 8.0, 0))
+	chip.add_theme_stylebox_override("pressed", VisionOSThemeScript.make_chip_style(true, Vector4(10.0, 8.0, 10.0, 8.0)))
+	chip.add_theme_stylebox_override("hover_pressed", VisionOSThemeScript.make_chip_style(true, Vector4(10.0, 8.0, 10.0, 8.0)))
+	chip.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, 10, 2, 3.0))
+	chip.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_SECONDARY)
 	chip.add_theme_color_override("font_hover_color", VisionOSThemeScript.TEXT_PRIMARY)
-	chip.add_theme_color_override("font_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
-	chip.add_theme_color_override("font_hover_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
+	chip.add_theme_color_override("font_pressed_color", VisionOSThemeScript.TEXT_ON_LIGHT)
+	chip.add_theme_color_override("font_hover_pressed_color", VisionOSThemeScript.TEXT_ON_LIGHT)
 
 
 func _apply_dict_button_styles() -> void:
 	if _dict_btn == null:
 		return
-	var normal: StyleBoxFlat
-	var hover: StyleBoxFlat
-	var pressed: StyleBoxFlat
-	if _dictating:
-		normal = _make_stylebox(Color(ACCENT_CORAL.r, ACCENT_CORAL.g, ACCENT_CORAL.b, 0.88), Color(1.0, 0.80, 0.80, 0.72), 22, 20.0, 10.0)
-		hover = _make_stylebox(Color(0.90, 0.50, 0.52, 0.94), Color(1.0, 0.86, 0.86, 0.86), 22, 20.0, 10.0)
-		pressed = _make_stylebox(Color(0.76, 0.38, 0.40, 0.96), Color(1.0, 0.86, 0.86, 0.92), 22, 20.0, 10.0)
-	else:
-		normal = _make_stylebox(Color(1.0, 1.0, 1.0, 0.14), Color(1.0, 1.0, 1.0, 0.26), 22, 20.0, 10.0)
-		hover = _make_stylebox(Color(1.0, 1.0, 1.0, 0.24), Color(1.0, 1.0, 1.0, 0.38), 22, 20.0, 10.0)
-		pressed = _make_stylebox(Color(1.0, 1.0, 1.0, 0.32), Color(1.0, 1.0, 1.0, 0.46), 22, 20.0, 10.0)
-	_dict_btn.add_theme_stylebox_override("normal", normal)
-	_dict_btn.add_theme_stylebox_override("hover", hover)
-	_dict_btn.add_theme_stylebox_override("pressed", pressed)
-	_dict_btn.add_theme_stylebox_override("hover_pressed", hover)
-	_dict_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	_dict_btn.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_PRIMARY)
-	_dict_btn.add_theme_color_override("font_hover_color", VisionOSThemeScript.TEXT_PRIMARY)
-	_dict_btn.add_theme_color_override("font_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
-	_dict_btn.add_theme_color_override("font_hover_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("style_icon_button", _dict_btn, _dictating)
 
 
 func _badge_accent_for_group(group: String) -> Color:
@@ -1029,18 +1062,53 @@ func _on_filter_chip_toggled(toggled_on: bool, chip_id: String) -> void:
 func _on_filter_chip_pressed(chip_id: String) -> void:
 	if _active_filter == chip_id:
 		return
-	_active_filter = chip_id
-	for key_v in _filter_chips.keys():
-		var key: String = String(key_v)
-		var chip: Button = _filter_chips[key_v] as Button
-		if chip != null:
-			chip.set_pressed_no_signal(key == _active_filter)
+	_set_active_filter(chip_id, true)
+
+
+func _build_scope_menu_items() -> Array:
+	var items: Array = []
+	items.append({"header": "Alcance"})
+	for chip_def_v: Variant in FILTER_CHIPS:
+		if not (chip_def_v is Dictionary):
+			continue
+		var chip_def: Dictionary = chip_def_v as Dictionary
+		var chip_id: String = String(chip_def.get("id", "all"))
+		var label_text: String = String(chip_def.get("label", chip_id))
+		var prefix: String = "✓ " if chip_id == _active_filter else ""
+		items.append({
+			"text": prefix + label_text,
+			"callback": Callable(self, "_on_filter_chip_pressed").bind(chip_id),
+		})
+	items.append({"header": "Acciones"})
+	items.append({
+		"text": "■ Detener dictado" if _dictating else "🎙 Dictar",
+		"callback": Callable(self, "_on_dictate_pressed"),
+	})
+	items.append({
+		"text": "× Limpiar búsqueda",
+		"callback": Callable(self, "_on_clear_pressed"),
+	})
+	return items
+
+
+func _set_active_filter(filter_id: String, rebuild: bool = true) -> void:
+	_active_filter = filter_id
+	if _scope_button != null and is_instance_valid(_scope_button):
+		var label_text: String = filter_id
+		for chip_def_v in FILTER_CHIPS:
+			if chip_def_v is Dictionary and String((chip_def_v as Dictionary).get("id", "")) == filter_id:
+				label_text = String((chip_def_v as Dictionary).get("label", filter_id))
+				break
+		_scope_button.text = label_text + " ▾"
+	if not rebuild:
+		return
 	_rebuild_results()
 	if _results_scroll != null:
 		_results_scroll.scroll_vertical = 0
 
 
 func _on_search_focus_changed(focused: bool) -> void:
+	_update_footer_visibility()
 	if _search_field == null:
 		return
 	if focused:
@@ -1065,11 +1133,19 @@ func _on_search_focus_changed(focused: bool) -> void:
 			_glass_material.set_shader_parameter("hover_mix", 0.0)
 
 
+func _update_footer_visibility() -> void:
+	if _footer == null or not is_instance_valid(_footer):
+		return
+	var focused: bool = _search_edit != null and _search_edit.has_focus()
+	_footer.modulate.a = 1.0 if focused else 0.0
+
+
 func _update_dictation_ui() -> void:
 	if not _built:
 		return
 	if _dict_btn != null:
-		_dict_btn.text = DICT_ACTIVE_TEXT if _dictating else DICT_IDLE_TEXT
+		_dict_btn.text = "■" if _dictating else "🎙"
+		_dict_btn.tooltip_text = "Detener dictado" if _dictating else "Dictar búsqueda por voz"
 	_apply_dict_button_styles()
 	if _dictation_status_panel != null:
 		var show_status: bool = _dictating or not _dictation_status_text.strip_edges().is_empty()
@@ -1172,6 +1248,16 @@ func _compute_results() -> Array[Dictionary]:
 			"Browser"
 		)
 		out.append(url_rec)
+		out.append(_make_record(
+			"url",
+			"project_add_web",
+			"Agregar al proyecto: %s" % url,
+			"Crea una ventana web vinculada al proyecto y al Idea Map",
+			{"url": url, "title": ""},
+			"proyecto proyecto agregar sumar web fuente idea map url %s" % raw_query,
+			"PROYECTO",
+			"Agregar"
+		))
 
 	if raw_query.is_empty():
 		if allowed_groups.has("apps") or allowed_groups.has("surfaces"):
@@ -1278,7 +1364,7 @@ func _make_result_row(rec: Dictionary, index: int) -> Button:
 	var is_top: bool = query_active and index == 0
 	var row := Button.new()
 	row.name = "ResultRow_%d" % index
-	row.focus_mode = Control.FOCUS_NONE
+	row.focus_mode = Control.FOCUS_ALL
 	row.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	row.custom_minimum_size = Vector2(0.0, 66.0)
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1290,7 +1376,11 @@ func _make_result_row(rec: Dictionary, index: int) -> Button:
 	row.add_theme_stylebox_override("pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.28), Color(1.0, 1.0, 1.0, 0.44), 18, 0.0, 0.0))
 	row.add_theme_stylebox_override("hover_pressed", _make_stylebox(Color(1.0, 1.0, 1.0, 0.32), Color(1.0, 1.0, 1.0, 0.50), 18, 0.0, 0.0))
 	row.add_theme_stylebox_override("disabled", _make_stylebox(bg_normal, border_normal, 18, 0.0, 0.0))
-	row.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	row.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, 18, 2, 3.0))
+	row.focus_entered.connect(func() -> void:
+		if _results_scroll != null and is_instance_valid(_results_scroll) and _results_scroll.has_method("ensure_control_visible"):
+			_results_scroll.call("ensure_control_visible", row)
+	)
 	row.pressed.connect(_on_result_pressed.bind(index))
 
 	var margin := MarginContainer.new()
@@ -1498,6 +1588,14 @@ func _normalize_catalog_item(raw: Variant, index: int) -> Dictionary:
 		if group.is_empty() or group == "all":
 			group = _normalize_group_key(action_kind)
 		if group.is_empty() or group == "all":
+			# Accept English kind tokens ("surface", "file", ...) but ignore
+			# localized AppRegistry labels such as "Ventana"/"Volumen".
+			var kind_raw: Variant = d.get("kind", null)
+			if kind_raw is String:
+				var kind_low: String = String(kind_raw).strip_edges().to_lower()
+				if kind_low in ["app", "apps", "surface", "surfaces", "window", "windows", "file", "files", "action", "actions", "quick_action"]:
+					group = _normalize_group_key(kind_low)
+		if group.is_empty() or group == "all":
 			if d.has("surface_id") or d.has("surface"):
 				group = "surfaces"
 			else:
@@ -1519,6 +1617,10 @@ func _normalize_catalog_item(raw: Variant, index: int) -> Dictionary:
 			payload["id"] = raw_id
 		if not payload.has("title"):
 			payload["title"] = title
+		if d.has("node") and not payload.has("node"):
+			payload["node"] = d.get("node")
+		if d.has("target") and not payload.has("target"):
+			payload["target"] = d.get("target")
 		match group:
 			"apps":
 				if not payload.has("app_id"):
@@ -1579,6 +1681,10 @@ func _normalize_window_item(raw: Variant, index: int) -> Dictionary:
 			payload["window_id"] = str(d.get("window_id", raw_id))
 		if not payload.has("title"):
 			payload["title"] = title
+		if d.has("node") and not payload.has("node"):
+			payload["node"] = d.get("node")
+		if d.has("target") and not payload.has("target"):
+			payload["target"] = d.get("target")
 		var badge: String = str(d.get("badge", "VENTANA")).strip_edges()
 		if badge.is_empty():
 			badge = "VENTANA"
@@ -1598,6 +1704,22 @@ func _normalize_window_item(raw: Variant, index: int) -> Dictionary:
 			"Ventana abierta",
 			{"id": s, "window_id": s, "title": s},
 			s + " ventana window enfocar focus",
+			"VENTANA",
+			"Enfocar"
+		)
+	if raw is Node:
+		var target := raw as Node
+		var node_id: String = String(target.name)
+		var node_title: String = node_id
+		if target.has_meta("title"):
+			node_title = str(target.get_meta("title"))
+		return _make_record(
+			"windows",
+			"focus_window",
+			node_title,
+			"Ventana abierta",
+			{"id": node_id, "window_id": node_id, "title": node_title, "node": target, "target": target},
+			node_title + " " + node_id + " ventana window enfocar focus",
 			"VENTANA",
 			"Enfocar"
 		)
@@ -1801,12 +1923,13 @@ func _score_candidate(rec: Dictionary, folded_query: String, tokens: PackedStrin
 		elif blob.contains(token):
 			matched = true
 			total += 24.0
-		elif _is_subsequence(token, title):
+			if _has_word_prefix(blob, token):
+				total += 8.0
+		elif token.length() >= 3 and _is_subsequence(token, title):
+			# Typo-tolerant subsequence matching stays restricted to the title so
+			# long keyword blobs cannot spuriously match arbitrary queries.
 			matched = true
 			total += 8.0
-		elif _is_subsequence(token, blob):
-			matched = true
-			total += 3.0
 		if not matched:
 			return -1.0
 	if title == folded_query:
@@ -1819,7 +1942,7 @@ func _score_candidate(rec: Dictionary, folded_query: String, tokens: PackedStrin
 		total += 180.0
 	elif blob.contains(folded_query):
 		total += 70.0
-	elif _is_subsequence(folded_query, title):
+	elif folded_query.length() >= 3 and _is_subsequence(folded_query, title):
 		total += 30.0
 	total -= minf(float(title.length()) * 0.15, 12.0)
 	return total

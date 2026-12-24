@@ -1,8 +1,9 @@
 class_name SpatialFilesWindow
 extends "res://scripts/ui/spatial_window_3d.gd"
-## T3 Code style "Files" surface: breadcrumb path header, Up button, search
-## filter and scrollable file/folder rows backed by OpenCodeV2Client (`/api/fs/list`
-## and `/api/fs/find`).
+## T3 Code style "Files" surface: breadcrumb path header, leading Up icon,
+## search filter and scrollable file/folder rows backed by OpenCodeV2Client
+## (`/api/fs/list` and `/api/fs/find`). Overflow "…" holds secondary actions and
+## rows expose a pinch-and-hold context menu.
 
 signal file_selected(path: String)
 signal close_requested()
@@ -11,17 +12,20 @@ signal directory_changed(path: String)
 const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
 const SpatialViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
+const ContextChromeScript := preload("res://scripts/ui/context_chrome.gd")
+
+const ROW_LONGPRESS_SEC := 0.55
 
 const PANEL_SIZE := Vector2(0.88, 0.56)
 const VIEWPORT_SIZE := Vector2i(1320, 840)
 
-const TEXT_PRIMARY := Color(0.96, 0.97, 0.99, 1.0)
-const TEXT_SECONDARY := Color(0.72, 0.76, 0.84, 0.95)
-const TEXT_MUTED := Color(0.58, 0.62, 0.70, 0.9)
-const ACCENT := Color(0.56, 0.76, 1.0, 1.0)
-const OK_COLOR := Color(0.56, 0.86, 0.68, 1.0)
-const WARN_COLOR := Color(0.98, 0.76, 0.42, 1.0)
-const PANEL_BG := Color(1.0, 1.0, 1.0, 0.045)
+const TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0)
+const TEXT_SECONDARY := Color(0.6980, 0.6745, 0.7294, 1.0)
+const TEXT_MUTED := Color(0.6039, 0.5804, 0.6510, 1.0)
+const ACCENT := Color(1.0, 0.1882, 0.2824, 1.0)
+const OK_COLOR := Color(0.2902, 0.8706, 0.5020, 1.0)
+const WARN_COLOR := Color(1.0, 0.7020, 0.2784, 1.0)
+const PANEL_BG := Color(0.0353, 0.0275, 0.0431, 0.92)
 
 var panel_size: Vector2 = PANEL_SIZE
 var _viewport: SubViewport = null
@@ -48,11 +52,17 @@ var _rows: Array[Dictionary] = []
 
 var _breadcrumb_label: Label = null
 var _up_button: Button = null
-var _refresh_button: Button = null
 var _search_input: LineEdit = null
 var _count_label: Label = null
 var _rows_box: VBoxContainer = null
 var _empty_label: Label = null
+var _overflow_button: Button = null
+var _ornament_refresh_button: Button = null
+var _chrome_context: Node = null
+var _row_longpress_timer: Timer = null
+var _longpress_button: Button = null
+var _longpress_path: String = ""
+var _longpress_is_dir: bool = false
 
 
 func _ready() -> void:
@@ -101,7 +111,7 @@ func _build_window_nodes() -> void:
 	_viewport.handle_input_locally = true
 	_viewport.gui_embed_subwindows = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_viewport.msaa_2d = Viewport.MSAA_2X
+	_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	add_child(_viewport)
 
@@ -121,8 +131,10 @@ func _build_window_nodes() -> void:
 	_glass_material.shader = VisionOSGlassShader
 	_glass_material.set_shader_parameter("content_tex", _viewport.get_texture())
 	_glass_material.set_shader_parameter("aspect_ratio", panel_size.x / maxf(panel_size.y, 0.01))
-	_glass_material.set_shader_parameter("corner_radius", 0.045)
-	_glass_material.set_shader_parameter("border_width", 0.007)
+	_glass_material.set_shader_parameter("corner_radius", 0.032)
+	_glass_material.set_shader_parameter("border_width", 0.004)
+	_glass_material.set_shader_parameter("border_color", Color(0.949, 0.941, 0.961, 0.14))
+	_glass_material.set_shader_parameter("glass_tint", Color(0.0471, 0.0392, 0.0549, 0.88))
 	_glass_material.set_shader_parameter("hover_mix", 0.0)
 	_glass_material.set_shader_parameter("focus_dim", 1.0)
 	_glass_material.set_shader_parameter("panel_alpha", 1.0)
@@ -202,8 +214,12 @@ func _sync_visibility_state() -> void:
 		_collider.collision_layer = 2 if active else 0
 		_collider.monitorable = active
 	get_surface_chrome().set_colliders_enabled(active)
-	if not active and _dragging:
-		_release_drag()
+	if not active:
+		if _chrome_context != null and _chrome_context.has_method("close_menu"):
+			_chrome_context.call("close_menu")
+		_clear_longpress()
+		if _dragging:
+			_release_drag()
 
 
 func _get_xr_manager() -> Node:
@@ -216,47 +232,14 @@ func _get_xr_manager() -> Node:
 
 
 func _release_drag() -> void:
-	if _dragging and _drag_hand >= 0 and _xr_cache != null and is_instance_valid(_xr_cache) and _xr_cache.has_method("release_grip"):
-		_xr_cache.call("release_grip", _drag_hand, self)
+	release_window_drag(_xr_cache)
 	_dragging = false
 	_drag_hand = -1
 
 
 func _update_chrome_and_drag(xr: Node) -> void:
-	var chrome := get_surface_chrome()
-	if _dragging:
-		var held: bool = bool(xr.call("is_grip_pressed", _drag_hand)) if xr.has_method("is_grip_pressed") else false
-		if not held:
-			_release_drag()
-		elif xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
-			var origin: Vector3 = xr.call("get_aim_origin", _drag_hand) as Vector3
-			var dir: Vector3 = xr.call("get_aim_direction", _drag_hand) as Vector3
-			if dir.length_squared() > 0.0001:
-				global_position = origin + dir.normalized() * _drag_depth + _drag_offset
-	else:
-		for hand: int in [0, 1]:
-			if not (xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))):
-				continue
-			var hit: Dictionary = chrome.hit_grab_bar(xr, hand, self, false, 0.012, 0.038, 0.05)
-			if hit.is_empty():
-				continue
-			var claimed: bool = true
-			if xr.has_method("claim_grip"):
-				claimed = bool(xr.call("claim_grip", hand, self))
-			if not claimed:
-				continue
-			var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
-			var origin: Vector3 = global_position
-			if xr.has_method("get_aim_origin"):
-				origin = xr.call("get_aim_origin", hand) as Vector3
-			_drag_hand = hand
-			_drag_depth = maxf(origin.distance_to(hit_pos), 0.25)
-			_drag_offset = global_position - hit_pos
-			_dragging = true
-			break
-	var state: Dictionary = chrome.update_interaction(xr, self, _dragging, false)
-	if bool(state.get("close_requested", false)):
-		request_close()
+	_dragging = update_chrome_and_window_drag(xr, Callable(self, "request_close"))
+	_drag_hand = _win_drag_hand
 
 
 # --- 2D UI -------------------------------------------------------------------
@@ -287,31 +270,41 @@ func _make_label(text: String, font_size: int = 16, color: Color = TEXT_PRIMARY)
 func _build_ui(host: Control) -> void:
 	var backdrop := PanelContainer.new()
 	backdrop.name = "Backdrop"
-	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.065, 0.075, 0.10, 0.66), Color(1.0, 1.0, 1.0, 0.10), 28, 14))
+	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.0902, 0.0745, 0.1137, 0.76), Color(0.9490, 0.9412, 0.9608, 0.14), 28, 14))
 	host.add_child(backdrop)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	_chrome_context = ContextChromeScript.new()
+	_chrome_context.name = "ContextChrome"
+	host.add_child(_chrome_context)
+	_chrome_context.call("setup", host, _bridge, 82.0)
+	_chrome_context.set("menu_provider", Callable(self, "_build_files_menu_items"))
+	_chrome_context.set("detail_provider", Callable(self, "_build_dwell_detail"))
+
 	var col := VBoxContainer.new()
 	col.name = "FilesColumn"
-	col.add_theme_constant_override("separation", 10)
+	col.add_theme_constant_override("separation", 12)
 	backdrop.add_child(col)
 
 	var header := HBoxContainer.new()
 	header.name = "Header"
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 22)
 	col.add_child(header)
-
-	var title := _make_label("Archivos", 20, TEXT_PRIMARY)
-	header.add_child(title)
 
 	_up_button = Button.new()
 	_up_button.name = "UpButton"
-	_up_button.text = "↑ Subir"
-	_up_button.focus_mode = Control.FOCUS_NONE
-	_up_button.custom_minimum_size = Vector2(0, 46)
-	_up_button.add_theme_font_size_override("font_size", 15)
+	_up_button.text = "↑"
+	_up_button.tooltip_text = "Subir un nivel"
+	_up_button.focus_mode = Control.FOCUS_ALL
+	_up_button.custom_minimum_size = Vector2(66, 66)
+	_up_button.add_theme_font_size_override("font_size", 24)
+	VisionOSThemeScript.enforce_button_ergonomics(_up_button)
+	_chrome_context.call("style_icon_button", _up_button, false)
 	_up_button.pressed.connect(go_up)
 	header.add_child(_up_button)
+
+	var title := _make_label("Archivos", 20, TEXT_PRIMARY)
+	header.add_child(title)
 
 	_breadcrumb_label = _make_label("Raíz", 15, TEXT_SECONDARY)
 	_breadcrumb_label.name = "Breadcrumbs"
@@ -320,34 +313,28 @@ func _build_ui(host: Control) -> void:
 	_breadcrumb_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.add_child(_breadcrumb_label)
 
-	_refresh_button = Button.new()
-	_refresh_button.name = "RefreshButton"
-	_refresh_button.text = "↻"
-	_refresh_button.tooltip_text = "Actualizar"
-	_refresh_button.focus_mode = Control.FOCUS_NONE
-	_refresh_button.custom_minimum_size = Vector2(48, 46)
-	_refresh_button.pressed.connect(refresh)
-	header.add_child(_refresh_button)
+	_overflow_button = _chrome_context.call("make_overflow_button", "OverflowButton") as Button
+	header.add_child(_overflow_button)
 
 	var search_row := HBoxContainer.new()
 	search_row.name = "SearchRow"
-	search_row.add_theme_constant_override("separation", 8)
+	search_row.add_theme_constant_override("separation", 12)
 	col.add_child(search_row)
 
 	_search_input = LineEdit.new()
 	_search_input.name = "SearchInput"
 	_search_input.placeholder_text = "Filtrar o buscar archivos…"
 	_search_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_search_input.custom_minimum_size = Vector2(0, 48)
-	_search_input.add_theme_font_size_override("font_size", 16)
+	_search_input.custom_minimum_size = Vector2(0, 66)
+	_search_input.add_theme_font_size_override("font_size", 18)
 	_search_input.add_theme_color_override("font_color", TEXT_PRIMARY)
 	_search_input.add_theme_color_override("font_placeholder_color", TEXT_MUTED)
-	_search_input.add_theme_stylebox_override("normal", _style_panel(Color(0.04, 0.05, 0.08, 0.62), Color(1.0, 1.0, 1.0, 0.16), 16, 12))
-	_search_input.add_theme_stylebox_override("focus", _style_panel(Color(0.04, 0.05, 0.08, 0.72), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 16, 12))
+	_search_input.add_theme_stylebox_override("normal", _style_panel(Color(0.0353, 0.0275, 0.0431, 0.72), Color(0.9490, 0.9412, 0.9608, 0.14), 22, 14))
+	_search_input.add_theme_stylebox_override("focus", _style_panel(Color(0.0353, 0.0275, 0.0431, 0.82), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 22, 14))
 	_search_input.text_changed.connect(_on_search_text_changed)
 	search_row.add_child(_search_input)
 
-	_count_label = _make_label("", 13, TEXT_MUTED)
+	_count_label = _make_label("", 14, TEXT_MUTED)
 	_count_label.name = "CountLabel"
 	search_row.add_child(_count_label)
 
@@ -361,13 +348,30 @@ func _build_ui(host: Control) -> void:
 	_rows_box = VBoxContainer.new()
 	_rows_box.name = "FileRows"
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rows_box.add_theme_constant_override("separation", 6)
+	_rows_box.add_theme_constant_override("separation", 22)
 	scroll.add_child(_rows_box)
 
-	_empty_label = _make_label("Sin archivos. Conectá OpenCode en :4096 o presioná ↻.", 15, TEXT_MUTED)
+	_empty_label = _make_label("Sin archivos. Conectá OpenCode en :4096 o abrí el menú ⋯ para actualizar.", 15, TEXT_MUTED)
 	_empty_label.name = "EmptyState"
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rows_box.add_child(_empty_label)
+
+	_ornament_refresh_button = Button.new()
+	_ornament_refresh_button.name = "OrnamentRefreshButton"
+	_ornament_refresh_button.text = "↻"
+	_ornament_refresh_button.tooltip_text = "Actualizar"
+	_ornament_refresh_button.focus_mode = Control.FOCUS_ALL
+	_ornament_refresh_button.add_theme_font_size_override("font_size", 24)
+	_ornament_refresh_button.pressed.connect(refresh)
+	_chrome_context.call("add_ornament_control", _ornament_refresh_button)
+	_chrome_context.call("style_icon_button", _ornament_refresh_button, false)
+
+	_row_longpress_timer = Timer.new()
+	_row_longpress_timer.name = "RowLongPressTimer"
+	_row_longpress_timer.one_shot = true
+	_row_longpress_timer.wait_time = ROW_LONGPRESS_SEC
+	_row_longpress_timer.timeout.connect(_on_row_longpress_timeout)
+	host.add_child(_row_longpress_timer)
 
 
 # --- Public API --------------------------------------------------------------
@@ -401,8 +405,12 @@ func get_visible_rows() -> Array[Dictionary]:
 
 ## Reloads the current directory through OpenCodeV2Client.list_files().
 func refresh() -> void:
+	_search_results.clear()
 	if _client != null and _client.has_method("list_files"):
 		_client.call("list_files", _current_directory)
+		var query: String = _filter_text.strip_edges()
+		if not query.is_empty() and _client.has_method("find_files"):
+			_client.call("find_files", query)
 	else:
 		_entries.clear()
 		_refresh_rows()
@@ -505,6 +513,7 @@ func _refresh_header() -> void:
 func _refresh_rows() -> void:
 	if _rows_box == null:
 		return
+	_clear_longpress()
 	for child in _rows_box.get_children():
 		_rows_box.remove_child(child)
 		child.queue_free()
@@ -523,17 +532,18 @@ func _refresh_rows() -> void:
 		for entry: Dictionary in _entries:
 			_rows.append(entry.duplicate())
 	if _rows.is_empty():
-		_empty_label = _make_label(
-			"Sin resultados para “%s”." % _filter_text if not filter.is_empty() else "Carpeta vacía o sin conexión con OpenCode.",
-			15,
-			TEXT_MUTED
-		)
+		var empty_text: String = "Sin resultados para “%s”." % _filter_text if not filter.is_empty() else "Carpeta vacía o sin conexión con OpenCode."
+		if _client == null and filter.is_empty():
+			empty_text = "OpenCode offline: no se pudo listar %s" % (_current_directory if not _current_directory.is_empty() else "el proyecto")
+		_empty_label = _make_label(empty_text, 15, TEXT_MUTED)
 		_empty_label.name = "EmptyState"
 		_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_rows_box.add_child(_empty_label)
-	else:
-		for row: Dictionary in _rows:
-			_rows_box.add_child(_make_row_button(row))
+		if _count_label != null:
+			_count_label.text = "0 ítems"
+		return
+	for row: Dictionary in _rows:
+		_rows_box.add_child(_make_row_button(row))
 	if _count_label != null:
 		_count_label.text = "%d ítem%s" % [_rows.size(), "" if _rows.size() == 1 else "s"]
 
@@ -549,27 +559,35 @@ func _make_row_button(row: Dictionary) -> Button:
 	if display_name.is_empty():
 		display_name = clean_path
 	var btn := Button.new()
-	btn.name = "Row_%s" % display_name
+	btn.name = "Row_%s" % display_name.replace(".", "_")
+	btn.set_meta("path", clean_path)
+	btn.set_meta("entry_type", entry_type)
+	btn.set_meta("long_press_consumed", false)
 	btn.text = "%s  %s%s" % ["📁" if is_dir else "📄", display_name, "/" if is_dir else ""]
-	btn.tooltip_text = clean_path
+	btn.tooltip_text = "%s\nMantené presionado para más opciones" % clean_path
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	btn.clip_text = true
 	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.custom_minimum_size = Vector2(0, 48)
-	btn.add_theme_font_size_override("font_size", 16)
+	btn.focus_mode = Control.FOCUS_ALL
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.custom_minimum_size = Vector2(0, 66)
+	btn.add_theme_font_size_override("font_size", 17)
 	btn.add_theme_color_override("font_color", TEXT_PRIMARY if is_dir else Color(0.88, 0.92, 0.98, 1.0))
-	btn.add_theme_stylebox_override("normal", _style_panel(Color(1.0, 1.0, 1.0, 0.045), Color(1.0, 1.0, 1.0, 0.08), 14, 10))
-	btn.add_theme_stylebox_override("hover", _style_panel(Color(1.0, 1.0, 1.0, 0.11), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.5), 14, 10))
-	btn.add_theme_stylebox_override("pressed", _style_panel(Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.22), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.6), 14, 10))
-	if is_dir:
-		btn.pressed.connect(_on_row_pressed.bind(clean_path, true))
-	else:
-		btn.pressed.connect(_on_row_pressed.bind(clean_path, false))
+	btn.add_theme_stylebox_override("normal", _style_panel(Color(1.0, 1.0, 1.0, 0.045), Color(1.0, 1.0, 1.0, 0.08), 18, 14))
+	btn.add_theme_stylebox_override("hover", _style_panel(Color(1.0, 1.0, 1.0, 0.11), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.5), 18, 14))
+	btn.add_theme_stylebox_override("pressed", _style_panel(Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.22), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.6), 18, 14))
+	btn.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(TEXT_PRIMARY, 18, 2, 3.0))
+	VisionOSThemeScript.enforce_button_ergonomics(btn)
+	btn.button_down.connect(_on_row_button_down.bind(btn, clean_path, is_dir))
+	btn.button_up.connect(_on_row_button_up.bind(btn))
+	btn.pressed.connect(_on_row_pressed.bind(clean_path, is_dir, btn))
 	return btn
 
 
-func _on_row_pressed(path: String, is_dir: bool) -> void:
+func _on_row_pressed(path: String, is_dir: bool, source_btn: Button = null) -> void:
+	if source_btn != null and is_instance_valid(source_btn) and bool(source_btn.get_meta("long_press_consumed", false)):
+		source_btn.set_meta("long_press_consumed", false)
+		return
 	if is_dir:
 		var base: String = _current_directory
 		var next_dir: String = path
@@ -578,6 +596,91 @@ func _on_row_pressed(path: String, is_dir: bool) -> void:
 		navigate_to(next_dir)
 	else:
 		file_selected.emit(path)
+
+
+func _on_row_button_down(btn: Button, path: String, is_dir: bool) -> void:
+	_clear_longpress()
+	if _row_longpress_timer == null:
+		return
+	btn.set_meta("long_press_consumed", false)
+	_longpress_button = btn
+	_longpress_path = path
+	_longpress_is_dir = is_dir
+	_row_longpress_timer.start()
+
+
+func _on_row_button_up(btn: Button) -> void:
+	if _longpress_button == btn:
+		_clear_longpress()
+
+
+func _on_row_longpress_timeout() -> void:
+	var btn: Button = _longpress_button
+	if btn == null or not is_instance_valid(btn):
+		_clear_longpress()
+		return
+	var path: String = _longpress_path
+	var is_dir: bool = _longpress_is_dir
+	btn.set_meta("long_press_consumed", true)
+	_longpress_button = null
+	_longpress_path = ""
+	_longpress_is_dir = false
+	if _chrome_context != null and _chrome_context.has_method("open_menu"):
+		_chrome_context.call("open_menu", btn, _make_row_menu_items(path, is_dir))
+
+
+func _clear_longpress() -> void:
+	if _row_longpress_timer != null and is_instance_valid(_row_longpress_timer):
+		_row_longpress_timer.stop()
+	_longpress_button = null
+	_longpress_path = ""
+	_longpress_is_dir = false
+
+
+func _make_row_menu_items(path: String, is_dir: bool) -> Array:
+	var items: Array = []
+	items.append({
+		"text": "Abrir",
+		"callback": Callable(self, "_on_row_pressed").bind(path, is_dir),
+	})
+	if not is_dir:
+		items.append({
+			"text": "Abrir en Quick Look",
+			"callback": Callable(self, "_open_quick_look").bind(path),
+		})
+	items.append({
+		"text": "Copiar ruta",
+		"callback": Callable(self, "_copy_path").bind(path),
+	})
+	return items
+
+
+func _open_quick_look(path: String) -> void:
+	file_selected.emit(path)
+
+
+func _copy_path(path: String) -> void:
+	DisplayServer.clipboard_set(path)
+
+
+func _build_files_menu_items() -> Array:
+	var items: Array = []
+	items.append({
+		"text": "↻ Actualizar",
+		"name": "RefreshButton",
+		"callback": Callable(self, "refresh"),
+	})
+	items.append({
+		"text": "↑ Subir un nivel",
+		"callback": Callable(self, "go_up"),
+		"disabled": _current_directory.is_empty(),
+	})
+	items.append({
+		"text": "Copiar ruta actual",
+		"callback": Callable(self, "_copy_path").bind(_current_directory),
+		"disabled": _current_directory.is_empty(),
+	})
+	return items
 
 
 func _on_search_text_changed(text: String) -> void:
@@ -592,3 +695,29 @@ func _on_search_text_changed(text: String) -> void:
 	_refresh_rows()
 	if _client != null and _client.has_method("find_files"):
 		_client.call("find_files", query)
+
+
+func _build_dwell_detail() -> Dictionary:
+	var lines: Array[String] = []
+	lines.append("Ruta: %s" % (_current_directory if not _current_directory.is_empty() else "Raíz"))
+	lines.append("Entradas: %d" % _entries.size())
+	if not _filter_text.strip_edges().is_empty():
+		lines.append("Filtro: %s (%d resultados)" % [_filter_text.strip_edges(), _search_results.size()])
+	return {"title": "Archivos", "lines": lines}
+
+
+func get_dwell_state() -> String:
+	return String(_chrome_context.call("get_dwell_state")) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"
+
+
+func is_detail_expanded() -> bool:
+	return bool(_chrome_context.call("is_detail_expanded")) if _chrome_context != null and is_instance_valid(_chrome_context) else false
+
+
+func set_detail_expanded(expanded: bool, reason: String = "api") -> void:
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("set_detail_expanded", expanded, reason)
+
+
+func advance_dwell_for_test(delta: float, pointer_px: Vector2 = Vector2(-1.0, -1.0)) -> String:
+	return String(_chrome_context.call("advance_dwell_for_test", delta, pointer_px)) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"

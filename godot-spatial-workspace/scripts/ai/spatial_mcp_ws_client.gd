@@ -323,4 +323,8 @@ func _send_json(obj: Dictionary) -> bool:
 	var text: String = JSON.stringify(obj)
 	if text.is_empty():
 		return false
-	return _ws.send_text(text) == OK
+	var err: Error = _ws.send_text(text)
+	if err != OK:
+		push_warning("SpatialMcpWsClient: send_text failed err=%d bytes=%d" % [int(err), text.length()])
+		return false
+	return true

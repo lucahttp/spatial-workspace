@@ -55,3 +55,8 @@ godot-spatial-workspace/addons/pico_openxr_spatial/src/*.os
 
 # MapAnything local outputs (capturas/modelos generados)
 tools/map-anything-camera/out/
+
+# Agent state and generated verification artifacts
+.agents/
+.review_*.diff
+tools/pico-agentic-tools/out/

@@ -291,7 +291,7 @@ func get_semantic_surfaces() -> Array:
 func find_nearest_surface(point: Vector3, max_distance: float = 2.0, kind: String = "") -> Dictionary:
 	var env := get_environment()
 	if env != null and env.has_method("find_nearest_surface"):
-		var res: Variant = env.call("find_nearest_surface", point, max_distance, kind)
+		var res: Variant = env.call("find_nearest_surface", point, kind, max_distance)
 		if res is Dictionary:
 			return res as Dictionary
 	return {}

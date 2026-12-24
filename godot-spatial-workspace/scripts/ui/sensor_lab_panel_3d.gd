@@ -86,6 +86,7 @@ var _metrics_lbl: Label = null
 var _action_row: HBoxContainer = null
 var _primary_btn: Button = null
 var _secondary_btn: Button = null
+var _tertiary_btn: Button = null
 var _footer_lbl: Label = null
 var _test_buttons: Dictionary = {}
 
@@ -138,6 +139,7 @@ var _cam_inventory: Array = []
 var _cam_inventory_txt := "sin enumerar"
 var _cam_inventory_msec := 0
 var _save_counter := 0
+var _last_camera_error := ""
 
 # Depth test state
 var _depth_owned := false
@@ -171,6 +173,10 @@ func _ready() -> void:
 	call_deferred("_ensure_runtime")
 
 
+func _panel_requests_continuous_render() -> bool:
+	return _panel_open and (_camera_owned or _stereo_owned or _depth_owned or _body_streaming_enabled or _selected == "pose")
+
+
 func _on_close_requested() -> void:
 	set_open(false)
 
@@ -198,9 +204,8 @@ func set_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY) -> void
 		_set_body_streaming(false)
 		if _body_canvas != null:
 			_body_canvas.visible = false
-		if _lab_viewport != null:
-			_lab_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		visible = false
+		_sync_viewport_update_mode()
 		_sync_colliders_enabled()
 		closed.emit()
 		return
@@ -211,8 +216,7 @@ func set_open(open: bool, anchor_xf: Transform3D = Transform3D.IDENTITY) -> void
 		global_position = anchor_xf.origin
 		_snap_face_camera()
 	visible = true
-	if _lab_viewport != null:
-		_lab_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_sync_viewport_update_mode()
 	_sync_colliders_enabled()
 	_open_elapsed = 0.0
 	_last_refresh_msec = 0
@@ -242,6 +246,7 @@ func select_test(test_id: String) -> void:
 		_refresh_visible_test(true)
 		return
 	_selected = test_id
+	_sync_viewport_update_mode()
 	var btn := _test_buttons.get(test_id) as Button
 	if btn != null:
 		btn.button_pressed = true
@@ -269,7 +274,7 @@ func _build_ui() -> void:
 	_lab_viewport.size = PIXEL_SIZE
 	_lab_viewport.transparent_bg = true
 	_lab_viewport.handle_input_locally = true
-	_lab_viewport.msaa_2d = Viewport.MSAA_2X
+	_lab_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_lab_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_lab_viewport)
 
@@ -280,7 +285,7 @@ func _build_ui() -> void:
 
 	var root_panel := PanelContainer.new()
 	root_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.10, 0.11, 0.14, 0.82), 0.82, 24))
+	root_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.10, 0.11, 0.14, 0.90), 0.90, 24))
 	panel_root.add_child(root_panel)
 
 	var margin := MarginContainer.new()
@@ -349,7 +354,7 @@ func _build_body() -> Control:
 	# Left list
 	var list_panel := PanelContainer.new()
 	list_panel.custom_minimum_size = Vector2(252, 0)
-	list_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.14, 0.15, 0.19), 0.55, 16))
+	list_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.14, 0.15, 0.19), 0.86, 16))
 	body.add_child(list_panel)
 
 	var list_margin := MarginContainer.new()
@@ -430,7 +435,7 @@ func _build_body() -> Control:
 	var preview_panel := PanelContainer.new()
 	preview_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	preview_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	preview_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.06, 0.07, 0.09), 0.72, 16))
+	preview_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.06, 0.07, 0.09), 0.88, 16))
 	right.add_child(preview_panel)
 
 	var preview_area := Control.new()
@@ -493,7 +498,7 @@ func _build_body() -> Control:
 
 	var metrics_panel := PanelContainer.new()
 	metrics_panel.custom_minimum_size = Vector2(0, 148)
-	metrics_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.13, 0.14, 0.18), 0.55, 16))
+	metrics_panel.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.13, 0.14, 0.18), 0.86, 16))
 	right.add_child(metrics_panel)
 
 	var metrics_margin := MarginContainer.new()
@@ -537,6 +542,18 @@ func _build_body() -> Control:
 	_secondary_btn.pressed.connect(_on_secondary_pressed)
 	_action_row.add_child(_secondary_btn)
 	_lab_buttons.append(_secondary_btn)
+
+	_tertiary_btn = Button.new()
+	_tertiary_btn.theme = _lab_theme
+	_tertiary_btn.text = "Limpiar"
+	_tertiary_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tertiary_btn.custom_minimum_size = Vector2(0, 48)
+	_tertiary_btn.add_theme_font_size_override("font_size", 15)
+	_tertiary_btn.focus_mode = Control.FOCUS_NONE
+	_tertiary_btn.visible = false
+	_tertiary_btn.pressed.connect(_on_tertiary_pressed)
+	_action_row.add_child(_tertiary_btn)
+	_lab_buttons.append(_tertiary_btn)
 
 	return body
 
@@ -659,6 +676,7 @@ func _ensure_runtime() -> void:
 			var mesh_v: Variant = _spatial_env.call("get_pico_mesh_manager")
 			if mesh_v is Node3D and is_instance_valid(mesh_v as Node3D):
 				_mesh_mgr = mesh_v as Node3D
+	_connect_mesh_signals()
 	if _cam_ext == null and Engine.has_singleton("OpenXRBdCameraImageExtension"):
 		_cam_ext = Engine.get_singleton("OpenXRBdCameraImageExtension")
 	if _body_ext == null and Engine.has_singleton("OpenXRBdBodyTrackingExtension"):
@@ -666,6 +684,51 @@ func _ensure_runtime() -> void:
 		if _body_ext.has_signal("joints_updated") and not _body_ext.is_connected("joints_updated", _on_body_joints_updated):
 			_body_ext.connect("joints_updated", _on_body_joints_updated)
 	_connect_ai_signals()
+
+
+func _connect_mesh_signals() -> void:
+	if _mesh_mgr == null or not is_instance_valid(_mesh_mgr):
+		return
+	for pair in [
+		["mesh_provider_state_changed", "_on_lab_mesh_provider_state"],
+		["room_capture_finished", "_on_lab_room_capture_finished"],
+		["error_reported", "_on_lab_mesh_error"],
+	]:
+		var sig := String(pair[0])
+		var cb := Callable(self, String(pair[1]))
+		if _mesh_mgr.has_signal(sig) and not _mesh_mgr.is_connected(sig, cb):
+			_mesh_mgr.connect(sig, cb)
+
+
+func _on_lab_mesh_provider_state(new_state: int) -> void:
+	if not _panel_open:
+		return
+	if _selected != "mesh" and _selected != "planes":
+		return
+	var running := new_state == 1
+	_set_footer("Provider malla: %s" % ("activo" if running else "detenido"), COLOR_OK if running else COLOR_WARN)
+	_refresh_visible_test(true)
+
+
+func _on_lab_room_capture_finished(success: bool, xr_result: int) -> void:
+	if not _panel_open:
+		return
+	if _selected != "mesh" and _selected != "planes":
+		return
+	if success:
+		_set_footer("Room Capture completado", COLOR_OK)
+	else:
+		_set_footer("Room Capture falló (XrResult=%d)" % xr_result, COLOR_WARN)
+	_refresh_visible_test(true)
+
+
+func _on_lab_mesh_error(message: String) -> void:
+	if not _panel_open:
+		return
+	if _selected != "mesh" and _selected != "planes":
+		return
+	_set_footer(message, COLOR_WARN)
+	_refresh_visible_test(true)
 
 
 func _connect_ai_signals() -> void:
@@ -713,6 +776,10 @@ func _on_test_button_pressed(test_id: String) -> void:
 
 func _prepare_test(test_id: String, _changed: bool) -> void:
 	_title_lbl.text = String(TEST_TITLES.get(test_id, test_id))
+	# Clear the previous test's status so a camera error never sticks in the
+	# footer when the user switches to Malla/Manos/Anclas.
+	_set_footer("")
+	_last_camera_error = ""
 	_stop_owned_camera()
 	if test_id != "depth":
 		_stop_owned_depth()
@@ -825,18 +892,33 @@ func _set_availability(text: String, color: Color) -> void:
 	_availability_lbl.add_theme_color_override("font_color", color)
 
 
-func _set_actions(primary_text: String, primary_visible: bool, secondary_text: String = "", secondary_visible: bool = false, primary_disabled: bool = false, secondary_disabled: bool = false) -> void:
+func _set_actions(
+	primary_text: String,
+	primary_visible: bool,
+	secondary_text: String = "",
+	secondary_visible: bool = false,
+	primary_disabled: bool = false,
+	secondary_disabled: bool = false,
+	tertiary_text: String = "",
+	tertiary_visible: bool = false,
+	tertiary_disabled: bool = false
+) -> void:
 	if _action_row == null:
 		return
-	_action_row.visible = primary_visible or secondary_visible
+	_action_row.visible = primary_visible or secondary_visible or tertiary_visible
 	_primary_btn.visible = primary_visible
 	_secondary_btn.visible = secondary_visible
+	if _tertiary_btn != null:
+		_tertiary_btn.visible = tertiary_visible
 	if primary_visible:
 		_primary_btn.text = primary_text
 		_primary_btn.disabled = primary_disabled
 	if secondary_visible:
 		_secondary_btn.text = secondary_text
 		_secondary_btn.disabled = secondary_disabled
+	if tertiary_visible and _tertiary_btn != null:
+		_tertiary_btn.text = tertiary_text
+		_tertiary_btn.disabled = tertiary_disabled
 
 
 # --- Camera test ------------------------------------------------------------
@@ -871,6 +953,7 @@ func _start_camera_position(position: int) -> void:
 		_camera_owned = false
 		_cam_request_pending = false
 	_reset_camera_metrics()
+	_last_camera_error = ""
 	_cam_requested_pos = position
 	if _cam_ext != null:
 		_cam_ext.call("set_auto_emit_frames", true)
@@ -888,7 +971,9 @@ func _start_camera_position(position: int) -> void:
 			_cam_request_pending = true
 			_set_footer("Solicitando permiso…", COLOR_WARN)
 		else:
-			_set_footer("No se pudo iniciar cámara", COLOR_WARN)
+			var reason := _last_camera_error.strip_edges()
+			_set_footer(reason if not reason.is_empty() else "No se pudo iniciar cámara", COLOR_WARN)
+	_sync_viewport_update_mode()
 
 
 func _stop_owned_camera() -> void:
@@ -898,12 +983,14 @@ func _stop_owned_camera() -> void:
 				_ai_mgr.call("stop_stereo_stream")
 		_stereo_owned = false
 		_stereo_request_pending = false
+		_sync_viewport_update_mode()
 	if not _camera_owned and not _cam_request_pending:
 		return
 	if _ai_mgr != null and is_instance_valid(_ai_mgr):
 		_ai_mgr.call("stop_camera_stream")
 	_camera_owned = false
 	_cam_request_pending = false
+	_sync_viewport_update_mode()
 
 
 # --- Stereo test ------------------------------------------------------------
@@ -964,6 +1051,7 @@ func _start_stereo_stream() -> void:
 			_set_footer("Solicitando permiso…", COLOR_WARN)
 		else:
 			_set_footer("No se pudo iniciar estéreo", COLOR_WARN)
+	_sync_viewport_update_mode()
 
 
 func _on_camera_started_at(position: int, success: bool, xr_result: int) -> void:
@@ -1321,11 +1409,17 @@ func _on_camera_started(success: bool, xr_result: int) -> void:
 		return
 	_cam_request_pending = false
 	if not success:
-		_camera_owned = false
-		_set_footer("Error al iniciar cámara (%d)" % xr_result, COLOR_WARN)
+		if _camera_owned:
+			_camera_owned = false
+			_sync_viewport_update_mode()
+		var reason := _last_camera_error.strip_edges()
+		_set_footer(reason if not reason.is_empty() else "Error al iniciar cámara (%d)" % xr_result, COLOR_WARN)
 	else:
+		_last_camera_error = ""
 		if _panel_open and (_selected == "cam_left" or _selected == "cam_right"):
-			_camera_owned = true
+			if not _camera_owned:
+				_camera_owned = true
+				_sync_viewport_update_mode()
 			_set_footer("Cámara activa")
 	if _panel_open:
 		_refresh_visible_test(true)
@@ -1602,6 +1696,7 @@ func _stop_owned_depth() -> void:
 	if not _depth_owned:
 		return
 	_depth_owned = false
+	_sync_viewport_update_mode()
 	if _ai_mgr != null and is_instance_valid(_ai_mgr):
 		var mode := ""
 		if _ai_mgr.has_method("get_active_npu_mode"):
@@ -1624,8 +1719,9 @@ func _on_depth_map_ready(image: Image, stats: Dictionary) -> void:
 func _on_npu_state_changed(active_mode: String, running: bool) -> void:
 	if not _panel_open:
 		return
-	if active_mode == "depth" and not running:
+	if active_mode == "depth" and not running and _depth_owned:
 		_depth_owned = false
+		_sync_viewport_update_mode()
 	if _selected == "depth":
 		_refresh_visible_test(true)
 
@@ -1750,7 +1846,10 @@ func _describe_hand(hand: int, hand_name: String, active: bool) -> String:
 # --- Body test --------------------------------------------------------------
 
 func _set_body_streaming(enabled: bool) -> void:
+	var changed: bool = _body_streaming_enabled != enabled
 	_body_streaming_enabled = enabled
+	if changed:
+		_sync_viewport_update_mode()
 	if _body_ext == null:
 		return
 	if _body_ext.has_method("is_streaming_enabled") and _body_ext.has_method("set_streaming_enabled"):
@@ -2018,6 +2117,14 @@ func _refresh_mesh_test() -> void:
 	else:
 		_set_availability("○ No soportado", COLOR_OFF)
 
+	var ext_diag: Dictionary = {}
+	var ext_v: Variant = stats.get("extension", {})
+	if ext_v is Dictionary:
+		ext_diag = ext_v as Dictionary
+	var ext_ok := bool(ext_diag.get("supports_mesh", false))
+	var ext_err := String(ext_diag.get("last_error", ""))
+	var mode_label := String(stats.get("visual_mode_name", "occlusion"))
+
 	_set_placeholder("Malla espacial\nEstado: %s\nCobertura: %.0f%%\nBloques: %d · Triángulos: %d" % [
 		scan_state, coverage * 100.0, blocks, tris,
 	])
@@ -2032,16 +2139,38 @@ func _refresh_mesh_test() -> void:
 		verdict = "no soportada"
 	var metrics := "Cobertura: %.0f%% · LOD: %d · Bloques: %d\n" % [coverage * 100.0, lod, blocks]
 	metrics += "Vértices: %d · Triángulos: %d\n" % [verts, tris]
-	metrics += "Tiempos: %.2f / %.2f / %.2f ms\n" % [mesh_ms, coll_ms, peak_ms]
-	metrics += "Estado: %s" % verdict
+	metrics += "Modo: %s · Provider: %d\n" % [mode_label, int(stats.get("provider_state", -1))]
+	metrics += "Ext: %s · sesión: %s\n" % [
+		"OK" if ext_ok else ("demo" if demo else "no"),
+		"lista" if bool(ext_diag.get("session_ready", false)) else "no",
+	]
+	if bool(stats.get("snapshot_restored", false)):
+		metrics += "Malla recuperada de snapshot\n"
+	if not ext_err.is_empty():
+		var provider_state := int(stats.get("provider_state", -1))
+		if provider_state != 1 and blocks > 0 and (scan_state == "frozen" or scan_state == "partial"):
+			# A stopped provider with a cached snapshot is a usable offline
+			# mesh; don't surface a stale live-query error as a hard failure.
+			metrics += "Consulta en vivo pausada · usando snapshot\n"
+		else:
+			metrics += "Error: %s\n" % ext_err
+	metrics += "Tiempos: %.1f / %.1f / %.1f ms · %s" % [mesh_ms, coll_ms, peak_ms, verdict]
 	_set_metrics(metrics)
 
-	var primary_text := "Iniciar"
+	var primary_text := "Escanear"
 	if active:
 		primary_text = "Pausar"
 	elif scan_state == "frozen" or scan_state == "partial":
 		primary_text = "Reanudar"
-	_set_actions(primary_text, true, "Limpiar", true, not supported and not demo, false)
+	var mode_names := {
+		"occlusion": "Oclusión",
+		"semantic": "Semántico",
+		"reskin": "Reskin",
+		"wireframe": "Wireframe",
+		"collision_only": "Solo colisión",
+	}
+	var mode_text := "Modo: %s" % String(mode_names.get(mode_label, mode_label))
+	_set_actions(primary_text, true, mode_text, true, (not supported and not demo), (not supported and not demo), "Limpiar", true)
 
 
 # --- Planes / Scene test ----------------------------------------------------
@@ -2140,12 +2269,16 @@ func _on_primary_pressed() -> void:
 				var mode := String(_ai_mgr.call("get_active_npu_mode"))
 				if mode == "depth":
 					_ai_mgr.call("stop_npu")
-					_depth_owned = false
+					if _depth_owned:
+						_depth_owned = false
+						_sync_viewport_update_mode()
 					_depth_stats = {}
 					_set_footer("Depth IA detenida")
 				else:
 					var ok := bool(_ai_mgr.call("start_depth_anything_npu"))
-					_depth_owned = ok
+					if _depth_owned != ok:
+						_depth_owned = ok
+						_sync_viewport_update_mode()
 					if ok:
 						_depth_stats = {}
 						_depth_latest_image = null
@@ -2165,8 +2298,12 @@ func _on_primary_pressed() -> void:
 					_mesh_mgr.call("resume_scanning")
 					_set_footer("Escaneo reanudado")
 				else:
+					# Make a fresh scan immediately visible in passthrough: the
+					# depth-only occlusion mode is intentionally invisible.
+					if int(_mesh_mgr.call("get_visual_mode")) == 0:
+						_mesh_mgr.call("set_visual_mode", 3)
 					_mesh_mgr.call("start_quick_scan", 10.0)
-					_set_footer("Escaneo iniciado")
+					_set_footer("Escaneando · mirá alrededor")
 		"planes":
 			if _mesh_mgr == null or not is_instance_valid(_mesh_mgr):
 				_set_footer("Sin gestor de malla", COLOR_WARN)
@@ -2193,8 +2330,7 @@ func _on_secondary_pressed() -> void:
 			_on_scan_models()
 		"mesh":
 			if _mesh_mgr != null and is_instance_valid(_mesh_mgr):
-				_mesh_mgr.call("clear_meshes")
-				_set_footer("Malla limpiada")
+				_cycle_mesh_visual_mode()
 			else:
 				_set_footer("Sin gestor de malla", COLOR_WARN)
 			_refresh_visible_test(true)
@@ -2202,12 +2338,47 @@ func _on_secondary_pressed() -> void:
 			pass
 
 
+func _on_tertiary_pressed() -> void:
+	SpatialAudioScript.play_click(get_tree(), global_position)
+	_ensure_runtime()
+	if _selected == "mesh":
+		if _mesh_mgr != null and is_instance_valid(_mesh_mgr):
+			_mesh_mgr.call("clear_meshes")
+			if _mesh_mgr.has_method("clear_saved_snapshot"):
+				_mesh_mgr.call("clear_saved_snapshot")
+			_set_footer("Malla y snapshot limpios")
+		else:
+			_set_footer("Sin gestor de malla", COLOR_WARN)
+		_refresh_visible_test(true)
+
+
+func _cycle_mesh_visual_mode() -> void:
+	if _mesh_mgr == null or not is_instance_valid(_mesh_mgr):
+		return
+	var names := {
+		0: "Oclusión",
+		1: "Semántico",
+		2: "Reskin",
+		3: "Wireframe",
+		4: "Solo colisión",
+	}
+	var order := [0, 3, 1, 2, 4]
+	var cur := int(_mesh_mgr.call("get_visual_mode"))
+	var idx := order.find(cur)
+	var next_mode := int(order[(idx + 1) % order.size()])
+	_mesh_mgr.call("set_visual_mode", next_mode)
+	_set_footer("Modo malla: %s" % String(names.get(next_mode, str(next_mode))), COLOR_OK)
+
+
 # --- Per-frame refresh ------------------------------------------------------
 
 func _on_ai_error_reported(message: String) -> void:
 	if not _panel_open:
 		return
-	if _selected == "cam_left" or _selected == "cam_right" or _selected == "stereo" or _selected == "depth":
+	if _selected == "cam_left" or _selected == "cam_right" or _selected == "stereo":
+		_last_camera_error = message
+		_set_footer(message, COLOR_WARN)
+	elif _selected == "depth":
 		_set_footer(message, COLOR_WARN)
 
 
@@ -2240,6 +2411,7 @@ func _refresh_visible_test(force: bool = false) -> void:
 			_refresh_anchors_test()
 		_:
 			pass
+	request_panel_redraw()
 
 
 func _process(delta: float) -> void:

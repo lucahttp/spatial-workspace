@@ -8,6 +8,8 @@ extends Control
 const MODE_OCCLUSION := 0
 const MODE_SEMANTIC := 1
 const MODE_RESKIN := 2
+const MODE_WIREFRAME := 3
+const MODE_COLLISION_ONLY := 4
 
 ## The nine capabilities the demo proves, in the order they are reported.
 const CAPABILITIES := [
@@ -29,6 +31,8 @@ const LAYOUT_MODE_NAMES := ["Oclusión MR", "Wireframe", "Cristal"]
 @onready var _btn_mode_semantic: Button = %BtnModeSemantic
 @onready var _btn_mode_occlusion: Button = %BtnModeOcclusion
 @onready var _btn_mode_reskin: Button = %BtnModeReskin
+@onready var _btn_mode_wireframe: Button = %BtnModeWireframe
+@onready var _btn_mode_collision: Button = %BtnModeCollision
 @onready var _btn_lod_coarse: Button = %BtnLodCoarse
 @onready var _btn_lod_medium: Button = %BtnLodMedium
 @onready var _btn_lod_fine: Button = %BtnLodFine
@@ -70,6 +74,28 @@ var _demo_mode := false
 var _layout_visual_mode := 0
 var _last_yolo_log_sig: String = ""
 var _last_yolo_log_msec: int = 0
+var _host_panel: Node = null
+
+
+func _get_host_panel() -> Node:
+	if _host_panel != null and is_instance_valid(_host_panel):
+		return _host_panel
+	_host_panel = null
+	var node := get_parent()
+	while node != null:
+		if node.has_method("request_panel_redraw") or node.has_method("set_continuous_panel_render"):
+			_host_panel = node
+			return _host_panel
+		node = node.get_parent()
+	return null
+
+
+func _request_host_redraw() -> void:
+	if not is_visible_in_tree():
+		return
+	var host := _get_host_panel()
+	if host != null and host.has_method("request_panel_redraw"):
+		host.call("request_panel_redraw")
 
 
 func _ready() -> void:
@@ -107,6 +133,8 @@ func _bind_buttons() -> void:
 	_btn_mode_semantic.pressed.connect(func() -> void: _set_mesh_visual_mode(MODE_SEMANTIC, "Semántico"))
 	_btn_mode_occlusion.pressed.connect(func() -> void: _set_mesh_visual_mode(MODE_OCCLUSION, "Oclusión MR"))
 	_btn_mode_reskin.pressed.connect(func() -> void: _set_mesh_visual_mode(MODE_RESKIN, "Cristal"))
+	_btn_mode_wireframe.pressed.connect(func() -> void: _set_mesh_visual_mode(MODE_WIREFRAME, "Wireframe"))
+	_btn_mode_collision.pressed.connect(func() -> void: _set_mesh_visual_mode(MODE_COLLISION_ONLY, "Solo colisión"))
 
 	_btn_lod_coarse.pressed.connect(func() -> void: _set_mesh_lod(0, "Bajo"))
 	_btn_lod_medium.pressed.connect(func() -> void: _set_mesh_lod(1, "Medio"))
@@ -162,6 +190,14 @@ func _connect_env_signals() -> void:
 			_mesh_mgr.connect("first_mesh_received", _on_first_mesh_received)
 		if not _mesh_mgr.is_connected("error_reported", _on_error_reported):
 			_mesh_mgr.connect("error_reported", _on_error_reported)
+		if _mesh_mgr.has_signal("mesh_provider_state_changed") and not _mesh_mgr.is_connected("mesh_provider_state_changed", _on_mesh_provider_state_changed):
+			_mesh_mgr.connect("mesh_provider_state_changed", _on_mesh_provider_state_changed)
+		if _mesh_mgr.has_signal("room_capture_finished") and not _mesh_mgr.is_connected("room_capture_finished", _on_room_capture_finished):
+			_mesh_mgr.connect("room_capture_finished", _on_room_capture_finished)
+		if _mesh_mgr.has_signal("scan_snapshot_saved") and not _mesh_mgr.is_connected("scan_snapshot_saved", _on_scan_snapshot_saved):
+			_mesh_mgr.connect("scan_snapshot_saved", _on_scan_snapshot_saved)
+		if _mesh_mgr.has_signal("scan_snapshot_restored") and not _mesh_mgr.is_connected("scan_snapshot_restored", _on_scan_snapshot_restored):
+			_mesh_mgr.connect("scan_snapshot_restored", _on_scan_snapshot_restored)
 
 	if _ai_mgr != null:
 		if not _ai_mgr.is_connected("camera_started", _on_camera_started):
@@ -192,7 +228,9 @@ func _refresh_diagnostics() -> void:
 	if not is_visible_in_tree():
 		return
 	if not _ensure_spatial_env():
-		_diag_label.text = "Sin sesión XR"
+		if _diag_label.text != "Sin sesión XR":
+			_diag_label.text = "Sin sesión XR"
+			_request_host_redraw()
 		return
 
 	_sync_demo_mode_from_env()
@@ -213,11 +251,15 @@ func _refresh_diagnostics() -> void:
 		var tris := int(stats.get("triangles", 0))
 		var ext_diag: Dictionary = stats.get("extension", {})
 		var m_err := String(ext_diag.get("last_error", ""))
-		mesh_summary = "Mesh: %s · %d bloques · %d tris" % [
+		var mode_name := String(stats.get("visual_mode_name", "occlusion"))
+		mesh_summary = "Mesh: %s · %s · %d bloques · %d tris" % [
 			("ON" if active else ("listo" if m_sup else "no soportado")),
+			mode_name,
 			blocks,
 			tris,
 		]
+		if bool(stats.get("snapshot_restored", false)):
+			mesh_summary += " · snapshot"
 		if not m_err.is_empty():
 			mesh_summary += " (%s)" % m_err
 		var mesh_ms := float(stats.get("last_mesh_ms", 0.0))
@@ -231,7 +273,13 @@ func _refresh_diagnostics() -> void:
 			planes,
 		]
 		mesh_ai_included = true
-		_btn_mesh_toggle.text = "Pausar" if active else "Reanudar"
+		var scan_state_now := String(stats.get("scan_state", "idle"))
+		if active:
+			_btn_mesh_toggle.text = "Pausar"
+		elif scan_state_now == "frozen" or scan_state_now == "partial":
+			_btn_mesh_toggle.text = "Reanudar"
+		else:
+			_btn_mesh_toggle.text = "Escanear"
 	if not mesh_ai_included:
 		mesh_summary += "\nTracks: %d · %s" % [tracks_count, ai_tier]
 
@@ -268,7 +316,10 @@ func _refresh_diagnostics() -> void:
 			flags += " · Reposo"
 		diag_header += " · %s | I:%s D:%s%s" % ["MR" if is_mr else "VR", p_l, p_r, flags]
 
-	_diag_label.text = diag_header + "\n" + mesh_summary + "\n" + ai_summary
+	var diag_text: String = diag_header + "\n" + mesh_summary + "\n" + ai_summary
+	if _diag_label.text != diag_text:
+		_diag_label.text = diag_text
+		_request_host_redraw()
 	if _status_label != null and _mesh_mgr != null:
 		var st: Dictionary = _mesh_mgr.call("get_stats")
 		var cov := roundi(float(st.get("coverage_ratio", 0.0)) * 100.0)
@@ -306,8 +357,11 @@ func _on_mesh_toggle_pressed() -> void:
 		_append_log("Escaneo en pausa")
 		_set_status("En pausa")
 	else:
-		_mesh_mgr.call("resume_scanning")
-		_append_log("Escaneo activo")
+		if _mesh_mgr.has_method("start_quick_scan"):
+			_mesh_mgr.call("start_quick_scan", 10.0)
+		else:
+			_mesh_mgr.call("resume_scanning")
+		_append_log("Escaneo activo (wireframe)")
 		_set_status("Escaneando")
 	_refresh_diagnostics()
 
@@ -316,8 +370,10 @@ func _on_mesh_clear_pressed() -> void:
 	if not _ensure_spatial_env() or _mesh_mgr == null:
 		return
 	_mesh_mgr.call("clear_meshes")
-	_append_log("Mesh limpio")
-	_set_status("Mesh limpio")
+	if _mesh_mgr.has_method("clear_saved_snapshot"):
+		_mesh_mgr.call("clear_saved_snapshot")
+	_append_log("Mesh y snapshot limpios")
+	_set_status("Mesh y snapshot limpios")
 	_refresh_diagnostics()
 
 
@@ -327,10 +383,42 @@ func _on_room_capture_pressed() -> void:
 	var ok := bool(_mesh_mgr.call("trigger_room_capture"))
 	if ok:
 		_append_log("Captura solicitada")
-		_set_status("Capturando")
+		_set_status("Capturando...")
 	else:
 		_append_log("Captura no disponible")
 		_set_status("No disponible")
+
+
+func _on_mesh_provider_state_changed(new_state: int) -> void:
+	var state_name := "inactivo"
+	if new_state == 1:
+		state_name = "activo"
+	elif new_state == 2:
+		state_name = "detenido"
+	_append_log("Provider malla: %s" % state_name)
+	_set_status("Provider malla: %s" % state_name)
+	_refresh_diagnostics()
+
+
+func _on_room_capture_finished(success: bool, xr_result: int) -> void:
+	if success:
+		_append_log("Room Capture completado")
+		_set_status("Room Capture completado")
+	else:
+		_append_log("Room Capture falló (XrResult=%d)" % xr_result)
+		_set_status("Room Capture falló (%d)" % xr_result)
+	_refresh_diagnostics()
+
+
+func _on_scan_snapshot_saved(blocks: int) -> void:
+	_append_log("Snapshot guardado (%d bloques)" % blocks)
+	_set_status("Malla guardada (%d bloques)" % blocks)
+
+
+func _on_scan_snapshot_restored(blocks: int) -> void:
+	_append_log("Snapshot recuperado (%d bloques)" % blocks)
+	_set_status("Malla recuperada (%d bloques)" % blocks)
+	_refresh_diagnostics()
 
 
 func _on_export_ply_pressed() -> void:
@@ -504,17 +592,26 @@ func _update_capability_label() -> void:
 	if _capability_label == null:
 		return
 	var counts := capability_count()
-	_capability_label.text = "%d/%d" % [counts.x, counts.y]
+	var next_text := "%d/%d" % [counts.x, counts.y]
+	if _capability_label.text != next_text:
+		_capability_label.text = next_text
+		_request_host_redraw()
 
 
 func _update_demo_button() -> void:
 	if _btn_demo_mode != null:
-		_btn_demo_mode.text = "Demo: ON" if _demo_mode else "Demo: OFF"
+		var next_text := "Demo: ON" if _demo_mode else "Demo: OFF"
+		if _btn_demo_mode.text != next_text:
+			_btn_demo_mode.text = next_text
+			_request_host_redraw()
 
 
 func _update_layout_button() -> void:
 	if _btn_layout_mode != null:
-		_btn_layout_mode.text = "Layout: %s" % LAYOUT_MODE_NAMES[_layout_visual_mode]
+		var next_text := "Layout: %s" % LAYOUT_MODE_NAMES[_layout_visual_mode]
+		if _btn_layout_mode.text != next_text:
+			_btn_layout_mode.text = next_text
+			_request_host_redraw()
 
 
 ## Mirrors the demo mode owned by the SpatialEnvironment or, when the
@@ -790,7 +887,9 @@ func _update_preview_image(img: Image, title: String) -> void:
 		_preview_tex_rect.texture = _preview_tex
 	else:
 		_preview_tex.update(img)
-	_preview_title.text = title
+	if _preview_title.text != title:
+		_preview_title.text = title
+	_request_host_redraw()
 
 
 func _append_log(bbcode_msg: String) -> void:
@@ -798,9 +897,13 @@ func _append_log(bbcode_msg: String) -> void:
 	while _log_lines.size() > 14:
 		_log_lines.remove_at(0)
 	if _log_text != null:
-		_log_text.text = "\n".join(_log_lines)
+		var next_text := "\n".join(_log_lines)
+		if _log_text.text != next_text:
+			_log_text.text = next_text
+			_request_host_redraw()
 
 
 func _set_status(msg: String) -> void:
-	if _status_label != null:
+	if _status_label != null and _status_label.text != msg:
 		_status_label.text = msg
+		_request_host_redraw()

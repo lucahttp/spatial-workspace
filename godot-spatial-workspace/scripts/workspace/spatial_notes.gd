@@ -17,27 +17,27 @@ const NOTE_HEIGHT := 0.18
 const DIRECT_GRAB_RADIUS := 0.14
 const BORDER_SIZE := 0.012
 const LABEL_DEPTH_OFFSET := 0.0015
-const LABEL_WIDTH_PX := 220.0
-const LABEL_FONT_SIZE := 64
-const LABEL_PIXEL_SIZE := 0.0009
-const LABEL_OUTLINE_SIZE := 5
-const LABEL_TEXT_COLOR := Color(0.96, 0.97, 0.99, 0.96)
-const LABEL_OUTLINE_COLOR := Color(0.05, 0.06, 0.08, 0.55)
+const LABEL_WIDTH_PX := 240.0
+const LABEL_FONT_SIZE := 36
+const LABEL_PIXEL_SIZE := 0.00085
+const LABEL_OUTLINE_SIZE := 4
+const LABEL_TEXT_COLOR := Color(0.9490, 0.9412, 0.9608, 0.96) # TEXT_PRIMARY
+const LABEL_OUTLINE_COLOR := Color(0.0471, 0.0392, 0.0549, 0.55) # BG_OBSIDIAN
 
-const NOTE_GLASS_BASE := Color(0.11, 0.12, 0.15)
+const NOTE_GLASS_BASE := Color(0.0902, 0.0745, 0.1137) # SURFACE_CARD
 const NOTE_GLASS_TINT_MIX := 0.38
-const NOTE_GLASS_ALPHA := 0.88
-const NOTE_BORDER_COLOR := Color(0.95, 0.97, 1.0, 0.28)
-const NOTE_BORDER_ACTIVE := Color(0.88, 0.93, 1.0, 0.74)
+const NOTE_GLASS_ALPHA := 0.90
+const NOTE_BORDER_COLOR := Color(0.9490, 0.9412, 0.9608, 0.22)
+const NOTE_BORDER_ACTIVE := Color(0.9490, 0.9412, 0.9608, 0.74)
 
 const GRAB_BAR_WIDTH := 0.16
 const GRAB_BAR_POSITION := Vector3(0.0, -NOTE_HEIGHT * 0.5 - 0.028, 0.016)
 const CLOSE_ORB_OFFSET := Vector3(-0.108, 0.0, 0.0)
-const GRAB_BAR_COLOR_IDLE := Color(0.95, 0.96, 0.98, 0.56)
-const GRAB_BAR_COLOR_HOVER := Color(0.95, 0.96, 0.98, 0.88)
-const GRAB_BAR_COLOR_DRAG := Color(0.95, 0.96, 0.98, 1.0)
-const CLOSE_ORB_COLOR_IDLE := Color(0.92, 0.94, 0.98, 0.34)
-const CLOSE_ORB_COLOR_HOVER := Color(0.96, 0.42, 0.44, 0.88)
+const GRAB_BAR_COLOR_IDLE := Color(0.9490, 0.9412, 0.9608, 0.56)
+const GRAB_BAR_COLOR_HOVER := Color(0.9490, 0.9412, 0.9608, 0.90)
+const GRAB_BAR_COLOR_DRAG := Color(0.9412, 0.9412, 0.9412, 1.0)
+const CLOSE_ORB_COLOR_IDLE := Color(0.1490, 0.1333, 0.1647, 0.86)
+const CLOSE_ORB_COLOR_HOVER := Color(1.0, 0.1882, 0.2824, 0.96)
 
 # Magnetic surface snap for notes: same dwell/hysteresis semantics as panels.
 const SNAP_CAPTURE_M := 0.10
@@ -200,7 +200,7 @@ func _is_hand_over_ui_surface(xr: Node, hand: int) -> bool:
 
 
 func _hit_on_grab_bar(xr: Node, hand: int) -> Dictionary:
-	var hit: Dictionary = get_surface_chrome().hit_grab_bar(xr, hand, self, false, 0.010, 0.032, 0.046)
+	var hit: Dictionary = get_surface_chrome().hit_grab_bar(xr, hand, self, false, 0.032, 0.055, 0.070)
 	if hit.is_empty():
 		return {}
 	var is_direct: bool = bool(hit.get("direct", false))
@@ -598,7 +598,7 @@ func _setup_label() -> void:
 	_label.outline_modulate = LABEL_OUTLINE_COLOR
 	_label.modulate = LABEL_TEXT_COLOR
 	_label.width = LABEL_WIDTH_PX
-	_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_label.double_sided = false

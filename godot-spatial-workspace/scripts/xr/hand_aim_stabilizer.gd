@@ -15,7 +15,7 @@ extends RefCounted
 const FC_MIN_HZ := 1.5
 const BETA_OMEGA := 0.10
 const STILL_DEG_PER_SEC := 0.15
-const PRE_PINCH_GAP_M := 0.045
+const PRE_PINCH_GAP_M := 0.062
 const RELEASE_BLEND_SEC := 0.10
 const CONE_ENTER_DEG := 10.0
 const CONE_EXIT_DEG := 20.0
@@ -52,6 +52,10 @@ var _was_pinching: Array[bool] = [false, false]
 var _latch_active: Array[bool] = [false, false]
 var _latched: Array[bool] = [false, false]
 var _latch_dir: Array[Vector3] = [Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -1.0)]
+var _latch_origin: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _latch_broken: Array[bool] = [false, false]
+var _has_early_pre_latch: Array[bool] = [false, false]
+var _early_pre_latch_dir: Array[Vector3] = [Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -1.0)]
 var _release_active: Array[bool] = [false, false]
 var _release_elapsed: Array[float] = [0.0, 0.0]
 var _release_from_dir: Array[Vector3] = [Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -1.0)]
@@ -122,6 +126,10 @@ func reset_hand(hand: int) -> void:
 	_latch_active[hand] = false
 	_latched[hand] = false
 	_latch_dir[hand] = Vector3(0.0, 0.0, -1.0)
+	_latch_origin[hand] = Vector3.ZERO
+	_latch_broken[hand] = false
+	_has_early_pre_latch[hand] = false
+	_early_pre_latch_dir[hand] = Vector3(0.0, 0.0, -1.0)
 	_release_active[hand] = false
 	_release_elapsed[hand] = 0.0
 	_release_from_dir[hand] = Vector3(0.0, 0.0, -1.0)
@@ -132,6 +140,16 @@ func reset_hand(hand: int) -> void:
 	_last_locked[hand] = false
 	_ray_hand_filters[hand].reset()
 	_ray_has_dir[hand] = false
+
+
+func lock_pre_pinch_direction(hand: int, active: bool) -> void:
+	if hand < 0 or hand > 1:
+		return
+	if active and _has_output[hand]:
+		_early_pre_latch_dir[hand] = _prev_output_dir[hand]
+		_has_early_pre_latch[hand] = true
+	else:
+		_has_early_pre_latch[hand] = false
 
 
 func get_angular_speed_deg(hand: int) -> float:
@@ -185,7 +203,7 @@ func stabilize_aim(hand: int, raw_origin: Vector3, raw_dir: Vector3, is_pinching
 	if not was_initialized:
 		_initialized[hand] = true
 		_prev_raw_dir[hand] = dir_in
-		_omega_deg[hand] = 0.0
+		_omega_deg[hand] = _STILL_RELEASE_DEG_PER_SEC + 1.0
 	else:
 		# Angular velocity from raw direction deltas, smoothed in deg/s.
 		var raw_angle_deg: float = rad_to_deg(_prev_raw_dir[hand].angle_to(dir_in))
@@ -196,9 +214,9 @@ func stabilize_aim(hand: int, raw_origin: Vector3, raw_dir: Vector3, is_pinching
 
 	var filtered_dir: Vector3 = _safe_direction(_dir_filters[hand].filter(dir_in, safe_dt, dir_cutoff_scale), dir_in)
 
-	# Stillness parking with hysteresis: below STILL_DEG_PER_SEC park the aim
-	# direction; release only once angular speed clearly rises again.
-	if _omega_deg[hand] < STILL_DEG_PER_SEC:
+	# Stillness parking with hysteresis: never park on frame 1; below
+	# STILL_DEG_PER_SEC park the aim direction; release once speed clearly rises.
+	if was_initialized and _omega_deg[hand] < STILL_DEG_PER_SEC:
 		if not _parked[hand]:
 			_parked[hand] = true
 			_parked_dir[hand] = filtered_dir
@@ -217,19 +235,46 @@ func stabilize_aim(hand: int, raw_origin: Vector3, raw_dir: Vector3, is_pinching
 		base_dir = _safe_direction(_prev_output_dir[hand].slerp(base_dir, grip_alpha), base_dir)
 
 	# Pinch-onset latch: capture the aim direction as the pinch starts and
-	# hold it while pinching. On release, blend back over RELEASE_BLEND_SEC.
+	# hold it while pinching. Escape automatically if the hand physically moves
+	# >= 1.6 cm so pinch-drag never locks windows in place.
 	var out_dir: Vector3 = base_dir
 	var latched_out: bool = false
 	if _pinch_latch_enabled and is_pinching:
-		if not _latch_active[hand]:
+		if not _latch_active[hand] and not _latch_broken[hand]:
 			_latch_active[hand] = true
-			_latch_dir[hand] = _prev_output_dir[hand] if _has_output[hand] else base_dir
+			if _has_early_pre_latch[hand]:
+				_latch_dir[hand] = _early_pre_latch_dir[hand]
+				_has_early_pre_latch[hand] = false
+			else:
+				_latch_dir[hand] = _prev_output_dir[hand] if _has_output[hand] else base_dir
+			_latch_origin[hand] = origin_in
 			_release_active[hand] = false
 			_release_elapsed[hand] = 0.0
-		_latched[hand] = true
-		out_dir = _latch_dir[hand]
-		latched_out = true
+		if _latch_active[hand] and origin_in.distance_to(_latch_origin[hand]) >= 0.06:
+			_latch_active[hand] = false
+			_latched[hand] = false
+			_latch_broken[hand] = true
+			_release_active[hand] = true
+			_release_elapsed[hand] = 0.0
+			_release_from_dir[hand] = _latch_dir[hand]
+		if _latch_active[hand]:
+			_latched[hand] = true
+			out_dir = _latch_dir[hand]
+			latched_out = true
+		elif _release_active[hand]:
+			_release_elapsed[hand] += safe_dt
+			var release_t_d: float = clampf(_release_elapsed[hand] / maxf(RELEASE_BLEND_SEC, 0.0001), 0.0, 1.0)
+			var smooth_t_d: float = smoothstep(0.0, 1.0, release_t_d)
+			out_dir = _safe_direction(_release_from_dir[hand].slerp(base_dir, smooth_t_d), base_dir)
+			if release_t_d >= 1.0:
+				_release_active[hand] = false
+				_release_elapsed[hand] = 0.0
+			_latched[hand] = false
+		else:
+			out_dir = base_dir
+			_latched[hand] = false
 	else:
+		_latch_broken[hand] = false
 		if _latch_active[hand]:
 			# Released: start the blend back to live aim.
 			_latch_active[hand] = false
@@ -249,6 +294,12 @@ func stabilize_aim(hand: int, raw_origin: Vector3, raw_dir: Vector3, is_pinching
 			out_dir = base_dir
 		_latched[hand] = false
 		latched_out = false
+		if damp > 0.55 and _omega_deg[hand] < 18.0 and _has_output[hand]:
+			if not _has_early_pre_latch[hand]:
+				_early_pre_latch_dir[hand] = _prev_output_dir[hand]
+				_has_early_pre_latch[hand] = true
+		elif damp < 0.20:
+			_has_early_pre_latch[hand] = false
 
 	out_dir = _safe_direction(out_dir, base_dir)
 	_prev_output_dir[hand] = out_dir

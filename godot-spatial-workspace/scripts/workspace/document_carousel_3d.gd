@@ -15,14 +15,25 @@ signal card_added(card_id: String)
 signal card_removed(card_id: String)
 signal card_selected(card_id: String, title: String, badge: String, summary: String)
 signal add_card_requested()
+signal gallery_closed()
 
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const PicoErgonomicsScript := preload("res://scripts/ui/pico_ergonomics.gd")
+const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 
-const CARD_RADIUS := 0.42
-const CARD_ANGLE_STEP := 0.38
+## PICO comfort defaults. The old 0.42 m ring with a 0.38 rad step put cards in
+## the 0.5-0.8 m near-field reading band and swung neighbours ~21.8 deg per
+## step. 0.78 m (front card ~1.2 m from the eye) plus a 0.28 rad (~16 deg) step
+## keeps the ring at a readable distance and even a 7-card ring inside the
+## primary +/-33.5 deg cone. Both stay runtime-configurable through the exported
+## properties below.
+const CARD_RADIUS := 0.78
+const CARD_ANGLE_STEP := 0.28
 const CARD_WIDTH := 0.19
 const CARD_HEIGHT := 0.24
+## Main-scene placement of the carousel hub in front of the viewer.
+const CARD_HUB_DISTANCE := 0.42
 const ADD_BUTTON_DISTANCE := 0.38
 const RAY_LENGTH := 10.0
 const PINCH_DRAG_THRESHOLD := 0.022
@@ -30,17 +41,17 @@ const GRAB_BAR_DEADZONE := 0.022
 const DIRECT_CARD_GRAB_RADIUS := 0.10
 const DIRECT_CARD_PULL_DEADZONE := 0.055
 
-const CARD_GLASS_COLOR := Color(0.11, 0.12, 0.15, 0.84)
-const CARD_BORDER_COLOR := Color(0.95, 0.97, 1.0, 0.16)
-const CARD_TITLE_COLOR := Color(0.96, 0.97, 0.99, 1.0)
-const CARD_BADGE_COLOR := Color(0.78, 0.82, 0.88, 0.95)
-const NAV_GLASS_COLOR := Color(0.11, 0.12, 0.15, 0.84)
-const NAV_TEXT_COLOR := Color(0.94, 0.96, 0.99, 0.92)
-const GRAB_BAR_COLOR_IDLE := Color(0.95, 0.96, 0.98, 0.56)
-const GRAB_BAR_COLOR_HOVER := Color(0.95, 0.96, 0.98, 0.88)
-const GRAB_BAR_COLOR_DRAG := Color(0.95, 0.96, 0.98, 1.0)
-const CLOSE_ORB_COLOR_IDLE := Color(0.92, 0.94, 0.98, 0.34)
-const CLOSE_ORB_COLOR_HOVER := Color(0.96, 0.42, 0.44, 0.88)
+const CARD_GLASS_COLOR := Color(0.0902, 0.0745, 0.1137, 0.94) # SURFACE_CARD @ 0.94
+const CARD_BORDER_COLOR := Color(0.9490, 0.9412, 0.9608, 0.14) # BORDER_SPECULAR
+const CARD_TITLE_COLOR := Color(0.9490, 0.9412, 0.9608, 1.0) # TEXT_PRIMARY
+const CARD_BADGE_COLOR := Color(0.6039, 0.5804, 0.6510, 1.0) # TEXT_MUTED_AA
+const NAV_GLASS_COLOR := Color(0.1490, 0.1333, 0.1647, 0.90) # SURFACE_MENU @ 0.90
+const NAV_TEXT_COLOR := Color(0.9490, 0.9412, 0.9608, 0.94)
+const GRAB_BAR_COLOR_IDLE := Color(0.9490, 0.9412, 0.9608, 0.56)
+const GRAB_BAR_COLOR_HOVER := Color(0.9490, 0.9412, 0.9608, 0.90)
+const GRAB_BAR_COLOR_DRAG := Color(0.9412, 0.9412, 0.9412, 1.0)
+const CLOSE_ORB_COLOR_IDLE := Color(0.1490, 0.1333, 0.1647, 0.86)
+const CLOSE_ORB_COLOR_HOVER := Color(1.0, 0.1882, 0.2824, 0.96)
 const GRAB_BAR_POSITION := Vector3(0.0, -0.17, 0.02)
 const GRAB_BAR_WIDTH := 0.24
 const CLOSE_ORB_OFFSET := Vector3(-0.15, 0.0, 0.0)
@@ -73,6 +84,12 @@ const DEFAULT_CARDS := [
 ]
 
 @export var pads_path: NodePath
+## Ring geometry (see CARD_RADIUS / CARD_ANGLE_STEP for the PICO defaults).
+@export var card_radius: float = CARD_RADIUS
+@export var card_angle_step: float = CARD_ANGLE_STEP
+## Local override for users/tests that want reduced motion even when the
+## global VisionOSMotion.reduced_motion switch is off.
+@export var reduced_motion_override := false
 
 @onready var _cards_root: Node3D = %Cards
 @onready var _add_button: Node3D = %AddButton
@@ -82,6 +99,7 @@ var _pads: Node3D
 var _cards: Array[Node3D] = []
 var _card_data: Array[Dictionary] = []
 var _next_id := 0
+var _project_mode := false
 
 # Navigation
 var _offset_index := 0.0
@@ -308,6 +326,7 @@ func _close_gallery() -> void:
 		SpatialAudioScript.play_click(get_tree(), global_position)
 	visible = false
 	_sync_colliders_enabled()
+	gallery_closed.emit()
 
 
 func _hit_on_grab_bar(hand: int) -> Dictionary:
@@ -406,8 +425,8 @@ func _layout_cards() -> void:
 		var card := _cards[index]
 		if card == _dragging_card:
 			continue
-		var angle := (float(index) - mid + _offset_index) * CARD_ANGLE_STEP
-		var target_pos := Vector3(sin(angle) * CARD_RADIUS, 0.0, -cos(angle) * CARD_RADIUS)
+		var angle := (float(index) - mid + _offset_index) * card_angle_step
+		var target_pos := Vector3(sin(angle) * card_radius, 0.0, -cos(angle) * card_radius)
 		card.position = target_pos
 		card.rotation = Vector3(0, angle, 0)
 
@@ -427,20 +446,21 @@ func _process(delta: float) -> void:
 	_process_pending_pinch()
 	_process_new_grabs()
 
-	# Smooth navigation scroll lerp
-	_offset_index = lerpf(_offset_index, _target_offset, delta * 8.0)
+	# Smooth navigation scroll lerp (snaps instantly under reduced motion)
+	_offset_index = compute_motion_offset(_offset_index, _target_offset, delta)
 
 	# Smooth magnetic snapping for resting cards
 	var count := _cards.size()
 	var mid := (count - 1) * 0.5
+	var weight := compute_card_lerp_weight(delta)
 	for index in range(count):
 		var card := _cards[index]
 		if card == _dragging_card:
 			continue
-		var angle := (float(index) - mid + _offset_index) * CARD_ANGLE_STEP
-		var target_pos := Vector3(sin(angle) * CARD_RADIUS, 0.0, -cos(angle) * CARD_RADIUS)
-		card.position = card.position.lerp(target_pos, delta * 7.0)
-		card.rotation.y = lerpf(card.rotation.y, angle, delta * 7.0)
+		var angle := (float(index) - mid + _offset_index) * card_angle_step
+		var target_pos := Vector3(sin(angle) * card_radius, 0.0, -cos(angle) * card_radius)
+		card.position = card.position.lerp(target_pos, weight)
+		card.rotation.y = lerpf(card.rotation.y, angle, weight)
 
 
 func _process_active_drag(delta: float) -> void:
@@ -810,6 +830,10 @@ func _ray_depth(hand: int) -> float:
 func _update_add_button() -> void:
 	if _add_button == null:
 		return
+	if _project_mode:
+		_add_button.visible = false
+		_set_area_enabled(_add_button.get_node_or_null("AddCollider") as Area3D, false)
+		return
 	var near := false
 	for hand: int in [0, 1]:
 		var origin := _xr.get_aim_origin(hand)
@@ -862,3 +886,95 @@ func step_card(offset_delta: int = 1) -> void:
 
 func get_card_count() -> int:
 	return _cards.size()
+
+
+## Replaces the default article cards with project tab cards (reusing the old
+## gallery layout, navigation arrows, GrabBar and CloseOrb).
+func set_project_cards(cards: Array, project_mode: bool = true) -> void:
+	_project_mode = project_mode
+	for card in _cards:
+		if card != null and is_instance_valid(card):
+			if card.get_parent() == _cards_root:
+				_cards_root.remove_child(card)
+			card.queue_free()
+	_cards.clear()
+	_card_data.clear()
+	_offset_index = 0.0
+	_target_offset = 0.0
+	if _add_button != null:
+		_add_button.visible = false
+	for c_v in cards:
+		if not (c_v is Dictionary):
+			continue
+		var c: Dictionary = c_v as Dictionary
+		var cid: String = String(c.get("id", c.get("item_id", ""))).strip_edges()
+		if cid.is_empty():
+			continue
+		_add_card(cid, String(c.get("title", cid)), String(c.get("badge", "TAB")), String(c.get("summary", "")))
+	_layout_cards()
+	_sync_colliders_enabled()
+
+
+# --- PICO comfort ------------------------------------------------------------
+
+## Reduced motion is active when the user preference (global VisionOSMotion
+## switch) or the local override asks for it. Continuous ring motion is then
+## replaced by instant placement; interactions keep working unchanged.
+func is_reduced_motion() -> bool:
+	return reduced_motion_override or bool(VisionOSMotionScript.reduced_motion)
+
+
+## Frame-rate independent smoothing for the ring offset. Snaps to the target
+## under reduced motion.
+func compute_motion_offset(current: float, target: float, delta: float) -> float:
+	if is_reduced_motion():
+		return target
+	return lerpf(current, target, clampf(delta * 8.0, 0.0, 1.0))
+
+
+## Lerp weight for resting card position/rotation. 1.0 (instant) under reduced
+## motion so no continuous animation runs in the periphery.
+func compute_card_lerp_weight(delta: float) -> float:
+	if is_reduced_motion():
+		return 1.0
+	return clampf(delta * 7.0, 0.0, 1.0)
+
+
+## Geometry metrics for the current ring. [param hub_distance_m] is where the
+## carousel hub sits in front of the viewer (main.tscn uses 0.42 m).
+func get_card_metrics(hub_distance_m: float = CARD_HUB_DISTANCE) -> Dictionary:
+	var count: int = _cards.size()
+	var metrics: Dictionary = PicoErgonomicsScript.carousel_card_angles(
+		card_radius,
+		card_angle_step,
+		CARD_WIDTH,
+		CARD_HEIGHT,
+		hub_distance_m,
+		count if count > 0 else 5
+	)
+	metrics["card_count"] = count
+	metrics["reduced_motion"] = is_reduced_motion()
+	metrics["card_w_m"] = CARD_WIDTH
+	metrics["card_h_m"] = CARD_HEIGHT
+	return metrics
+
+
+## Compact pass/fail report for tests/telemetry.
+func get_comfort_report(hub_distance_m: float = CARD_HUB_DISTANCE) -> Dictionary:
+	var metrics := get_card_metrics(hub_distance_m)
+	var issues: Array[String] = []
+	if not bool(metrics.get("all_in_safe_cone", false)):
+		issues.append("cards_outside_safe_fov")
+	if bool(metrics.get("near_field", false)):
+		issues.append("cards_in_near_field_band")
+	var min_distance: float = float(metrics.get("min_distance_m", 0.0))
+	if not PicoErgonomicsScript.hit_target_ok(CARD_WIDTH, min_distance):
+		issues.append("card_target_below_3deg")
+	return {
+		"ok": issues.is_empty(),
+		"issues": issues,
+		"metrics": metrics,
+		"recommended_radius_m": CARD_RADIUS,
+		"recommended_step_rad": CARD_ANGLE_STEP,
+		"reduced_motion": is_reduced_motion(),
+	}

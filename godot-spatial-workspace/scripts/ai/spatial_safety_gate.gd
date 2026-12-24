@@ -22,9 +22,10 @@ const DESTRUCTIVE_COMPOUND_TOKENS := [
 const DESTRUCTIVE_ACTIONS := [
 	"delete", "remove", "reset", "delete_object", "remove_object", "wipe", "erase",
 ]
-const READ_ONLY_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_history"]
-const NON_MUTATING_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_history", "spatial_guide"]
-const GUIDE_ALLOWED_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_guide"]
+const READ_ONLY_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_history", "project_get_state", "project_compare", "xr_test_capture", "xr_test_scene_dump", "xr_test_telemetry", "xr_test_hand_diagnostics"]
+const NON_MUTATING_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_history", "spatial_guide", "project_get_state", "project_compare", "xr_test_capture", "xr_test_scene_dump", "xr_test_telemetry", "xr_test_hand_diagnostics"]
+const GUIDE_ALLOWED_TOOLS := ["spatial_observe", "spatial_inspect", "spatial_guide", "spatial_set_mode", "project_get_state", "project_compare", "xr_test_capture", "xr_test_scene_dump", "xr_test_telemetry", "xr_test_hand_diagnostics"]
+const XR_TEST_INPUT_TOOLS := ["xr_test_set_hand_pose", "xr_test_move_window", "xr_test_close_window", "xr_test_click_hand_menu", "xr_test_clear_overrides", "xr_test_mesh", "xr_test_set_system_gesture"]
 
 const REVERSIBLE_SPATIAL_ACTIONS := {
 	"move": 0.12,
@@ -45,16 +46,41 @@ const REVERSIBLE_SPATIAL_ACTIONS := {
 	"unpin": 0.05,
 	"minimize": 0.05,
 	"rotate": 0.08,
+	"set_flat": 0.08,
+	"set_upright": 0.08,
+	"toggle_flat": 0.08,
+	"tilt": 0.08,
+	"expand_detail": 0.05,
+	"dwell_expand": 0.05,
+	"collapse_detail": 0.05,
+	"dwell_collapse": 0.05,
+	"advance_dwell": 0.05,
+	"stow": 0.08,
+	"dock_to_shelf": 0.08,
+	"unstow": 0.08,
+	"undock_from_shelf": 0.08,
 }
 
 const REVERSIBLE_SURFACE_TOOLS := {
 	"surface_open_browser": 0.20,
 	"surface_open_file_preview": 0.15,
 	"surface_create_3d_openscad": 0.24,
+	"surface_search_3d_models": 0.18,
+	"surface_create_3d_object": 0.16,
+	"orb_voice_command": 0.20,
 	"surface_open_files": 0.10,
 	"surface_open_diff": 0.08,
 	"surface_open_side_chat": 0.12,
 	"surface_open_subagents": 0.08,
+	"project_open": 0.10,
+	"project_close": 0.10,
+	"project_focus_item": 0.05,
+	"project_select_barrio": 0.05,
+	"project_add_web": 0.18,
+	"project_add_pdf": 0.16,
+	"project_add_pin": 0.12,
+	"project_add_dynui": 0.16,
+	"project_link_idea": 0.12,
 }
 
 var mode: Mode = Mode.DRIVE
@@ -314,6 +340,11 @@ func assess(tool_name: String, args: Dictionary = {}, ctx: Dictionary = {}) -> D
 
 	if tool_norm == "surface_open_terminal":
 		return _result("allow", 0.30, "open_terminal_surface_reversible", true)
+
+	if XR_TEST_INPUT_TOOLS.has(tool_norm):
+		if OS.is_debug_build() or bool(safe_ctx.get("enable_xr_test_harness", false)):
+			return _result("allow", 0.10, "xr_test_harness_debug_allowed:" + tool_norm, true)
+		return _result("deny", 0.80, "xr_test_input_blocked_in_release:" + tool_norm, false)
 
 	# Unknown tools are never fast-pathed.
 	return _result("confirm", 0.60, "unknown_tool_requires_confirmation:" + tool_norm, false)

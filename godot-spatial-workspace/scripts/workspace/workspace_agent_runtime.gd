@@ -13,6 +13,7 @@ const OpenCodeV2ClientScript := preload("res://scripts/ai/opencode_v2_client.gd"
 const ElementTableScript := preload("res://scripts/ai/spatial_element_table.gd")
 const SafetyGateScript := preload("res://scripts/ai/spatial_safety_gate.gd")
 const McpWsClientScript := preload("res://scripts/ai/spatial_mcp_ws_client.gd")
+const XrTestHarnessScript := preload("res://scripts/ai/spatial_xr_test_harness.gd")
 const GuideOverlayScript := preload("res://scripts/ui/spatial_guide_overlay.gd")
 const SpotlightWindowScript := preload("res://scripts/ui/spotlight_window_3d.gd")
 const AgentStudioWindowScript := preload("res://scripts/ui/agent_studio_window.gd")
@@ -24,6 +25,8 @@ const MapLibreWindowScript := preload("res://scripts/ui/spatial_maplibre_window.
 const RuntimeMeshLoaderScript := preload("res://scripts/ui/runtime_mesh_loader.gd")
 const SpatialVolume3DScript := preload("res://scripts/ui/spatial_volume_3d.gd")
 const AppRegistryScript := preload("res://scripts/workspace/app_registry.gd")
+const SpatialActionRegistryScript := preload("res://scripts/workspace/spatial_action_registry.gd")
+const OrbIntentParserScript := preload("res://scripts/workspace/orb_intent_parser.gd")
 
 var _ws: Node = null
 var _history: RefCounted = null
@@ -32,6 +35,7 @@ var _opencode: Node = null
 var _element_table: RefCounted = null
 var _safety_gate: RefCounted = null
 var _mcp_ws: Node = null
+var _xr_test_harness: Node = null
 var _guide_overlay: Node3D = null
 
 var _spotlight: Node3D = null
@@ -99,6 +103,12 @@ func setup(workspace: Node) -> void:
 		_mcp_ws.connect("tool_request_received", _on_mcp_tool_request)
 		if _mcp_ws.has_method("set_table_provider"):
 			_mcp_ws.call("set_table_provider", Callable(self, "build_element_table_snapshot"))
+	if _xr_test_harness == null:
+		_xr_test_harness = XrTestHarnessScript.new()
+		_xr_test_harness.name = "SpatialXrTestHarness"
+		add_child(_xr_test_harness)
+	if _xr_test_harness.has_method("setup"):
+		_xr_test_harness.call("setup", _ws, self)
 
 	apply_settings_from_manager()
 	bind_hand_menus.call_deferred()
@@ -190,6 +200,21 @@ func bind_transcript_and_audio() -> void:
 
 func get_action_history() -> RefCounted:
 	return _history
+
+
+func get_recent_action_entries(limit: int = 6) -> Array:
+	if _history == null or not _history.has_method("get_recent_entries"):
+		return []
+	var entries_v: Variant = _history.call("get_recent_entries", limit)
+	if entries_v is Array:
+		return entries_v as Array
+	return []
+
+
+func build_context_prefix() -> String:
+	if _ws != null and _ws.has_method("build_agent_context_block"):
+		return String(_ws.call("build_agent_context_block"))
+	return ""
 
 
 func get_stt_client() -> Node:
@@ -335,6 +360,7 @@ func sync_left_palm_menu_state() -> void:
 	var launcher: Variant = _ws.get("_launcher")
 	var launcher_open: bool = launcher is Node3D and is_instance_valid(launcher) and (launcher as Node3D).visible
 	var spotlight_open: bool = _spotlight != null and is_instance_valid(_spotlight) and _spotlight.visible
+	var sensor_lab_open: bool = _ws.has_method("is_sensor_lab_open") and bool(_ws.call("is_sensor_lab_open"))
 	if menu != null:
 		if menu.has_method("set_launcher_open"):
 			menu.call("set_launcher_open", launcher_open)
@@ -342,12 +368,16 @@ func sync_left_palm_menu_state() -> void:
 			menu.call("set_spotlight_open", spotlight_open)
 		if menu.has_method("set_mic_muted"):
 			menu.call("set_mic_muted", _mic_muted)
+		if menu.has_method("set_sensor_lab_open"):
+			menu.call("set_sensor_lab_open", sensor_lab_open)
 	var gmenu: Node3D = _ws.call("_get_right_gauge_menu") as Node3D if _ws.has_method("_get_right_gauge_menu") else null
 	if gmenu != null:
 		if gmenu.has_method("set_launcher_open"):
 			gmenu.call("set_launcher_open", launcher_open)
 		if gmenu.has_method("set_spotlight_open"):
 			gmenu.call("set_spotlight_open", spotlight_open)
+		if gmenu.has_method("set_sensor_lab_open"):
+			gmenu.call("set_sensor_lab_open", sensor_lab_open)
 
 
 # --- App / Surface launchers ------------------------------------------------
@@ -453,6 +483,8 @@ func open_maplibre_map(query: String = "", lat: float = -34.6037, lon: float = -
 				if _ws != null and _ws.has_method("show_spatial_map"):
 					_ws.call("show_spatial_map", "", {"latitude": d_lat, "longitude": d_lon, "title": "Relieve: %s" % d_place})
 			)
+		if _maplibre_window.has_signal("stow_requested"):
+			_maplibre_window.connect("stow_requested", func() -> void: _stow_managed_surface("map", _maplibre_window))
 		_register_managed_window("map", _maplibre_window, "Mapa 3D (MapLibre)")
 	_maplibre_window.visible = true
 	_place_in_front(_maplibre_window, false, 0.06, 1.26)
@@ -482,6 +514,8 @@ func open_agent_studio(initial_prompt: String = "", actor: String = "hand") -> N
 		_register_managed_window("agent_studio", _agent_studio, "Agente IA (OpenCode)")
 	_agent_studio.visible = true
 	_place_in_front(_agent_studio, false, 0.06, 1.24)
+	if _agent_studio.has_method("set_context_prefix"):
+		_agent_studio.call("set_context_prefix", build_context_prefix())
 	if _mcp_ws != null and _agent_studio.has_method("set_mcp_connected"):
 		_agent_studio.call("set_mcp_connected", bool(_mcp_ws.call("is_bridge_connected")))
 	if _safety_gate != null and _agent_studio.has_method("set_safety_mode"):
@@ -494,11 +528,17 @@ func open_agent_studio(initial_prompt: String = "", actor: String = "hand") -> N
 
 func open_side_chat(context_title: String = "", initial_prompt: String = "", actor: String = "hand") -> Node3D:
 	var was_vis: bool = _side_chat != null and is_instance_valid(_side_chat) and _side_chat.visible
+	var real_context_title: String = context_title.strip_edges()
+	if real_context_title.is_empty() or real_context_title == "Side Chat":
+		if _ws != null and _ws.has_method("get_context_title"):
+			real_context_title = String(_ws.call("get_context_title"))
+		if real_context_title.strip_edges().is_empty():
+			real_context_title = "Side Chat"
 	if _side_chat == null or not is_instance_valid(_side_chat):
 		_side_chat = AgentStudioWindowScript.new() as Node3D
 		_side_chat.name = "SpatialSideChatWindow"
 		_spatial_parent().add_child(_side_chat)
-		_side_chat.call("configure_compact_side_chat", context_title)
+		_side_chat.call("configure_compact_side_chat", real_context_title)
 		_side_chat.call("bind_opencode_client", _opencode)
 		_side_chat.connect("dictation_requested", func() -> void: start_dictation_for("side_chat"))
 		_side_chat.connect("close_requested", func() -> void:
@@ -507,8 +547,10 @@ func open_side_chat(context_title: String = "", initial_prompt: String = "", act
 			record_visibility_toggle(_side_chat, prev_v, false, "hand", "Cerrar Side Chat")
 		)
 		_register_managed_window("side_chat", _side_chat, "Side Chat")
-	elif not context_title.is_empty() and _side_chat.has_method("configure_compact_side_chat"):
-		_side_chat.call("configure_compact_side_chat", context_title)
+	elif not real_context_title.is_empty() and _side_chat.has_method("configure_compact_side_chat"):
+		_side_chat.call("configure_compact_side_chat", real_context_title)
+	if _side_chat.has_method("set_context_prefix"):
+		_side_chat.call("set_context_prefix", build_context_prefix())
 	_side_chat.visible = true
 	_place_in_front(_side_chat, false, 0.04, 1.18, 0.42)
 	if not initial_prompt.strip_edges().is_empty() and _side_chat.has_method("submit_prompt_text"):
@@ -600,13 +642,17 @@ func open_real_browser(url: String, title: String = "Browser", html: String = ""
 				_browser_window.visible = false
 				record_visibility_toggle(_browser_window, prev_v, false, "hand", "Cerrar Browser")
 			)
+		if _browser_window.has_signal("stow_requested"):
+			_browser_window.connect("stow_requested", func() -> void: _stow_managed_surface("browser", _browser_window))
 		_register_managed_window("browser", _browser_window, title)
 	_browser_window.visible = true
-	_place_in_front(_browser_window, false, 0.06, 1.28)
+	_place_in_front(_browser_window, false, 0.08, 1.02)
 	if not html.strip_edges().is_empty() and _browser_window.has_method("load_html"):
-		_browser_window.call("load_html", html, url if not url.is_empty() else "https://localhost/", title)
+		_browser_window.call("load_html", html, title, url if not url.is_empty() else "https://spatial.local/")
 	elif not url.strip_edges().is_empty() and _browser_window.has_method("load_url"):
 		_browser_window.call("load_url", url, title)
+	elif _browser_window.has_method("load_url"):
+		_browser_window.call("load_url", "https://docs.godotengine.org", title)
 	record_visibility_toggle(_browser_window, was_vis, true, actor, "Abrir Browser (%s)" % title)
 	return _browser_window
 
@@ -618,7 +664,7 @@ func interrupt_active_agent() -> void:
 
 # --- Dictation / STT wiring -------------------------------------------------
 
-func start_dictation_for(target: String) -> void:
+func start_dictation_for(target: String) -> bool:
 	if _mic_muted:
 		set_mic_muted(false)
 	if _audio_capture == null:
@@ -626,16 +672,21 @@ func start_dictation_for(target: String) -> void:
 	if _audio_capture == null or not _audio_capture.has_method("start_dictation"):
 		if _ws != null and _ws.has_method("_status"):
 			_ws.call("_status", "STT: micrófono no inicializado")
-		return
+		return false
 	if bool(_audio_capture.call("is_dictating")):
+		var was_target: String = _dictation_target
 		_audio_capture.call("stop_dictation", true)
-		_set_target_dictating(_dictation_target, false)
-		return
+		_set_target_dictating(was_target, false)
+		if was_target == target:
+			if _ws != null and _ws.has_method("_status"):
+				_ws.call("_status", "Dictado detenido")
+			return true
 	_dictation_target = target
 	_audio_capture.call("start_dictation", true, 0.9, 45.0)
 	_set_target_dictating(target, true)
 	if _ws != null and _ws.has_method("_status"):
 		_ws.call("_status", "Dictando (ES/EN)...")
+	return true
 
 
 func _on_dictation_wav_ready(wav_bytes: PackedByteArray, _duration_sec: float) -> void:
@@ -652,9 +703,26 @@ func _on_dictation_cancelled(reason: String) -> void:
 		_ws.call("_status", "Dictado cancelado (%s)" % reason)
 
 
+func get_spotlight() -> Node3D:
+	if _spotlight != null and is_instance_valid(_spotlight):
+		return _spotlight
+	return null
+
+
 func _on_stt_transcription_ready(text: String, tier: String, latency_ms: int) -> void:
 	var cleaned: String = text.strip_edges()
 	if cleaned.is_empty():
+		return
+	if _ws != null and _ws.has_method("show_caption"):
+		_ws.call("show_caption", cleaned, {"speaker": "Vos"})
+	var parsed: Dictionary = OrbIntentParserScript.parse(cleaned)
+	var intent: String = String(parsed.get("intent", "none"))
+	var routes_to_orb_flow: bool = intent in ["search_3d_models", "create_object_3d", "confirm", "cancel"]
+	if _dictation_target == "orb" or (_dictation_target == "spotlight" and routes_to_orb_flow):
+		if _ws != null and _ws.has_method("submit_voice_command"):
+			_ws.call("submit_voice_command", cleaned)
+		if _ws != null and _ws.has_method("_status"):
+			_ws.call("_status", "STT (%s / %d ms): %s" % [tier, latency_ms, cleaned.substr(0, 48)])
 		return
 	match _dictation_target:
 		"spotlight":
@@ -670,7 +738,7 @@ func _on_stt_transcription_ready(text: String, tier: String, latency_ms: int) ->
 			if _terminal_window != null and is_instance_valid(_terminal_window):
 				_terminal_window.call("append_dictated_text", cleaned, false)
 	if _ws != null and _ws.has_method("_status"):
-		_ws.call("_status", "STT (%s · %d ms): %s" % [tier, latency_ms, cleaned.substr(0, 48)])
+		_ws.call("_status", "STT (%s / %d ms): %s" % [tier, latency_ms, cleaned.substr(0, 48)])
 
 
 func _on_stt_transcription_failed(reason: String) -> void:
@@ -704,19 +772,44 @@ func _refresh_spotlight_sources() -> void:
 	for app_v in AppRegistryScript.APPS:
 		if app_v is Dictionary:
 			var app: Dictionary = app_v as Dictionary
+			var app_id_s: String = String(app.get("id", ""))
+			var sensor_keywords: String = ""
+			var app_subtitle: String = String(app.get("category", ""))
+			if app_id_s == "sensors":
+				app_subtitle = String(app.get("description", app_subtitle))
+				sensor_keywords = "sensor lab sensores camaras profundidad tracking pico npu laboratorio"
 			catalog.append({
-				"id": String(app.get("id", "")),
+				"id": app_id_s,
 				"title": String(app.get("title", "")),
-				"subtitle": String(app.get("category", "")),
-				"group": "surfaces" if String(app.get("id", "")) in ["web", "files", "diff", "terminal", "side_chat", "agents", "agent_studio"] else "apps",
+				"subtitle": app_subtitle,
+				"group": "surfaces" if app_id_s in ["web", "files", "diff", "terminal", "side_chat", "agents", "agent_studio"] else "apps",
+				"keywords": sensor_keywords,
 			})
+	if _ws != null and _ws.has_method("get_project_spotlight_items"):
+		var project_items_v: Variant = _ws.call("get_project_spotlight_items")
+		if project_items_v is Array:
+			for item_v in (project_items_v as Array):
+				if item_v is Dictionary:
+					catalog.append(item_v as Dictionary)
 	_spotlight.call("set_catalog_items", catalog)
 
 	var open_list: Array[Dictionary] = []
 	var reg: Variant = _ws.get("_scene_registry") if _ws != null else null
 	if reg != null and reg.has_method("get_all_objects"):
 		var objs: Variant = reg.call("get_all_objects")
-		if objs is Dictionary:
+		if objs is Array:
+			for rec_v in (objs as Array):
+				if rec_v is Dictionary:
+					var rec_a: Dictionary = rec_v as Dictionary
+					var oid_a: String = String(rec_a.get("id", ""))
+					var n_a: Variant = rec_a.get("node", null)
+					if n_a is Node3D and is_instance_valid(n_a as Node3D) and (n_a as Node3D).visible:
+						open_list.append({
+							"id": oid_a,
+							"title": String(rec_a.get("title", oid_a)),
+							"subtitle": String(rec_a.get("kind", "window")),
+						})
+		elif objs is Dictionary:
 			for oid_v in (objs as Dictionary).keys():
 				var rec: Variant = (objs as Dictionary)[oid_v]
 				if rec is Dictionary:
@@ -769,6 +862,11 @@ func _on_spotlight_action(action_kind: String, payload: Dictionary) -> void:
 				_ws.call("open_app", app_id)
 		"focus_window":
 			var oid: String = String(payload.get("id", ""))
+			if oid.begins_with("project:") and _ws != null and _ws.has_method("project_focus_object"):
+				var handled_v: Variant = _ws.call("project_focus_object", oid)
+				if handled_v is Dictionary and bool((handled_v as Dictionary).get("ok", false)):
+					sync_left_palm_menu_state()
+					return
 			var reg: Variant = _ws.get("_scene_registry") if _ws != null else null
 			if reg != null and reg.has_method("get_object"):
 				var rec: Variant = reg.call("get_object", oid)
@@ -776,6 +874,52 @@ func _on_spotlight_action(action_kind: String, payload: Dictionary) -> void:
 					var target_node: Node3D = (rec as Dictionary)["node"] as Node3D
 					target_node.visible = true
 					_place_in_front(target_node, false, 0.06, 1.22)
+		"project_open":
+			var pid_open: String = String(payload.get("project_id", payload.get("id", "caba-locales"))).strip_edges()
+			if pid_open.is_empty():
+				pid_open = "caba-locales"
+			if _ws != null and _ws.has_method("open_project"):
+				_ws.call("open_project", pid_open)
+		"project_focus_item":
+			var pid_focus: String = String(payload.get("project_id", "caba-locales")).strip_edges()
+			if _ws != null and _ws.has_method("open_project"):
+				var loaded_ok: bool = _ws.call("get_project_workspace") != null and bool(_ws.call("get_project_workspace").call("is_loaded"))
+				if not loaded_ok:
+					_ws.call("open_project", pid_focus)
+				_ws.call("project_focus_item", String(payload.get("item_id", payload.get("id", ""))))
+		"project_select_barrio":
+			var pid_sel: String = String(payload.get("project_id", "caba-locales")).strip_edges()
+			if _ws != null and _ws.has_method("project_select_barrio"):
+				var loaded_sel: bool = _ws.call("get_project_workspace") != null and bool(_ws.call("get_project_workspace").call("is_loaded"))
+				if not loaded_sel:
+					_ws.call("open_project", pid_sel)
+				var bkey: String = String(payload.get("barrio_key", payload.get("key", payload.get("id", ""))))
+				_ws.call("project_select_barrio", bkey, "spotlight")
+		"project_add_web":
+			if _ws != null and _ws.has_method("project_add_web"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(payload.get("project_id", "caba-locales")))
+				var add_url: String = String(payload.get("url", ""))
+				var add_title: String = String(payload.get("title", ""))
+				_ws.call("project_add_web", add_url, add_title, {"actor": "hand", "link_idea": true})
+		"project_add_pdf":
+			if _ws != null and _ws.has_method("project_add_pdf"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(payload.get("project_id", "caba-locales")))
+				_ws.call("project_add_pdf", String(payload.get("path", "")), String(payload.get("title", "")), {"actor": "hand", "link_idea": true})
+		"project_link_idea":
+			if _ws != null and _ws.has_method("project_link_idea"):
+				_ws.call("project_link_idea", String(payload.get("item_id", "")), String(payload.get("label", "")), {"actor": "hand"})
+		"project_compare":
+			if _ws != null and _ws.has_method("project_compare"):
+				var cmp_payload: Dictionary = payload.duplicate(true)
+				var cmp_v: Variant = _ws.call("project_compare", cmp_payload)
+				if cmp_v is Dictionary and bool((cmp_v as Dictionary).get("ok", false)):
+					if _ws != null and _ws.has_method("show_caption"):
+						_ws.call("show_caption", String((cmp_v as Dictionary).get("summary", "")), {"speaker": "Orbe"})
+		"project_close":
+			if _ws != null and _ws.has_method("close_project"):
+				_ws.call("close_project")
 		"open_file":
 			_on_files_window_file_selected(String(payload.get("path", "")))
 		"open_url":
@@ -784,31 +928,49 @@ func _on_spotlight_action(action_kind: String, payload: Dictionary) -> void:
 			open_agent_studio(String(payload.get("prompt", "")), "hand")
 		"quick_action":
 			var qid: String = String(payload.get("id", ""))
-			match qid:
-				"recenter":
-					if _ws.has_method("recenter"):
-						_ws.call("recenter")
-				"show_desktop":
-					if _ws.has_method("show_desktop"):
-						_ws.call("show_desktop")
-				"scan_room":
-					if _ws.has_method("start_quick_room_scan"):
-						_ws.call("start_quick_room_scan")
-				"toggle_space_mode":
-					var sp: Variant = _ws.get("_space")
-					if sp != null and sp.has_method("toggle_mode"):
-						sp.call("toggle_mode")
-				"undo":
-					_on_right_hand_undo()
-				"redo":
-					_on_right_hand_redo()
-				"new_thread":
-					open_agent_studio("", "hand")
-					if _opencode != null and _opencode.has_method("create_session"):
-						_opencode.call("create_session", "Sesión XR")
-				"toggle_mic_mute":
-					toggle_mic_mute()
+			_execute_registered_quick_action(qid)
 	sync_left_palm_menu_state()
+
+
+## Single dispatch point for Spotlight quick actions, resolved through the
+## shared SpatialActionRegistry so UI, voice and palm menus stay aligned.
+func _execute_registered_quick_action(qid: String) -> Dictionary:
+	var resolved: Dictionary = SpatialActionRegistryScript.resolve_quick_action(qid)
+	if not bool(resolved.get("ok", false)):
+		return resolved
+	var mode: String = String(resolved.get("mode", ""))
+	if mode == "orb_intent":
+		if _ws != null and _ws.has_method("execute_orb_action"):
+			var exec_v: Variant = _ws.call("execute_orb_action", String(resolved.get("intent", "")), resolved.get("args", {}) as Dictionary, "quick_action")
+			return exec_v if exec_v is Dictionary else {"ok": false, "error": "action_failed"}
+		return {"ok": false, "error": "orb_unavailable"}
+	if mode == "handler":
+		match String(resolved.get("handler", "")):
+			"recenter":
+				if _ws != null and _ws.has_method("recenter"):
+					_ws.call("recenter")
+			"show_desktop":
+				if _ws != null and _ws.has_method("show_desktop"):
+					_ws.call("show_desktop")
+			"start_quick_room_scan":
+				if _ws != null and _ws.has_method("start_quick_room_scan"):
+					_ws.call("start_quick_room_scan")
+			"toggle_space_mode":
+				var sp: Variant = _ws.get("_space") if _ws != null else null
+				if sp != null and sp.has_method("toggle_mode"):
+					sp.call("toggle_mode")
+			"undo":
+				_on_right_hand_undo()
+			"redo":
+				_on_right_hand_redo()
+			"new_thread":
+				open_agent_studio("", "hand")
+				if _opencode != null and _opencode.has_method("create_session"):
+					_opencode.call("create_session", "Sesión XR")
+			"toggle_mic_mute":
+				toggle_mic_mute()
+		return {"ok": true, "handler": String(resolved.get("handler", ""))}
+	return {"ok": false, "error": "unmapped_quick_action", "id": qid}
 
 
 func _on_agent_surface_requested(surface_id: String, params: Dictionary) -> void:
@@ -823,7 +985,7 @@ func _on_agent_surface_requested(surface_id: String, params: Dictionary) -> void
 			open_diff_window(String(params.get("session_id", _active_session_id)), "hand")
 		"openscad", "3d_openscad":
 			if _ws != null and _ws.has_method("compile_openscad_part"):
-				_ws.call("compile_openscad_part", "difference() { cube([40,40,12], center=true); cylinder(h=16, r=10, center=true, $fn=48); }", {"title": "Modelo OpenSCAD"})
+				_ws.call("compile_openscad_part", "difference() { cube([40,40,12], center=true); cylinder(h=16, r=10, center=true, $fn=48); }", "Modelo OpenSCAD")
 		"side_chat":
 			open_side_chat("Side Chat", "", "hand")
 		"subagents":
@@ -900,7 +1062,22 @@ func _on_mcp_connection_changed(connected: bool, status_text: String) -> void:
 
 
 func _on_mcp_tool_request(call_id: String, tool_name: String, args: Dictionary) -> void:
-	var result: Dictionary = execute_mcp_tool(tool_name, args)
+	var result: Dictionary
+	if _xr_test_harness != null and XrTestHarnessScript.handles_tool(tool_name):
+		if _safety_gate != null:
+			var verdict: Dictionary = _safety_gate.call("assess", tool_name, args, {
+				"has_undo": _history != null,
+				"enable_xr_test_harness": OS.is_debug_build(),
+			})
+			var v_str: String = String(verdict.get("verdict", "allow"))
+			if v_str != "allow":
+				result = {"ok": false, "error": v_str, "reason": String(verdict.get("reason", "blocked_by_safety_gate"))}
+			else:
+				result = await _xr_test_harness.call("handle_tool", tool_name, args)
+		else:
+			result = await _xr_test_harness.call("handle_tool", tool_name, args)
+	else:
+		result = execute_mcp_tool(tool_name, args)
 	if _mcp_ws != null and _mcp_ws.has_method("send_tool_result"):
 		_mcp_ws.call("send_tool_result", call_id, bool(result.get("ok", false)), result)
 
@@ -1015,10 +1192,48 @@ func execute_mcp_tool(tool_name: String, args: Dictionary = {}) -> Dictionary:
 					return _spawn_stl_volume(stl_bytes, scad_title, "opencode_mcp")
 			var scad_code: String = String(args.get("scad_code", ""))
 			if not scad_code.is_empty() and _ws != null and _ws.has_method("compile_openscad_part"):
-				var res_c: Variant = _ws.call("compile_openscad_part", scad_code, {"title": scad_title})
+				var res_c: Variant = _ws.call("compile_openscad_part", scad_code, scad_title)
 				record_action("opencode_mcp", "Crear 3D: %s" % scad_title, Callable(), Callable())
 				return {"ok": true, "title": scad_title, "result": res_c}
 			return {"ok": false, "error": "missing_scad_or_stl"}
+
+		"surface_search_3d_models":
+			var s_query: String = String(args.get("query", ""))
+			var s_count: int = int(args.get("count", 3))
+			var orb_s: Variant = _ws.get("_orb") if _ws != null else null
+			if orb_s != null and orb_s.has_method("show_reply_bubble"):
+				orb_s.call("show_reply_bubble", "Dale", 3.4)
+			if _ws != null and _ws.has_method("search_3d_models_web"):
+				var s_res: Variant = _ws.call("search_3d_models_web", s_query, s_count, {"actor": "opencode_mcp"})
+				return s_res if s_res is Dictionary else {"ok": false, "error": "search_failed"}
+			return {"ok": false, "error": "search_unavailable"}
+
+		"surface_create_3d_object":
+			var o_desc: String = String(args.get("description", "silla"))
+			var o_title: String = String(args.get("title", ""))
+			var o_scad: bool = bool(args.get("use_openscad", false))
+			var orb_c: Variant = _ws.get("_orb") if _ws != null else null
+			if orb_c != null and orb_c.has_method("show_reply_bubble"):
+				orb_c.call("show_reply_bubble", "Dale", 3.4)
+			if _ws != null and _ws.has_method("create_3d_object"):
+				var o_res: Variant = _ws.call("create_3d_object", o_desc, {"title": o_title, "use_openscad": o_scad, "actor": "opencode_mcp"})
+				if o_res is Dictionary:
+					var out_o: Dictionary = (o_res as Dictionary).duplicate()
+					out_o.erase("node")
+					return out_o
+			return {"ok": false, "error": "create_unavailable"}
+
+		"orb_voice_command":
+			var utt: String = String(args.get("utterance", "")).strip_edges()
+			if utt.is_empty():
+				return {"ok": false, "error": "missing_utterance"}
+			if _ws != null and _ws.has_method("submit_voice_command"):
+				var v_res: Variant = _ws.call("submit_voice_command", utt)
+				if v_res is Dictionary:
+					var out_v: Dictionary = (v_res as Dictionary).duplicate()
+					out_v.erase("node")
+					return out_v
+			return {"ok": false, "error": "voice_unavailable"}
 
 		"surface_open_files":
 			open_files_window(String(args.get("directory", "")), "opencode_mcp")
@@ -1040,6 +1255,102 @@ func execute_mcp_tool(tool_name: String, args: Dictionary = {}) -> Dictionary:
 			if _ws != null and _ws.has_method("open_app"):
 				_ws.call("open_app", "agents")
 			return {"ok": true, "surface": "subagents"}
+
+		"project_get_state":
+			if _ws != null and _ws.has_method("get_project_state"):
+				var state_v: Variant = _ws.call("get_project_state")
+				if state_v is Dictionary and bool((state_v as Dictionary).get("ok", false)):
+					return state_v as Dictionary
+				return {"ok": false, "error": "no_project_open"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_open":
+			var pid_arg: String = String(args.get("project_id", "caba-locales")).strip_edges()
+			if pid_arg.is_empty():
+				pid_arg = "caba-locales"
+			if _ws != null and _ws.has_method("open_project"):
+				var ores_v: Variant = _ws.call("open_project", pid_arg)
+				return ores_v if ores_v is Dictionary else {"ok": false, "error": "open_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_focus_item":
+			var item_arg: String = String(args.get("item_id", args.get("id", ""))).strip_edges()
+			if _ws != null and _ws.has_method("project_focus_item"):
+				var fres_v: Variant = _ws.call("project_focus_item", item_arg)
+				return fres_v if fres_v is Dictionary else {"ok": false, "error": "focus_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_select_barrio":
+			var bkey_arg: String = String(args.get("barrio_key", args.get("key", args.get("barrio", "")))).strip_edges()
+			if _ws != null and _ws.has_method("project_select_barrio"):
+				var bres_v: Variant = _ws.call("project_select_barrio", bkey_arg, "mcp")
+				return bres_v if bres_v is Dictionary else {"ok": false, "error": "select_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_add_web":
+			var pweb_url: String = String(args.get("url", "")).strip_edges()
+			var pweb_title: String = String(args.get("title", "")).strip_edges()
+			if _ws != null and _ws.has_method("project_add_web"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(args.get("project_id", "caba-locales")))
+				var pweb_res_v: Variant = _ws.call("project_add_web", pweb_url, pweb_title, {"actor": "opencode_mcp", "link_idea": bool(args.get("link_idea", true)), "focus": bool(args.get("focus", true))})
+				return pweb_res_v if pweb_res_v is Dictionary else {"ok": false, "error": "add_web_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_add_pdf":
+			var ppdf_path: String = String(args.get("path", args.get("rel_path", ""))).strip_edges()
+			var ppdf_title: String = String(args.get("title", "")).strip_edges()
+			if _ws != null and _ws.has_method("project_add_pdf"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(args.get("project_id", "caba-locales")))
+				var ppdf_res_v: Variant = _ws.call("project_add_pdf", ppdf_path, ppdf_title, {"actor": "opencode_mcp", "link_idea": bool(args.get("link_idea", true)), "focus": bool(args.get("focus", true))})
+				return ppdf_res_v if ppdf_res_v is Dictionary else {"ok": false, "error": "add_pdf_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_add_pin":
+			if _ws != null and _ws.has_method("project_add_pin"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(args.get("project_id", "caba-locales")))
+				var ppin_args: Dictionary = {
+					"label": String(args.get("label", args.get("title", ""))).strip_edges(),
+					"lat": args.get("lat", null),
+					"lon": args.get("lon", null),
+					"barrio_key": String(args.get("barrio_key", "")).strip_edges(),
+					"local_id": String(args.get("local_id", "")).strip_edges(),
+					"price": String(args.get("price", "")).strip_edges(),
+					"url": String(args.get("url", "")).strip_edges(),
+					"source": "opencode_mcp",
+				}
+				var ppin_res_v: Variant = _ws.call("project_add_pin", ppin_args, {"actor": "opencode_mcp", "link_idea": bool(args.get("link_idea", true))})
+				return ppin_res_v if ppin_res_v is Dictionary else {"ok": false, "error": "add_pin_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_add_dynui":
+			var pdynui_title: String = String(args.get("title", "")).strip_edges()
+			if _ws != null and _ws.has_method("project_add_dynui"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(args.get("project_id", "caba-locales")))
+				var pdynui_res_v: Variant = _ws.call("project_add_dynui", pdynui_title, {"actor": "opencode_mcp", "link_idea": bool(args.get("link_idea", true)), "focus": bool(args.get("focus", true))})
+				return pdynui_res_v if pdynui_res_v is Dictionary else {"ok": false, "error": "add_dynui_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_link_idea":
+			var plink_item: String = String(args.get("item_id", args.get("id", ""))).strip_edges()
+			var plink_label: String = String(args.get("label", args.get("title", ""))).strip_edges()
+			if _ws != null and _ws.has_method("project_link_idea"):
+				var plink_res_v: Variant = _ws.call("project_link_idea", plink_item, plink_label, {"actor": "opencode_mcp"})
+				return plink_res_v if plink_res_v is Dictionary else {"ok": false, "error": "link_idea_failed"}
+			return {"ok": false, "error": "project_unavailable"}
+
+		"project_compare":
+			if _ws != null and _ws.has_method("project_compare"):
+				if _ws.call("get_project_workspace") == null or not bool(_ws.call("get_project_workspace").call("is_loaded")):
+					_ws.call("open_project", String(args.get("project_id", "caba-locales")))
+				var cmp_args: Dictionary = args.duplicate(true)
+				cmp_args.erase("project_id")
+				var cmp_res_v: Variant = _ws.call("project_compare", cmp_args)
+				return cmp_res_v if cmp_res_v is Dictionary else {"ok": false, "error": "compare_failed"}
+			return {"ok": false, "error": "project_unavailable"}
 
 		_:
 			return {"ok": false, "error": "unknown_tool", "tool": tool_name}
@@ -1070,11 +1381,86 @@ func _execute_spatial_act(node: Node3D, obj_id: String, action: String, params: 
 			var dz: float = float(params.get("dz", 0.0))
 			node.global_position += Vector3(dx, dy, dz)
 			record_transform_change(node, prev_xf, prev_scale, "opencode_mcp", "Mover %s" % obj_id)
+		"set_flat":
+			if node.has_method("set_horizontal_flat"):
+				node.call("set_horizontal_flat", true, bool(params.get("animate", false)))
+			else:
+				node.rotation.x = -PI * 0.5
+				node.rotation.z = 0.0
+			record_transform_change(node, prev_xf, prev_scale, "opencode_mcp", "Poner plano %s" % obj_id)
+		"set_upright":
+			if node.has_method("set_horizontal_flat"):
+				node.call("set_horizontal_flat", false, bool(params.get("animate", false)))
+			else:
+				node.rotation.x = 0.0
+				node.rotation.z = 0.0
+			record_transform_change(node, prev_xf, prev_scale, "opencode_mcp", "Levantar %s" % obj_id)
+		"toggle_flat":
+			if node.has_method("toggle_horizontal_flat"):
+				node.call("toggle_horizontal_flat", bool(params.get("animate", false)))
+			record_transform_change(node, prev_xf, prev_scale, "opencode_mcp", "Alternar plano %s" % obj_id)
+		"tilt":
+			var pitch_deg: float = float(params.get("pitch_deg", -90.0))
+			if node.has_method("set_tilt_pitch_deg"):
+				node.call("set_tilt_pitch_deg", pitch_deg, bool(params.get("animate", false)))
+			else:
+				node.rotation_degrees.x = clampf(pitch_deg, -90.0, 0.0)
+			record_transform_change(node, prev_xf, prev_scale, "opencode_mcp", "Inclinar %s" % obj_id)
+		"expand_detail", "dwell_expand":
+			if node.has_method("set_detail_expanded"):
+				node.call("set_detail_expanded", true, "mcp")
+			elif node.has_method("set_locked_node") and params.has("node_id"):
+				node.call("set_locked_node", String(params.get("node_id", "")))
+			else:
+				var cc_on := node.find_child("ContextChrome", true, false)
+				if cc_on != null and cc_on.has_method("set_detail_expanded"):
+					cc_on.call("set_detail_expanded", true, "mcp")
+				else:
+					return {"ok": false, "error": "dwell_not_supported", "id": obj_id}
+		"collapse_detail", "dwell_collapse":
+			if node.has_method("set_detail_expanded"):
+				node.call("set_detail_expanded", false, "mcp")
+			elif node.has_method("set_locked_node"):
+				node.call("set_locked_node", "")
+			else:
+				var cc_off := node.find_child("ContextChrome", true, false)
+				if cc_off != null and cc_off.has_method("set_detail_expanded"):
+					cc_off.call("set_detail_expanded", false, "mcp")
+				else:
+					return {"ok": false, "error": "dwell_not_supported", "id": obj_id}
+		"advance_dwell":
+			var secs: float = float(params.get("seconds", 8.0))
+			if node.has_method("advance_dwell_for_test"):
+				var st_panel: String = String(node.call("advance_dwell_for_test", secs))
+				return {"ok": true, "id": obj_id, "action": action, "dwell_state": st_panel}
+			elif node.has_method("advance_hover_dwell_for_test"):
+				if params.has("node_id") and node.has_method("set_hovered_node_for_test"):
+					node.call("set_hovered_node_for_test", String(params.get("node_id", "")))
+				var st_idea: String = String(node.call("advance_hover_dwell_for_test", secs))
+				return {"ok": true, "id": obj_id, "action": action, "dwell_state": st_idea}
+			else:
+				var cc_adv := node.find_child("ContextChrome", true, false)
+				if cc_adv != null and cc_adv.has_method("advance_dwell_for_test"):
+					var st_cc: String = String(cc_adv.call("advance_dwell_for_test", secs))
+					return {"ok": true, "id": obj_id, "action": action, "dwell_state": st_cc}
+				return {"ok": false, "error": "dwell_not_supported", "id": obj_id}
 		"arrange":
 			var ctrl: Variant = _ws.get("_object_controller")
 			if ctrl != null and ctrl.has_method("arrange_workspace"):
 				var cam: Variant = _ws.call("_find_xr_camera") if _ws.has_method("_find_xr_camera") else null
 				ctrl.call("arrange_workspace", String(params.get("mode", "arc")), params, cam)
+		"stow", "dock_to_shelf":
+			var pw_stow: Variant = _ws.call("get_project_workspace") if _ws != null and _ws.has_method("get_project_workspace") else null
+			if pw_stow == null or not is_instance_valid(pw_stow) or not bool(pw_stow.call("is_loaded")):
+				return {"ok": false, "error": "no_project_open"}
+			var stow_res_v: Variant = pw_stow.call("stow_surface", obj_id, node, "opencode_mcp")
+			return stow_res_v if stow_res_v is Dictionary else {"ok": false, "error": "stow_failed"}
+		"unstow", "undock_from_shelf":
+			var pw_unstow: Variant = _ws.call("get_project_workspace") if _ws != null and _ws.has_method("get_project_workspace") else null
+			if pw_unstow == null or not is_instance_valid(pw_unstow) or not bool(pw_unstow.call("is_loaded")):
+				return {"ok": false, "error": "no_project_open"}
+			var unstow_res_v: Variant = pw_unstow.call("unstow_surface", obj_id, Vector3.INF, "opencode_mcp")
+			return unstow_res_v if unstow_res_v is Dictionary else {"ok": false, "error": "unstow_failed"}
 		_:
 			var ctrl2: Variant = _ws.get("_object_controller")
 			if ctrl2 != null and ctrl2.has_method("manipulate"):
@@ -1092,6 +1478,8 @@ func _spawn_stl_volume(stl_bytes: PackedByteArray, title: String, actor: String)
 		return {"ok": false, "error": "stl_parse_failed"}
 	var vol: Node3D = SpatialVolume3DScript.new() as Node3D
 	vol.name = "McpOpenScadVolume_%d" % Time.get_ticks_msec()
+	vol.set("volume_id", "openscad_%d" % Time.get_ticks_msec())
+	vol.set("volume_title", title)
 	_spatial_parent().add_child(vol)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -1100,8 +1488,8 @@ func _spawn_stl_volume(stl_bytes: PackedByteArray, title: String, actor: String)
 	mat.metallic = 0.25
 	mat.roughness = 0.35
 	mi.material_override = mat
-	if vol.has_method("set_volume_content"):
-		vol.call("set_volume_content", mi, title)
+	if vol.has_method("set_content_node"):
+		vol.call("set_content_node", mi, true)
 	else:
 		vol.add_child(mi)
 	_place_in_front(vol, true, 0.04, 1.06)
@@ -1141,6 +1529,18 @@ func _register_managed_window(id: String, node: Node3D, title: String, kind: Str
 	if reg != null and reg.has_method("register_object"):
 		reg.call("register_object", id, node, kind, title, [])
 	_mark_scene_dirty()
+
+
+func _stow_managed_surface(surface_id: String, win: Node3D) -> void:
+	if win == null or not is_instance_valid(win):
+		return
+	var pw: Variant = _ws.call("get_project_workspace") if _ws != null and _ws.has_method("get_project_workspace") else null
+	if pw != null and is_instance_valid(pw) and bool(pw.call("is_loaded")) and pw.has_method("stow_surface"):
+		pw.call("stow_surface", surface_id, win, "hand")
+		return
+	var prev_v: bool = win.visible
+	win.visible = false
+	record_visibility_toggle(win, prev_v, false, "hand", "Guardar en bandeja: %s" % String(win.name))
 
 
 func _find_transcript_panel_2d() -> Node:

@@ -8,6 +8,11 @@ extends Node
 
 signal status_changed(status: String)
 
+## Human-readable build stamp printed at startup and exposed by telemetry so
+## on-device tests can prove which APK is actually running (stale processes
+## after install were masking fixes during PICO testing).
+const BUILD_ID := "2026-12-23-perf-hotpaths"
+
 const PANEL_SCENE := preload("res://scenes/ui/spatial_panel_3d.tscn")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const SpatialNoteScript := preload("res://scripts/workspace/spatial_notes.gd")
@@ -37,6 +42,16 @@ const AppRegistryScript := preload("res://scripts/workspace/app_registry.gd")
 const LauncherVolumeScript := preload("res://scripts/workspace/launcher_volume.gd")
 const SpaceControllerScript := preload("res://scripts/workspace/space_controller.gd")
 const WorkspaceAgentRuntimeScript := preload("res://scripts/workspace/workspace_agent_runtime.gd")
+const SpatialProjectWorkspaceScript := preload("res://scripts/projects/project_workspace.gd")
+const ProjectSessionScript := preload("res://scripts/projects/spatial_project_session.gd")
+const OrbIntentParserScript := preload("res://scripts/workspace/orb_intent_parser.gd")
+const OrbProposalCardScript := preload("res://scripts/workspace/orb_proposal_card.gd")
+const OrbResultCardScript := preload("res://scripts/workspace/orb_result_card.gd")
+const PicoCaptionCardScript := preload("res://scripts/ui/pico_caption_card.gd")
+const Procedural3DBuilderScript := preload("res://scripts/ui/procedural_3d_builder.gd")
+const PicoCapabilityProviderScript := preload("res://scripts/xr/pico_capability_provider.gd")
+const MRSafeguardControllerScript := preload("res://scripts/ui/mr_safeguard_controller.gd")
+const MRSafeguardVisualApplierScript := preload("res://scripts/ui/mr_safeguard_visual_applier.gd")
 
 const XR_LAYOUT_SAVE_PATH := "user://workspace_layout_xr.json"
 
@@ -114,6 +129,14 @@ var _last_voice_settings_exec: Dictionary = {}
 var _last_gauge_sync_ms: int = 0
 var _last_microgesture_scroll_ms: int = 0
 
+## Perf hot paths (WP-F): non-critical per-frame work is polled on a cadence
+## instead of every rendered frame. Direct helper calls stay immediate.
+const LAUNCHER_POLL_INTERVAL := 0.25
+const POINTER_SAMPLE_INTERVAL := 0.033
+var _launcher_poll_accum: float = LAUNCHER_POLL_INTERVAL
+var _pointer_sample_accum: float = POINTER_SAMPLE_INTERVAL
+var _cached_xr_camera: XRCamera3D = null
+
 var _generative_host: Node3D = null
 var _scene_registry: SpatialSceneRegistryScript = null
 var _object_controller: SpatialObjectControllerScript = null
@@ -136,6 +159,19 @@ var _gen_helper: WorkspaceGenerativeHostScript = WorkspaceGenerativeHostScript.n
 var _voice_helper: WorkspaceVoiceToolsScript = WorkspaceVoiceToolsScript.new()
 var _demo_helper: WorkspaceDemoDirectorScript = WorkspaceDemoDirectorScript.new()
 var _agent_runtime: WorkspaceAgentRuntimeScript = null
+var _project_workspace: Node3D = null
+var _project_autoload_done: bool = false
+var _session: RefCounted = null
+var _proposal_card: Node3D = null
+var _result_card: Node3D = null
+var _caption_card: Node3D = null
+var _last_proposal_result: Dictionary = {}
+var _project_signal_events: Dictionary = {"loaded": 0, "closed": 0, "barrio": 0, "local": 0, "focused": 0}
+var _capabilities: RefCounted = null
+var _mr_safeguard: RefCounted = null
+var _mr_origin_initialized: bool = false
+var _mr_last_translucent: bool = false
+var _mr_last_applied_alpha: float = -1.0
 
 enum DeviceProfile {
 	MR_XR_VR = 0,
@@ -149,6 +185,7 @@ var current_profile: int = -1
 
 
 func _ready() -> void:
+	print("SPATIAL_BUILD: %s" % BUILD_ID)
 	_studio = get_node_or_null(studio_panel_path) as Node3D
 	_preview = get_node_or_null(preview_panel_path) as Node3D
 	_carousel = get_node_or_null(carousel_path) as Node3D
@@ -160,6 +197,19 @@ func _ready() -> void:
 	_spatial_lab = get_node_or_null(spatial_lab_panel_path) as Node3D
 	_orchestrator_hub = get_node_or_null(orchestrator_hub_path) as Node3D
 	_debug_label = get_node_or_null(debug_label_path) as Label
+	_session = ProjectSessionScript.new()
+	if _session != null and _session.has_signal("proposal_changed"):
+		_session.connect("proposal_changed", _on_session_proposal_changed)
+	_capabilities = PicoCapabilityProviderScript.new()
+	if _capabilities != null:
+		_capabilities.call("detect_profile", {
+			"runtime_name": "pico" if OS.get_name() == "Android" else "desktop",
+			"os_version": OS.get_version(),
+		})
+	_mr_safeguard = MRSafeguardControllerScript.new()
+	if _mr_safeguard != null:
+		_mr_safeguard.call("reset", Vector3.ZERO)
+	call_deferred("_ensure_proposal_card")
 
 	for node in [_studio, _preview, _carousel, _orb, _graph, _pads, _transcript, _spatial_lab, _orchestrator_hub, _bars]:
 		if node != null:
@@ -329,6 +379,20 @@ func _setup_desktop_shell() -> void:
 		add_child(_agent_runtime)
 		_agent_runtime.setup(self)
 	call_deferred("_apply_clean_desktop_state")
+	call_deferred("_maybe_autoload_default_project")
+
+
+func _maybe_autoload_default_project() -> void:
+	if _project_autoload_done:
+		return
+	_project_autoload_done = true
+	if DisplayServer.get_name() == "headless":
+		return
+	if OS.get_environment("SPATIAL_NO_PROJECT_AUTOLOAD") == "1":
+		return
+	if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+		return
+	open_project("caba-locales")
 
 
 func _on_launcher_advanced_toggled(_show_adv: bool) -> void:
@@ -412,6 +476,10 @@ func show_desktop() -> void:
 		if _gesture_lab_window.visible:
 			previously_visible.append(weakref(_gesture_lab_window))
 		_gesture_lab_window.visible = false
+	if _project_workspace != null and is_instance_valid(_project_workspace):
+		if (_project_workspace as Node3D).visible:
+			previously_visible.append(weakref(_project_workspace))
+		(_project_workspace as Node3D).visible = false
 	for note in _spatial_notes:
 		if note != null and is_instance_valid(note) and note is Node3D:
 			var nn: Node3D = note as Node3D
@@ -483,13 +551,17 @@ func _on_launcher_entry_activated(entry_id: String) -> void:
 				_space.toggle_mode()
 				_status("Espacio: %s" % ("compartido" if _space.is_shared_space() else "completo"))
 		"scan":
-			if _spatial_lab != null:
-				_spatial_lab.visible = true
-			start_quick_room_scan()
+			# Route through open_app("scan") so the scan demo always switches
+			# occlusion -> wireframe and opens Spatial Lab before scanning.
+			open_app("scan")
 		_:
 			open_app(id)
 	_launcher_signature = ""
 	_refresh_launcher_entries()
+
+
+func get_build_id() -> String:
+	return BUILD_ID
 
 
 func _app_node(app_id: String) -> Node3D:
@@ -523,6 +595,8 @@ func _is_app_open(app_id: String) -> bool:
 	if _agent_runtime != null and _agent_runtime.is_managed_app_open(app_id):
 		return true
 	match app_id:
+		"caba_locales":
+			return _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded"))
 		"notes":
 			for note in _spatial_notes:
 				if note != null and is_instance_valid(note) and note is Node3D and (note as Node3D).visible:
@@ -544,6 +618,9 @@ func _is_app_open(app_id: String) -> bool:
 			return false
 		"scan":
 			return _space != null and _space.get_scan_state() != "idle" and _space.get_scan_state() != "unavailable"
+		"sensors":
+			# Never instantiate the lazy Sensor Lab just to poll launcher state.
+			return _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel) and _sensor_lab_panel.visible
 	var node: Node3D = _app_node(app_id)
 	return node != null and is_instance_valid(node) and node.visible
 
@@ -575,9 +652,20 @@ func _refresh_launcher_entries() -> void:
 	_launcher.call("set_entries", entries)
 
 
-func _update_launcher_if_needed() -> void:
+## Polled on a cadence: computing the launcher signature walks every app entry
+## (and can lazily build app nodes), which is far too costly for every frame.
+## A direct call with no argument still runs one immediate poll.
+func _update_launcher_if_needed(delta: float = LAUNCHER_POLL_INTERVAL) -> void:
 	if _launcher == null or not is_instance_valid(_launcher):
 		return
+	if not _launcher.is_visible_in_tree():
+		# Re-poll immediately once the launcher is visible again.
+		_launcher_poll_accum = LAUNCHER_POLL_INTERVAL
+		return
+	_launcher_poll_accum += delta
+	if _launcher_poll_accum < LAUNCHER_POLL_INTERVAL:
+		return
+	_launcher_poll_accum = 0.0
 	var show_adv: bool = bool(_launcher.call("is_show_advanced")) if _launcher.has_method("is_show_advanced") else false
 	var is_shared: bool = _space == null or _space.is_shared_space()
 	var parts: Array[String] = []
@@ -623,6 +711,8 @@ func open_app(app_id: String) -> void:
 		_refresh_launcher_entries()
 		return
 	match app_id:
+		"caba_locales":
+			open_project("caba-locales")
 		"notes":
 			var note := spawn_spatial_note()
 			if note != null:
@@ -648,6 +738,13 @@ func open_app(app_id: String) -> void:
 			if _spatial_lab != null:
 				_spatial_lab.visible = true
 				_place_node_in_front(_spatial_lab, false, 0.06, 1.24)
+			var scan_mesh: Node3D = _get_pico_mesh_manager()
+			if scan_mesh != null and scan_mesh.has_method("set_visual_mode") \
+					and scan_mesh.has_method("get_visual_mode") \
+					and int(scan_mesh.call("get_visual_mode")) == 0:
+				# The scan demo opens with wireframe so live mesh blocks are
+				# immediately visible; occlusion stays the default elsewhere.
+				scan_mesh.call("set_visual_mode", 3)
 			start_quick_room_scan()
 		"sensors":
 			toggle_sensor_lab()
@@ -791,11 +888,56 @@ func _connect_transcript_content() -> void:
 
 
 func _on_voice_command_submitted(utterance: String) -> void:
+	submit_voice_command(utterance)
+
+
+func submit_voice_command(utterance: String) -> Dictionary:
 	_status("Voz: %s" % utterance)
-	var low := utterance.strip_edges().to_lower()
+	var low: String = utterance.strip_edges().to_lower()
+	var norm: String = OrbIntentParserScript.normalize(utterance)
+	var parsed: Dictionary = OrbIntentParserScript.parse(utterance)
+	var intent: String = String(parsed.get("intent", "none"))
+	var has_pending: bool = _session != null and _session.has_pending_proposal()
+	if intent == "confirm" or intent == "cancel":
+		if has_pending:
+			if intent == "confirm":
+				return _confirm_pending_proposal("voice")
+			return _cancel_pending_proposal("voice", "voice")
+		_status("No hay ninguna propuesta pendiente")
+		return {"ok": false, "reason": "no_pending", "handled": intent, "utterance": utterance}
+	if intent == "search_3d_models" or intent == "create_object_3d":
+		var model_args: Dictionary = (parsed.get("args", {}) as Dictionary).duplicate(true)
+		return _propose_orb_action(intent, model_args, "orb_voice")
+
+	# Anchor the most recent generated 3D part into the active project.
+	if norm.contains("anclar") and (norm.contains("proyecto") or norm.contains("3d") or norm.contains("objeto") or norm.contains("silla") or norm.contains("modelo")):
+		if _generative_order.is_empty():
+			_status("Orbe: no hay ningún objeto 3D para anclar")
+			return {"ok": false, "error": "nothing_to_anchor"}
+		var last_part_id: String = _generative_order[_generative_order.size() - 1]
+		return anchor_generated_part(last_part_id, {"actor": "voice"})
+
+	# Map horizontal/vertical tilt voice commands ("pone el mapa paralelo al piso" / "levanta el mapa")
+	if norm.contains("mapa"):
+		var wants_flat := norm.contains("paralelo") or norm.contains("piso") or norm.contains("acost") or norm.contains("horizontal") or norm.contains("plano") or norm.contains("mesa") or norm.contains("flat")
+		var wants_upright := norm.contains("levant") or norm.contains("vertical") or norm.contains("parado") or norm.contains("de frente") or norm.contains("upright")
+		if wants_flat or wants_upright:
+			if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+				var map_node: Node3D = _project_workspace.call("get_panel_for_item", "map_main") as Node3D
+				if map_node != null and map_node.has_method("set_horizontal_flat"):
+					var target_flat: bool = wants_flat and not wants_upright
+					map_node.call("set_horizontal_flat", target_flat, true)
+					if _orb != null and _orb.has_method("show_reply_bubble"):
+						_orb.call("show_reply_bubble", "Dale", 3.0)
+					_status("Mapa: %s" % ("paralelo al piso" if target_flat else "vertical"))
+					return {"ok": true, "handled": "map_tilt", "flat": target_flat, "reply": "Dale"}
+
+	if _try_handle_project_voice_command(low):
+		return {"ok": true, "handled": "project", "utterance": utterance}
 	if low.contains("escaneo"):
-		start_quick_room_scan()
-	elif low.contains("sensores"):
+		# open_app("scan") switches the mesh to wireframe + opens Spatial Lab.
+		open_app("scan")
+	elif low.contains("sensores") or low.contains("sensor lab") or low.contains("sensorlab"):
 		toggle_sensor_lab()
 	elif low.contains("galería") or low.contains("galeria"):
 		if _carousel != null and is_instance_valid(_carousel):
@@ -822,6 +964,313 @@ func _on_voice_command_submitted(utterance: String) -> void:
 					_orb.set_state(_orb.State.BREATHING)
 			)
 		)
+	return {"ok": true, "handled": "voice", "utterance": utterance}
+
+
+func _propose_orb_action(intent: String, args: Dictionary, source: String = "orb_voice") -> Dictionary:
+	var session: RefCounted = _ensure_session()
+	var clean_args: Dictionary = args.duplicate(true)
+	var options: Dictionary = {
+		"origin": source,
+		"risk": "low",
+		"confirm_label": "Dale",
+		"cancel_label": "Cancelar",
+		"ttl_sec": 18.0,
+	}
+	if intent == "search_3d_models":
+		var query: String = String(clean_args.get("query", "")).strip_edges()
+		if query.is_empty():
+			query = "modelos 3D"
+		var count: int = clampi(int(clean_args.get("count", 3)), 1, 4)
+		clean_args["query"] = query
+		clean_args["count"] = count
+		options["title"] = "Buscar modelos 3D"
+		options["summary"] = "Buscar %d modelo%s 3D abiertos (CC0) y traerlos a tu arco." % [count, "" if count == 1 else "s"]
+		options["change_label"] = "Cambiar búsqueda"
+		options["preview"] = {"provider": "catalogo_cc0", "count": count, "query": query}
+	elif intent == "create_object_3d":
+		var description: String = String(clean_args.get("description", "silla en 3D")).strip_edges()
+		if description.is_empty():
+			description = "silla en 3D"
+		var kind: String = Procedural3DBuilderScript.detect_object_kind(description)
+		var obj_title: String = String(clean_args.get("title", "")).strip_edges()
+		if obj_title.is_empty():
+			obj_title = Procedural3DBuilderScript.get_title_for_kind(kind)
+		clean_args["description"] = description
+		clean_args["kind"] = kind
+		options["title"] = "Crear %s" % obj_title
+		options["summary"] = "Armar %s procedural multiparte frente a vos." % obj_title
+		options["change_label"] = "Elegir objeto"
+		options["preview"] = {"kind": kind, "title": obj_title, "procedural": true}
+	else:
+		return {"ok": false, "error": "unknown_intent", "intent": intent}
+	var proposal: Dictionary = session.propose(intent, clean_args, String(options.get("summary", "")), options)
+	_status("Orbe: propuesta lista / %s" % String(options.get("summary", "")))
+	return {
+		"ok": true,
+		"pending": true,
+		"proposal_id": String(proposal.get("id", "")),
+		"intent": intent,
+		"summary": String(proposal.get("summary", "")),
+		"expires_at_ms": int(proposal.get("expires_at_ms", 0)),
+		"reply": "¿Dale?",
+	}
+
+
+func execute_orb_action(intent: String, args: Dictionary, actor: String = "quick_action") -> Dictionary:
+	var hist_actor: String = _orb_history_actor(actor)
+	var out: Dictionary = {}
+	if intent == "search_3d_models":
+		var query: String = String(args.get("query", "modelos 3D")).strip_edges()
+		if query.is_empty():
+			query = "modelos 3D"
+		var count: int = clampi(int(args.get("count", 3)), 1, 4)
+		if _orb != null and _orb.has_method("show_reply_bubble"):
+			_orb.call("show_reply_bubble", "Dale", 3.4)
+		if _orb != null and _orb.has_method("set_state"):
+			_orb.set_state(_orb.State.SEARCHING)
+			if is_inside_tree():
+				SpatialAudioScript.play_voice_response(get_tree(), _orb.global_position)
+		var web_res: Dictionary = search_3d_models_web(query, count, {"actor": hist_actor})
+		out = web_res.duplicate(true)
+		out["ok"] = bool(web_res.get("ok", true))
+		out["executed"] = true
+		out["intent"] = intent
+		out["actor"] = hist_actor
+		out["reply"] = "Dale"
+		var ids: Array[String] = []
+		var models_v: Variant = web_res.get("models", [])
+		if models_v is Array:
+			for m_v in (models_v as Array):
+				if m_v is Dictionary and not String((m_v as Dictionary).get("part_id", "")).is_empty():
+					ids.append(String((m_v as Dictionary).get("part_id", "")))
+		if not ids.is_empty():
+			out["part_id"] = String(ids[0])
+			out["part_ids"] = ids
+			if String(out.get("title", "")).is_empty():
+				out["title"] = "Modelos 3D (%d)" % ids.size()
+			if String(out.get("kind", "")).is_empty():
+				out["kind"] = "modelos"
+		_show_orb_result(out)
+		show_caption("Listo: %d modelos 3D encontrados" % int(web_res.get("count", 0)), {"speaker": "Orbe"})
+		_status("Orbe: Dale / %d modelos 3D" % int(web_res.get("count", 0)))
+	elif intent == "create_object_3d":
+		var description: String = String(args.get("description", "silla en 3D")).strip_edges()
+		if description.is_empty():
+			description = "silla en 3D"
+		var title_arg: String = String(args.get("title", "")).strip_edges()
+		if _orb != null and _orb.has_method("show_reply_bubble"):
+			_orb.call("show_reply_bubble", "Dale", 3.4)
+		if _orb != null and _orb.has_method("set_state"):
+			_orb.set_state(_orb.State.SHAPING)
+			if is_inside_tree():
+				SpatialAudioScript.play_voice_response(get_tree(), _orb.global_position)
+		var obj_res: Dictionary = create_3d_object(description, {"title": title_arg, "actor": hist_actor})
+		out = obj_res.duplicate(true)
+		out.erase("node")
+		out["ok"] = bool(obj_res.get("ok", true))
+		out["executed"] = true
+		out["intent"] = intent
+		out["actor"] = hist_actor
+		out["reply"] = "Dale"
+		if not description.is_empty():
+			out["description"] = description
+		_show_orb_result(out)
+		show_caption("Listo: %s" % String(obj_res.get("title", "Objeto 3D")), {"speaker": "Orbe"})
+		_status("Orbe: Dale / %s" % String(obj_res.get("title", "Objeto 3D")))
+	else:
+		return {"ok": false, "error": "unknown_intent", "intent": intent}
+	_orb_reset_later(1.8)
+	return out
+
+
+func _orb_history_actor(actor: String) -> String:
+	var s: String = actor.strip_edges().to_lower()
+	if s == "orb_voice" or s == "gpt_live" or s == "voice":
+		return "voice"
+	if s == "opencode_mcp" or s == "mcp":
+		return "opencode_mcp"
+	if s == "hand" or s == "quick_action" or s == "spotlight" or s == "button" or s == "gesture":
+		return "hand"
+	if s == "system":
+		return "system"
+	return "hand"
+
+
+func _orb_reset_later(seconds: float = 1.8) -> void:
+	if not is_inside_tree():
+		return
+	get_tree().create_timer(seconds).timeout.connect(func() -> void:
+		if _orb != null and is_instance_valid(_orb) and _orb.has_method("set_state"):
+			if _session == null or not _session.has_pending_proposal():
+				_orb.call("set_state", _orb.State.BREATHING)
+	)
+
+
+func _confirm_pending_proposal(actor: String = "button") -> Dictionary:
+	var session: RefCounted = _ensure_session()
+	if session == null:
+		return {"ok": false, "error": "session_unavailable"}
+	var res: Dictionary = session.confirm_pending(Time.get_ticks_msec(), actor)
+	if not bool(res.get("ok", false)):
+		var reason: String = String(res.get("reason", "not_pending"))
+		if reason == "timeout":
+			_status("Orbe: la propuesta expiró")
+		elif reason == "context_changed":
+			_status("Orbe: el contexto cambió, pedime de nuevo")
+		else:
+			_status("Orbe: no hay propuesta para confirmar")
+		return {"ok": false, "executed": false, "reason": reason, "reply": ""}
+	var proposal: Dictionary = res.get("proposal", {}) as Dictionary
+	var intent: String = String(proposal.get("intent", ""))
+	var args: Dictionary = (proposal.get("args", {}) as Dictionary).duplicate(true)
+	var origin: String = String(proposal.get("origin", "orb_voice"))
+	var exec_res: Dictionary = execute_orb_action(intent, args, origin)
+	var out: Dictionary = exec_res.duplicate(true)
+	out["ok"] = bool(exec_res.get("ok", false))
+	out["executed"] = bool(exec_res.get("executed", false))
+	out["proposal_id"] = String(proposal.get("id", ""))
+	out["confirmed_by"] = actor
+	out["intent"] = intent
+	out["pending"] = false
+	_last_proposal_result = out.duplicate(true)
+	return out
+
+
+func _cancel_pending_proposal(reason: String = "user", actor: String = "button") -> Dictionary:
+	var session: RefCounted = _ensure_session()
+	if session == null or not session.has_pending_proposal():
+		return {"ok": false, "reason": "no_pending", "cancelled": false}
+	var res: Dictionary = session.cancel_pending(reason, actor, Time.get_ticks_msec())
+	var proposal: Dictionary = res.get("proposal", {}) as Dictionary
+	show_caption("Propuesta cancelada", {"speaker": "Orbe"})
+	_status("Orbe: propuesta cancelada")
+	return {
+		"ok": true,
+		"cancelled": true,
+		"executed": false,
+		"proposal_id": String(proposal.get("id", "")),
+		"reason": reason,
+	}
+
+
+func has_pending_proposal() -> bool:
+	return _session != null and _session.has_pending_proposal()
+
+
+## Public wrappers used by gesture intents, Spotlight, MCP and tests.
+func confirm_pending_proposal(actor: String = "api") -> Dictionary:
+	return _confirm_pending_proposal(actor)
+
+
+func cancel_pending_proposal(reason: String = "user", actor: String = "api") -> Dictionary:
+	return _cancel_pending_proposal(reason, actor)
+
+
+func get_pending_proposal() -> Dictionary:
+	return _session.get_pending_proposal() if _session != null else {}
+
+
+func get_last_proposal_result() -> Dictionary:
+	return _last_proposal_result.duplicate(true)
+
+
+func get_session() -> RefCounted:
+	return _ensure_session()
+
+
+func _ensure_session() -> RefCounted:
+	if _session == null:
+		_session = ProjectSessionScript.new()
+		if _session != null and _session.has_signal("proposal_changed"):
+			_session.connect("proposal_changed", _on_session_proposal_changed)
+	return _session
+
+
+func get_proposal_card() -> Node3D:
+	return _ensure_proposal_card()
+
+
+func _ensure_proposal_card() -> Node3D:
+	if _proposal_card != null and is_instance_valid(_proposal_card):
+		return _proposal_card
+	if not is_inside_tree():
+		return null
+	var card := OrbProposalCardScript.new() as Node3D
+	if card == null:
+		return null
+	card.name = "OrbProposalCard"
+	var parent: Node = _workspace_spatial_parent()
+	if parent == null:
+		parent = self
+	parent.add_child(card)
+	if card.has_signal("confirmed"):
+		card.connect("confirmed", _on_proposal_card_confirmed)
+	if card.has_signal("cancelled"):
+		card.connect("cancelled", _on_proposal_card_cancelled)
+	if card.has_signal("change_requested"):
+		card.connect("change_requested", _on_proposal_card_change)
+	if _orb != null and card.has_method("set_anchor"):
+		card.call("set_anchor", _orb)
+	_proposal_card = card
+	return card
+
+
+func _on_session_proposal_changed(proposal: Dictionary) -> void:
+	var status: String = String(proposal.get("status", "pending"))
+	if status == "pending" and not proposal.is_empty():
+		_hide_orb_result_card()
+		var card: Node3D = _ensure_proposal_card()
+		if card != null and card.has_method("show_proposal"):
+			card.call("show_proposal", proposal)
+		if _orb != null and _orb.has_method("show_reply_bubble"):
+			_orb.call("show_reply_bubble", "¿Dale?", 0.0)
+		if _orb != null and _orb.has_method("set_state"):
+			_orb.set_state(_orb.State.LISTENING)
+		show_caption("¿Dale para %s?" % String(proposal.get("title", "la propuesta")), {"speaker": "Orbe"})
+	else:
+		if _proposal_card != null and is_instance_valid(_proposal_card) and _proposal_card.has_method("hide_card"):
+			_proposal_card.call("hide_card")
+		if _orb != null and _orb.has_method("hide_reply_bubble"):
+			_orb.call("hide_reply_bubble")
+		if _orb != null and _orb.has_method("set_state"):
+			_orb.set_state(_orb.State.BREATHING)
+
+
+func _on_proposal_card_confirmed(proposal_id: String) -> void:
+	if _session == null or not _session.has_pending_proposal():
+		return
+	var pending: Dictionary = _session.get_pending_proposal()
+	if String(pending.get("id", "")) != proposal_id:
+		return
+	_confirm_pending_proposal("button")
+
+
+func _on_proposal_card_cancelled(proposal_id: String) -> void:
+	if _session == null or not _session.has_pending_proposal():
+		return
+	var pending: Dictionary = _session.get_pending_proposal()
+	if String(pending.get("id", "")) != proposal_id:
+		return
+	_cancel_pending_proposal("button", "button")
+
+
+func _on_proposal_card_change(proposal_id: String) -> void:
+	if _session == null or not _session.has_pending_proposal():
+		return
+	var pending: Dictionary = _session.get_pending_proposal()
+	if String(pending.get("id", "")) != proposal_id:
+		return
+	_cancel_pending_proposal("change_requested", "button")
+	_on_controller_voice_pressed()
+
+
+func _tick_pending_proposal() -> void:
+	if _session == null or not _session.has_pending_proposal():
+		return
+	var res: Dictionary = _session.expire_if_needed(Time.get_ticks_msec())
+	if not bool(res.get("ok", true)) and String(res.get("reason", "")) == "timeout":
+		_status("Orbe: la propuesta expiró")
 
 
 func _on_model_configured(provider_name: String, model_name: String, voice_id: String) -> void:
@@ -831,6 +1280,9 @@ func _on_model_configured(provider_name: String, model_name: String, voice_id: S
 
 
 func _on_open_browser_requested(url: String) -> void:
+	if _agent_runtime != null and _agent_runtime.has_method("open_real_browser"):
+		_agent_runtime.call("open_real_browser", url, "Browser", "", "hand")
+		return
 	if _preview != null:
 		_preview.visible = true
 		var preview_viewport := _preview.get_node_or_null("PanelViewport") as SubViewport
@@ -896,6 +1348,17 @@ func _on_workspace_action_requested(action_name: String, params: Dictionary) -> 
 
 
 func _on_controller_voice_pressed() -> void:
+	# Orb push-to-talk: deterministic 3-tier STT + local parser first. Falls
+	# back to the GPT Live transcript pipeline when no capture is available.
+	if _agent_runtime != null and _agent_runtime.has_method("start_dictation_for"):
+		var started_v: Variant = _agent_runtime.call("start_dictation_for", "orb")
+		if started_v is bool and bool(started_v):
+			if _transcript != null:
+				_transcript.visible = true
+			if _orb != null and _orb.has_method("set_state"):
+				_orb.set_state(_orb.State.LISTENING)
+			_status("Voz: escuchando (STT local ES/EN)...")
+			return
 	if _transcript != null:
 		_transcript.visible = true
 		var viewport := _transcript.get_node_or_null("PanelViewport") as SubViewport
@@ -1230,6 +1693,21 @@ func _dispatch_vertical_scroll(node: Node, rate_y: float, delta_px: float, steps
 	var curr: Node = node
 	var depth: int = 0
 	while curr != null and depth < 16:
+		# Route microgesture thumb-scroll directly to map zoom on any map surface.
+		if curr.has_method("handle_map_gesture"):
+			curr.call("handle_map_gesture", {"zoom": -rate_y * 0.40})
+			return true
+		if curr.has_meta("project_item_type") and String(curr.get_meta("project_item_type")).strip_edges().to_lower() == "map":
+			var map_bridge: Node = curr.get("_web_bridge") as Node
+			if map_bridge == null:
+				map_bridge = curr.get_node_or_null("Bridge")
+			if map_bridge != null and map_bridge.has_method("_dispatch_map_gesture"):
+				map_bridge.call("_dispatch_map_gesture", {"zoom": -rate_y * 0.40})
+				return true
+			if curr.has_method("eval_js"):
+				var dz: float = -rate_y * 0.40
+				curr.call("eval_js", "(function(){try{if(window.spatialMapHandleGesture)window.spatialMapHandleGesture({zoom:%f});}catch(e){}})();" % dz)
+				return true
 		if curr.has_method("scroll_vertical"):
 			curr.call("scroll_vertical", delta_px)
 			return true
@@ -1252,6 +1730,10 @@ func _dispatch_vertical_scroll(node: Node, rate_y: float, delta_px: float, steps
 		if curr is Node3D:
 			var viewport: SubViewport = curr.get_node_or_null("PanelViewport") as SubViewport
 			if viewport != null:
+				var map_target: Control = _find_map_target_descendant(viewport, 0)
+				if map_target != null:
+					map_target.call("handle_map_gesture", {"zoom": -rate_y * 0.40})
+					return true
 				var content: Node = viewport.get_node_or_null("Content")
 				if content != null:
 					var scroll_box: ScrollContainer = _find_scroll_container_descendant(content, 0)
@@ -1264,6 +1746,18 @@ func _dispatch_vertical_scroll(node: Node, rate_y: float, delta_px: float, steps
 		curr = curr.get_parent()
 		depth += 1
 	return false
+
+
+func _find_map_target_descendant(root_node: Node, depth: int) -> Control:
+	if root_node == null or depth > 8:
+		return null
+	if root_node is Control and root_node.has_method("supports_map_gesture") and root_node.has_method("handle_map_gesture"):
+		return root_node as Control
+	for child in root_node.get_children():
+		var found: Control = _find_map_target_descendant(child, depth + 1)
+		if found != null:
+			return found
+	return null
 
 
 func _find_scroll_container_descendant(root_node: Node, depth: int) -> ScrollContainer:
@@ -1341,8 +1835,64 @@ func _open_transcript_settings(mode_or_tab: String = "xr") -> void:
 func recenter() -> void:
 	if XRServer.primary_interface != null:
 		XRServer.center_on_hmd(XRServer.RESET_BUT_KEEP_TILT, true)
+	_mr_origin_initialized = false
 	SpatialAudioScript.play_chime(get_tree())
 	_status("Espacio recentrado")
+
+
+## PICO PXRC MR Safeguard state: passthrough always stays visible; the scene
+## requests translucency when the user moves more than 1 m from the origin.
+func _update_mr_safeguard(delta: float) -> void:
+	if _mr_safeguard == null:
+		return
+	var cam: Camera3D = _active_spatial_camera()
+	if cam == null or not is_instance_valid(cam):
+		return
+	var pos: Vector3 = cam.global_position
+	if not _mr_origin_initialized:
+		_mr_safeguard.call("reset", pos)
+		_mr_origin_initialized = true
+	var st_v: Variant = _mr_safeguard.call("update_position", pos, delta)
+	if not (st_v is Dictionary):
+		return
+	var st: Dictionary = st_v as Dictionary
+	var translucent: bool = bool(st.get("translucent", false))
+	var scene_alpha: float = float(st.get("scene_alpha", 1.0))
+	if absf(scene_alpha - _mr_last_applied_alpha) > 0.002:
+		MRSafeguardVisualApplierScript.apply_alpha(self, scene_alpha)
+		_mr_last_applied_alpha = scene_alpha
+	if translucent != _mr_last_translucent:
+		_mr_last_translucent = translucent
+		# PXRC MR Safeguard: passthrough stays visible; panels become
+		# translucent via MRSafeguardVisualApplier while the user is >1 m away.
+		if translucent:
+			_status("MR Safeguard: escena translúcida (>1 m del origen)")
+		else:
+			_status("MR Safeguard: escena restaurada")
+
+
+func get_xr_capabilities() -> Dictionary:
+	if _capabilities == null:
+		return {}
+	return {
+		"profile": String(_capabilities.call("get_profile")),
+		"capabilities": _capabilities.call("get_capabilities"),
+		"pointer_mode": String(_capabilities.call("recommended_pointer_mode", false)),
+		"gaze_pinch": bool(_capabilities.call("gaze_pinch_available")),
+		"summary": String(_capabilities.call("format_summary")),
+	}
+
+
+func get_pointer_mode_recommendation() -> String:
+	if _capabilities == null:
+		return "hand_ray"
+	return String(_capabilities.call("recommended_pointer_mode", false))
+
+
+func get_mr_safeguard_state() -> Dictionary:
+	if _mr_safeguard == null:
+		return {"enabled": false, "passthrough_visible": true}
+	return _mr_safeguard.call("get_state") as Dictionary
 
 
 ## Resets all panels and entities back to their initial ergonomic positions.
@@ -1377,22 +1927,36 @@ func reset_xr_layout() -> void:
 
 
 func _process(delta: float) -> void:
-	_update_launcher_if_needed()
-	_sync_pointer_hover_samples()
+	_tick_pending_proposal()
+	var xr_mgr: XRManagerScript = _get_xr_manager()
+	var session_active: bool = xr_mgr != null and xr_mgr.is_session_active()
+	# MR safeguard and pointer-hover sampling only have data to consume while
+	# an XR session feeds hands/controllers; the desktop shell skips both.
+	if session_active:
+		_update_mr_safeguard(delta)
+		_pointer_sample_accum += delta
+		if _pointer_sample_accum >= POINTER_SAMPLE_INTERVAL:
+			_pointer_sample_accum = 0.0
+			_sync_pointer_hover_samples()
+	else:
+		_pointer_sample_accum = POINTER_SAMPLE_INTERVAL
+	_update_launcher_if_needed(delta)
 	if _object_controller != null and _object_controller.get_deferred_count() > 0:
 		var applied_deferred: Array[Dictionary] = _object_controller.process_deferred_queue(_active_spatial_camera())
 		if not applied_deferred.is_empty():
 			_status("Acciones diferidas: %d" % applied_deferred.size())
-	if _xr_manager == null or _debug_label == null:
+	if xr_mgr == null or _debug_label == null:
 		return
-	if not _xr_manager.is_session_active():
+	if not session_active:
+		return
+	if not _debug_label.is_visible_in_tree():
 		return
 	_hand_hud_timer += delta
 	if _hand_hud_timer < 0.35:
 		return
 	_hand_hud_timer = 0.0
-	if _xr_manager.has_method("get_hand_debug_summary"):
-		_debug_label.text = String(_xr_manager.call("get_hand_debug_summary"))
+	if xr_mgr.has_method("get_hand_debug_summary"):
+		_debug_label.text = String(xr_mgr.call("get_hand_debug_summary"))
 
 
 ## Feeds the temporal pointer buffer with the dominant hovered hit and keeps the
@@ -1405,18 +1969,17 @@ func _sync_pointer_hover_samples() -> void:
 	if xr_mgr == null or not xr_mgr.has_method("get_hovered_hit"):
 		return
 	var hit: Dictionary = _primary_hovered_hit(xr_mgr)
-	if hit.is_empty():
+	var collider_obj: Object = null
+	if not hit.is_empty():
+		var collider_var: Variant = hit.get("collider", null)
+		if collider_var is Object and is_instance_valid(collider_var as Object):
+			collider_obj = collider_var as Object
+	if collider_obj == null:
+		# No hoverable target: only touch the registry on the transition.
 		if not _last_synced_hover_id.is_empty():
 			_last_synced_hover_id = ""
 			_scene_registry.set_hovered("")
 		return
-	var collider_var: Variant = hit.get("collider", null)
-	if not (collider_var is Object) or not is_instance_valid(collider_var as Object):
-		if not _last_synced_hover_id.is_empty():
-			_last_synced_hover_id = ""
-			_scene_registry.set_hovered("")
-		return
-	var collider_obj: Object = collider_var as Object
 	var collider_node: Node = collider_obj as Node
 	var hover_id: String = ""
 	var surface_kind: String = ""
@@ -1439,7 +2002,7 @@ func _sync_pointer_hover_samples() -> void:
 	_scene_registry.record_pointer_sample(hand_id, collider_obj, hit_pos, hit_normal, -1, surface_kind)
 	if hover_id != _last_synced_hover_id:
 		_last_synced_hover_id = hover_id
-	_scene_registry.set_hovered(hover_id)
+		_scene_registry.set_hovered(hover_id)
 
 
 ## Primary hovered hit across both hands, dominant hand first. Polls the
@@ -1563,6 +2126,8 @@ func _connect_palm_menu() -> void:
 	var menu := origin.get_node_or_null("HandPalmMenu3D")
 	if menu != null and menu.has_signal("action_selected") and not menu.is_connected("action_selected", _on_palm_menu_action):
 		menu.connect("action_selected", _on_palm_menu_action)
+	if menu != null and menu.has_method("set_sensor_lab_open"):
+		menu.call("set_sensor_lab_open", is_sensor_lab_open())
 
 
 func _connect_right_hand_gauge_menu() -> void:
@@ -1577,6 +2142,8 @@ func _connect_right_hand_gauge_menu() -> void:
 		gmenu.connect("preset_cycled", _on_right_gauge_preset_cycled)
 	if gmenu.has_signal("sensor_lab_requested") and not gmenu.is_connected("sensor_lab_requested", _on_sensor_lab_requested):
 		gmenu.connect("sensor_lab_requested", _on_sensor_lab_requested)
+	if gmenu.has_method("set_sensor_lab_open"):
+		gmenu.call("set_sensor_lab_open", is_sensor_lab_open())
 	if _agent_runtime != null:
 		_agent_runtime.bind_hand_menus()
 
@@ -1621,17 +2188,39 @@ func get_sensor_lab_panel() -> Node3D:
 
 
 func _on_sensor_lab_closed() -> void:
+	_sync_hand_menu_sensor_state()
 	_status("Sensor Lab cerrado")
 
 
-## Opens or closes the Sensor Lab in front of the user (right-hand menu button
-## or F6 on desktop).
+## True while the lazy Sensor Lab panel exists and is open.
+func is_sensor_lab_open() -> bool:
+	return _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel) \
+		and _sensor_lab_panel.visible and _sensor_lab_panel.has_method("is_panel_open") \
+		and bool(_sensor_lab_panel.call("is_panel_open"))
+
+
+## Keeps the Sensor Lab pill highlighted on both hand docks while it is open.
+func _sync_hand_menu_sensor_state() -> void:
+	var open: bool = is_sensor_lab_open()
+	var origin := _find_xr_origin()
+	if origin != null:
+		var palm := origin.get_node_or_null("HandPalmMenu3D")
+		if palm != null and palm.has_method("set_sensor_lab_open"):
+			palm.call("set_sensor_lab_open", open)
+	var gmenu: Node3D = _get_right_gauge_menu()
+	if gmenu != null and gmenu.has_method("set_sensor_lab_open"):
+		gmenu.call("set_sensor_lab_open", open)
+
+
+## Opens or closes the Sensor Lab in front of the user. Reachable with one tap
+## from the left palm quick dock and the right-hand launcher row.
 func toggle_sensor_lab() -> void:
 	var panel := _ensure_sensor_lab_panel()
 	if panel == null:
 		return
 	if panel.has_method("is_panel_open") and bool(panel.call("is_panel_open")):
 		panel.call("set_open", false)
+		_sync_hand_menu_sensor_state()
 		return
 	var cam := _find_xr_camera()
 	var xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 1.35, -0.9))
@@ -1639,6 +2228,7 @@ func toggle_sensor_lab() -> void:
 		xf.origin = cam.global_position - cam.global_basis.z * 0.82 - cam.global_basis.y * 0.02
 	if panel.has_method("set_open"):
 		panel.call("set_open", true, xf)
+		_sync_hand_menu_sensor_state()
 		SpatialAudioScript.play_chime(get_tree(), xf.origin)
 		_status("Sensor Lab abierto")
 
@@ -1704,6 +2294,8 @@ func _on_palm_menu_action(action_id: String) -> void:
 			spawn_spatial_note()
 		"reset_layout":
 			reset_layout()
+		"sensor_lab", "sensors":
+			toggle_sensor_lab()
 	if _agent_runtime != null:
 		_agent_runtime.sync_left_palm_menu_state()
 
@@ -1716,6 +2308,10 @@ func _on_bimanual_gesture(gesture_name: String) -> void:
 
 func _on_panel_focused(active_panel: Node3D) -> void:
 	var focus_panels: Array = _xr_layout_panels().values()
+	if _project_workspace != null and is_instance_valid(_project_workspace) and _project_workspace.has_method("get_all_panels"):
+		var project_panels_v: Variant = _project_workspace.call("get_all_panels")
+		if project_panels_v is Array:
+			focus_panels.append_array(project_panels_v as Array)
 	if _sensor_lab_panel != null and is_instance_valid(_sensor_lab_panel):
 		focus_panels.append(_sensor_lab_panel)
 	for panel_node in focus_panels:
@@ -1780,7 +2376,17 @@ func spawn_spatial_note(text: String = "", color: Color = Color("#fef3c7")) -> N
 	_note_counter += 1
 	note.name = "SpatialNote%d" % _note_counter
 	if text.is_empty():
-		text = DEMO_NOTE_TEXTS[_note_counter % DEMO_NOTE_TEXTS.size()]
+		if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+			var ptitle: String = String(_project_workspace.call("get_project_title"))
+			var pnotes := [
+				"Proyecto activo: %s" % ptitle,
+				"Revisar ubicación y costos en el mapa",
+				"Nota ancla: se queda junto al proyecto",
+				"Decir 'armame una silla en 3D' al Orbe",
+			]
+			text = pnotes[_note_counter % pnotes.size()]
+		else:
+			text = DEMO_NOTE_TEXTS[_note_counter % DEMO_NOTE_TEXTS.size()]
 	note.note_text = text
 	note.set_color(color)
 	_get_notes_host().add_child(note)
@@ -2148,7 +2754,285 @@ func get_generative_parts() -> Array[Dictionary]:
 	return _gen_helper.get_generative_parts(self)
 
 func clear_generative_parts() -> int:
+	if _result_card != null and is_instance_valid(_result_card) and _result_card.has_method("hide_card"):
+		_result_card.call("hide_card")
 	return _gen_helper.clear_generative_parts(self)
+
+
+## Anchors a generated 3D part into the active `.spatialworkspace` manifest
+## (persistent item + Idea Map source + Banner/Spotlight card + Undo entry).
+func anchor_generated_part(part_id: String, options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var pid: String = part_id.strip_edges()
+	if pid.is_empty() or not _generative_parts.has(pid):
+		return {"ok": false, "error": "generative_part_not_found", "part_id": pid}
+	var rec_v: Variant = _generative_parts.get(pid, null)
+	if not (rec_v is Dictionary):
+		return {"ok": false, "error": "generative_part_invalid", "part_id": pid}
+	var rec: Dictionary = rec_v as Dictionary
+	var node_v: Variant = rec.get("node", null)
+	if not (node_v is Node3D) or not is_instance_valid(node_v as Node3D):
+		return {"ok": false, "error": "generative_node_missing", "part_id": pid}
+	var node: Node3D = node_v as Node3D
+	var extra_v: Variant = rec.get("extra", {})
+	var extra: Dictionary = extra_v as Dictionary if extra_v is Dictionary else {}
+	var kind: String = String(extra.get("kind", extra.get("fallback_kind", "cube"))).strip_edges()
+	if kind.is_empty():
+		kind = String(node.get_meta("object_kind", "cube"))
+	var title: String = String(rec.get("title", "Objeto 3D"))
+	var provenance: String = String(node.get_meta("provenance", "procedural"))
+	var generator: String = String(node.get_meta("generator", "procedural"))
+	var opts: Dictionary = options.duplicate(true)
+	opts["provenance"] = provenance
+	opts["generator"] = generator
+	opts["source_url"] = String(extra.get("url", ""))
+	opts["scad_code"] = String(node.get_meta("scad_code", extra.get("scad_code", "")))
+	opts["description"] = String(extra.get("description", title))
+	if not opts.has("actor"):
+		opts["actor"] = "voice" if String(rec.get("actor", "")) == "voice" else "hand"
+	var res_v: Variant = _project_workspace.call("anchor_generated_node", pid, node, title, kind, opts)
+	var res: Dictionary = res_v if res_v is Dictionary else {"ok": false, "error": "anchor_failed"}
+	if bool(res.get("ok", false)):
+		_unregister_generative_part(pid, false)
+		res["anchored"] = true
+		res["part_id"] = pid
+		_hide_orb_result_card()
+		if _orb != null and _orb.has_method("show_reply_bubble"):
+			_orb.call("show_reply_bubble", "Dale", 3.0)
+		_status("Orbe: %s anclado al proyecto" % title)
+	return res
+
+
+## Undo/removal hook for anchored 3D project items: re-adopts the node into the
+## ephemeral generative set so Undo("Anclar") returns the object to the Orb
+## flow instead of deleting it. Called by ProjectWorkspace._remove_custom_item.
+func _restore_anchored_part_to_generative(item: Dictionary, node: Node3D) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	var data_v: Variant = item.get("data", {})
+	var data: Dictionary = data_v as Dictionary if data_v is Dictionary else {}
+	var title: String = String(item.get("title", data.get("title", "Objeto 3D"))).strip_edges()
+	if title.is_empty():
+		title = "Objeto 3D"
+	var kind: String = String(data.get("kind", "cube")).strip_edges().to_lower()
+	if kind.is_empty():
+		kind = "cube"
+	var orig_pid: String = String(data.get("from_part_id", "")).strip_edges()
+	var part_id: String = orig_pid
+	if part_id.is_empty() or _generative_parts.has(part_id):
+		_generative_counter += 1
+		part_id = "obj3d_%s_%d" % [kind, _generative_counter]
+	var host: Node3D = _get_generative_host()
+	if host == null:
+		return false
+	var global_xf: Transform3D = node.global_transform
+	var old_parent: Node = node.get_parent()
+	if old_parent != null and old_parent != host:
+		old_parent.remove_child(node)
+	if node.get_parent() == null:
+		host.add_child(node)
+	node.global_transform = global_xf
+	node.visible = true
+	if "volume_id" in node:
+		node.set("volume_id", part_id)
+	if "volume_title" in node:
+		node.set("volume_title", title)
+	for meta_key in ["project_id", "item_id", "project_item", "project_item_type"]:
+		if node.has_meta(meta_key):
+			node.remove_meta(meta_key)
+	node.set_meta("object_kind", kind)
+	node.set_meta("procedural_3d", true)
+	if not _generative_parts.has(part_id):
+		_track_generative_part(part_id, node, "volume", title, [part_id, title, kind, "3d"], {
+			"kind": kind,
+			"description": String(data.get("description", title)),
+			"url": String(data.get("source_url", "")),
+			"restored_from_project": true,
+		})
+	_apply_settings_to_generative_node(node)
+	return true
+
+
+## Redo of an anchored 3D item creates a fresh project volume; drop the
+## ephemeral copy that Undo restored to the generative set so it isn't duplicated.
+func _consume_restored_generative_for_item(item: Dictionary) -> void:
+	var data_v: Variant = item.get("data", {})
+	if not (data_v is Dictionary):
+		return
+	var origin_pid: String = String((data_v as Dictionary).get("from_part_id", "")).strip_edges()
+	if origin_pid.is_empty() or not _generative_parts.has(origin_pid):
+		return
+	_unregister_generative_part(origin_pid, true)
+
+
+func get_result_card() -> Node3D:
+	return _ensure_result_card()
+
+
+# --- PICO accessible captions / subtitles ----------------------------------
+
+func get_caption_card() -> Node3D:
+	return _ensure_caption_card()
+
+
+func _ensure_caption_card() -> Node3D:
+	if _caption_card != null and is_instance_valid(_caption_card):
+		return _caption_card
+	if not is_inside_tree():
+		return null
+	var card := PicoCaptionCardScript.new() as Node3D
+	if card == null:
+		return null
+	card.name = "PicoCaptionCard"
+	var parent: Node = _workspace_spatial_parent()
+	if parent == null:
+		parent = self
+	parent.add_child(card)
+	_caption_card = card
+	_sync_caption_settings()
+	return card
+
+
+func _sync_caption_settings() -> void:
+	if _caption_card == null or not is_instance_valid(_caption_card):
+		return
+	var enabled: bool = true
+	var scale: float = 1.0
+	var smgr: Variant = get_settings_manager()
+	if smgr != null:
+		if smgr.has_method("get_bool"):
+			enabled = bool(smgr.call("get_bool", "captions_enabled"))
+		if smgr.has_method("get_float"):
+			scale = float(smgr.call("get_float", "captions_font_scale"))
+	if _caption_card.has_method("set_captions_enabled"):
+		_caption_card.call("set_captions_enabled", enabled)
+	if _caption_card.has_method("set_font_scale"):
+		_caption_card.call("set_font_scale", scale)
+
+
+func show_caption(text: String, options: Dictionary = {}) -> void:
+	var clean: String = text.strip_edges()
+	if clean.is_empty():
+		return
+	var card: Node3D = _ensure_caption_card()
+	if card == null:
+		return
+	_sync_caption_settings()
+	var cam: Camera3D = _active_spatial_camera()
+	if cam != null and is_instance_valid(cam) and card.has_method("set_anchor"):
+		card.call("set_anchor", cam)
+	card.call("show_caption", clean, options)
+
+
+func hide_caption() -> void:
+	if _caption_card != null and is_instance_valid(_caption_card) and _caption_card.has_method("dismiss"):
+		_caption_card.call("dismiss")
+
+
+func _ensure_result_card() -> Node3D:
+	if _result_card != null and is_instance_valid(_result_card):
+		return _result_card
+	if not is_inside_tree():
+		return null
+	var card := OrbResultCardScript.new() as Node3D
+	if card == null:
+		return null
+	card.name = "OrbResultCard"
+	var parent: Node = _workspace_spatial_parent()
+	if parent == null:
+		parent = self
+	parent.add_child(card)
+	if card.has_signal("action_selected"):
+		card.connect("action_selected", _on_orb_result_action)
+	if _orb != null and card.has_method("set_anchor"):
+		card.call("set_anchor", _orb)
+	_result_card = card
+	return card
+
+
+func _show_orb_result(result: Dictionary) -> void:
+	if not bool(result.get("ok", false)):
+		return
+	if String(result.get("part_id", "")).is_empty():
+		return
+	var card: Node3D = _ensure_result_card()
+	if card != null and card.has_method("show_result"):
+		card.call("show_result", result)
+
+
+func _hide_orb_result_card() -> void:
+	if _result_card != null and is_instance_valid(_result_card) and _result_card.has_method("hide_card"):
+		_result_card.call("hide_card")
+
+
+func _result_part_ids(result: Dictionary) -> Array[String]:
+	var ids: Array[String] = []
+	var list_v: Variant = result.get("part_ids", [])
+	if list_v is Array:
+		for p_v in (list_v as Array):
+			var s: String = String(p_v).strip_edges()
+			if not s.is_empty() and not ids.has(s):
+				ids.append(s)
+	if ids.is_empty():
+		var single: String = String(result.get("part_id", "")).strip_edges()
+		if not single.is_empty():
+			ids.append(single)
+	return ids
+
+
+func _on_orb_result_action(action: String, result: Dictionary) -> void:
+	var ids: Array[String] = _result_part_ids(result)
+	var intent: String = String(result.get("intent", ""))
+	match action:
+		"anchor":
+			if ids.is_empty():
+				return
+			var anchored_count: int = 0
+			for pid in ids:
+				if not _generative_parts.has(pid):
+					continue
+				var ares_v: Variant = anchor_generated_part(pid, {"actor": "hand", "link_idea": true})
+				if ares_v is Dictionary and bool((ares_v as Dictionary).get("ok", false)):
+					anchored_count += 1
+			if anchored_count > 0:
+				_hide_orb_result_card()
+				_status("Orbe: %d objeto(s) 3D anclado(s) al proyecto" % anchored_count)
+		"shelve":
+			if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+				_status("Orbe: abrí un proyecto para guardar en la bandeja")
+				return
+			var stowed_count: int = 0
+			for pid in ids:
+				var rec_v: Variant = _generative_parts.get(pid, null)
+				if not (rec_v is Dictionary):
+					continue
+				var node_v: Variant = (rec_v as Dictionary).get("node", null)
+				if not (node_v is Node3D) or not is_instance_valid(node_v as Node3D):
+					continue
+				var sres_v: Variant = _project_workspace.call("stow_surface", pid, node_v, "hand")
+				if sres_v is Dictionary and bool((sres_v as Dictionary).get("ok", false)):
+					stowed_count += 1
+			if stowed_count > 0:
+				_hide_orb_result_card()
+				_status("Orbe: %d objeto(s) guardado(s) en la bandeja" % stowed_count)
+		"variant":
+			_hide_orb_result_card()
+			if intent == "search_3d_models":
+				execute_orb_action("search_3d_models", {
+					"query": String(result.get("query", "modelos 3D")),
+					"count": clampi(int(result.get("count", 3)), 1, 4),
+				}, "quick_action")
+			elif intent == "create_object_3d":
+				execute_orb_action("create_object_3d", {
+					"description": String(result.get("description", result.get("title", "silla en 3D"))),
+				}, "quick_action")
+		"discard":
+			for pid in ids:
+				if _generative_parts.has(pid):
+					_unregister_generative_part(pid, true)
+			_hide_orb_result_card()
+			_status("Orbe: resultado 3D descartado")
 
 func get_spatial_scene_snapshot(include_hidden: bool = true) -> Dictionary:
 	return _gen_helper.get_spatial_scene_snapshot(self, include_hidden)
@@ -2185,6 +3069,280 @@ func redo_spatial_action() -> Dictionary:
 
 func get_agent_runtime() -> WorkspaceAgentRuntimeScript:
 	return _agent_runtime
+
+
+# --- Native spatial projects (.spatialworkspace) ----------------------------
+
+func open_project(project_id: String = "caba-locales") -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace):
+		_project_workspace = SpatialProjectWorkspaceScript.new() as Node3D
+		_project_workspace.name = "ProjectWorkspace"
+		var host_parent: Node = _workspace_spatial_parent()
+		if host_parent == null:
+			host_parent = self
+		host_parent.add_child(_project_workspace)
+		if _project_workspace.has_method("setup"):
+			_project_workspace.call("setup", self, _ensure_session())
+		_connect_project_signals()
+	var res_v: Variant = _project_workspace.call("open_project", project_id)
+	var res: Dictionary = res_v if res_v is Dictionary else {"ok": false, "error": "project_host_failed"}
+	if bool(res.get("ok", false)):
+		_project_workspace.visible = true
+		_status("Proyecto: %s · %s" % [String(res.get("title", project_id)), String(res.get("selection", ""))])
+		_launcher_signature = ""
+		_refresh_launcher_entries()
+	else:
+		_status("No se pudo abrir proyecto %s: %s" % [project_id, String(res.get("error", "error"))])
+	return res
+
+
+func close_project() -> void:
+	if _project_workspace != null and is_instance_valid(_project_workspace) and _project_workspace.has_method("close_project"):
+		_project_workspace.call("close_project", true)
+		_launcher_signature = ""
+		_refresh_launcher_entries()
+
+
+func get_project_workspace() -> Node3D:
+	if _project_workspace != null and is_instance_valid(_project_workspace):
+		return _project_workspace
+	return null
+
+
+func project_select_barrio(key: String, source: String = "api") -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var res_v: Variant = _project_workspace.call("select_barrio", key, source)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "select_failed"}
+
+
+func project_select_barrio_from_text(text: String) -> String:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return ""
+	var res_v: Variant = _project_workspace.call("select_barrio_from_text", text)
+	return String(res_v) if res_v != null else ""
+
+
+func project_focus_item(item_id: String) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var res_v: Variant = _project_workspace.call("focus_item", item_id, true)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "focus_failed"}
+
+
+func project_focus_object(object_id: String) -> Dictionary:
+	var oid: String = object_id.strip_edges()
+	if not oid.begins_with("project:"):
+		return {"ok": false, "error": "not_project_object"}
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var rest: String = oid.substr(8)
+	var sep: int = rest.find(":")
+	var item_id: String = rest.substr(sep + 1) if sep >= 0 else rest
+	var res_v: Variant = _project_workspace.call("focus_item", item_id, true)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "focus_failed"}
+
+
+func get_project_spotlight_items() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+		var res_v: Variant = _project_workspace.call("get_spotlight_items")
+		if res_v is Array:
+			for item_v in (res_v as Array):
+				if item_v is Dictionary:
+					out.append(item_v as Dictionary)
+	return out
+
+
+func project_add_web(url: String, title: String = "", options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var opts: Dictionary = options.duplicate(true)
+	if not opts.has("actor"):
+		opts["actor"] = "voice" if String(opts.get("source", "")) == "voice" else "hand"
+	var res_v: Variant = _project_workspace.call("add_project_web", url, title, opts)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "add_web_failed"}
+
+
+func project_add_pdf(rel_path: String, title: String = "", options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var opts: Dictionary = options.duplicate(true)
+	if not opts.has("actor"):
+		opts["actor"] = "hand"
+	var res_v: Variant = _project_workspace.call("add_project_pdf", rel_path, title, opts)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "add_pdf_failed"}
+
+
+func project_add_pin(args: Dictionary, options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var opts: Dictionary = options.duplicate(true)
+	if not opts.has("actor"):
+		opts["actor"] = "hand"
+	var res_v: Variant = _project_workspace.call("add_project_pin", args, opts)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "add_pin_failed"}
+
+
+func project_add_dynui(title: String = "", options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var opts: Dictionary = options.duplicate(true)
+	if not opts.has("actor"):
+		opts["actor"] = "hand"
+	var res_v: Variant = _project_workspace.call("add_project_dynui", title, opts)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "add_dynui_failed"}
+
+
+func project_compare(args: Dictionary) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var res_v: Variant = _project_workspace.call("compare_project", args)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "compare_failed"}
+
+
+func project_link_idea(item_id: String, label: String = "", options: Dictionary = {}) -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var opts: Dictionary = options.duplicate(true)
+	if not opts.has("actor"):
+		opts["actor"] = "hand"
+	var res_v: Variant = _project_workspace.call("link_project_idea", item_id, label, opts)
+	return res_v if res_v is Dictionary else {"ok": false, "error": "link_idea_failed"}
+
+
+func get_project_state() -> Dictionary:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return {"ok": false, "error": "no_project_open"}
+	var res_v: Variant = _project_workspace.call("get_state_summary")
+	var summary: Dictionary = res_v if res_v is Dictionary else {}
+	var out: Dictionary = {"ok": true}
+	out.merge(summary, true)
+	return out
+
+
+func _connect_project_signals() -> void:
+	if _project_workspace == null or not is_instance_valid(_project_workspace):
+		return
+	if _project_workspace.has_signal("project_loaded") and not _project_workspace.is_connected("project_loaded", _on_project_loaded):
+		_project_workspace.connect("project_loaded", _on_project_loaded)
+	if _project_workspace.has_signal("project_closed") and not _project_workspace.is_connected("project_closed", _on_project_closed):
+		_project_workspace.connect("project_closed", _on_project_closed)
+	if _project_workspace.has_signal("barrio_selection_changed") and not _project_workspace.is_connected("barrio_selection_changed", _on_project_barrio_changed):
+		_project_workspace.connect("barrio_selection_changed", _on_project_barrio_changed)
+	if _project_workspace.has_signal("local_selection_changed") and not _project_workspace.is_connected("local_selection_changed", _on_project_local_changed):
+		_project_workspace.connect("local_selection_changed", _on_project_local_changed)
+	if _project_workspace.has_signal("item_focused") and not _project_workspace.is_connected("item_focused", _on_project_item_focused):
+		_project_workspace.connect("item_focused", _on_project_item_focused)
+
+
+func _on_project_loaded(_project_id: String) -> void:
+	_project_signal_events["loaded"] = int(_project_signal_events.get("loaded", 0)) + 1
+	_sync_orb_context_chip()
+
+
+func _on_project_closed(_project_id: String) -> void:
+	_project_signal_events["closed"] = int(_project_signal_events.get("closed", 0)) + 1
+	_sync_orb_context_chip()
+
+
+func _on_project_barrio_changed(_key: String, _source: String) -> void:
+	_project_signal_events["barrio"] = int(_project_signal_events.get("barrio", 0)) + 1
+	_sync_orb_context_chip()
+
+
+func _on_project_local_changed(_local_id: String, _source: String) -> void:
+	_project_signal_events["local"] = int(_project_signal_events.get("local", 0)) + 1
+	_sync_orb_context_chip()
+
+
+func _on_project_item_focused(_item_id: String) -> void:
+	_project_signal_events["focused"] = int(_project_signal_events.get("focused", 0)) + 1
+	_sync_orb_context_chip()
+
+
+func get_project_signal_events() -> Dictionary:
+	return _project_signal_events.duplicate(true)
+
+
+func get_context_text() -> String:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return ""
+	if not _project_workspace.has_method("get_context_text"):
+		return ""
+	return String(_project_workspace.call("get_context_text"))
+
+
+func get_context_title() -> String:
+	if _project_workspace == null or not is_instance_valid(_project_workspace) or not bool(_project_workspace.call("is_loaded")):
+		return "Spatial Workspace"
+	var base: String = String(_project_workspace.call("get_project_title"))
+	var ctx: String = get_context_text()
+	if not ctx.is_empty():
+		base += " · " + ctx
+	var focused: String = String(_session.focused_item_id) if _session != null else ""
+	if not focused.is_empty():
+		base += " · foco: " + focused
+	return base
+
+
+func _sync_orb_context_chip() -> void:
+	var text: String = get_context_title()
+	if _orb != null and is_instance_valid(_orb) and _orb.has_method("set_context_text"):
+		_orb.call("set_context_text", text)
+
+
+func build_agent_context_block() -> String:
+	var project_state: Dictionary = {}
+	if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+		var st_v: Variant = get_project_state()
+		if st_v is Dictionary:
+			project_state = st_v as Dictionary
+	var recent: Array = []
+	if _agent_runtime != null and _agent_runtime.has_method("get_recent_action_entries"):
+		var r_v: Variant = _agent_runtime.call("get_recent_action_entries", 6)
+		if r_v is Array:
+			recent = r_v as Array
+	var session: RefCounted = _ensure_session()
+	if session == null:
+		return ""
+	var packet: Dictionary = session.build_context_packet(project_state, recent)
+	return session.format_context_block(packet)
+
+
+func _try_handle_project_voice_command(low: String) -> bool:
+	var has_project_word: bool = low.contains("proyecto") or low.contains("proyect") or low.contains("caba")
+	if has_project_word:
+		if low.contains("cerrar") or low.contains("cerra") or low.contains("close"):
+			if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+				close_project()
+				_status("Proyecto cerrado")
+				return true
+		if low.contains("abrí") or low.contains("abri") or low.contains("abre") or low.contains("abrir") or low.contains("open") or low.contains("proyecto") or low.contains("caba"):
+			open_project("caba-locales")
+			return true
+	if _project_workspace != null and is_instance_valid(_project_workspace) and bool(_project_workspace.call("is_loaded")):
+		if low.contains("compar"):
+			var cmp_v: Variant = _project_workspace.call("compare_from_text", low)
+			var cmp: Dictionary = cmp_v if cmp_v is Dictionary else {"ok": false}
+			if bool(cmp.get("ok", false)):
+				var summary: String = String(cmp.get("summary", "Comparación lista"))
+				if _orb != null and _orb.has_method("show_reply_bubble"):
+					_orb.call("show_reply_bubble", "Dale", 3.0)
+				show_caption(summary, {"speaker": "Orbe"})
+				_status("Proyecto: %s" % summary)
+				return true
+			if cmp.has("summary"):
+				show_caption(String(cmp.get("summary", "")), {"speaker": "Orbe"})
+		if low.contains("enfoc") or low.contains("mostra") or low.contains("abrí") or low.contains("abri"):
+			for pair in [["mapa", "map_main"], ["dynui", "dynui_insights"], ["local", "listing_cdp"], ["consulta", "chat_inmo"], ["chat", "chat_inmo"], ["habilitaci", "doc_hab"], ["planos", "doc_hab"]]:
+				if low.contains(String(pair[0])):
+					project_focus_item(String(pair[1]))
+					return true
+		var key: String = project_select_barrio_from_text(low)
+		if not key.is_empty():
+			return true
+	return false
 
 
 func toggle_spotlight(initial_query: String = "") -> Node3D:
@@ -2228,6 +3386,12 @@ func open_web_url(url: String, title: String = "", html: String = "") -> Diction
 
 func compile_openscad_part(scad_code: String, title: String = "OpenSCAD 3D") -> Dictionary:
 	return _gen_helper.compile_openscad_part(self, scad_code, title)
+
+func search_3d_models_web(query: String = "", count: int = 3, options: Dictionary = {}) -> Dictionary:
+	return _gen_helper.search_3d_models_web(self, query, count, options)
+
+func create_3d_object(description: String, options: Dictionary = {}) -> Dictionary:
+	return _gen_helper.create_3d_object(self, description, options)
 
 func _ensure_panel_content_root(panel: Node3D) -> Control:
 	return _gen_helper._ensure_panel_content_root(self, panel)
@@ -2467,6 +3631,7 @@ func recenter_space() -> void:
 	if not xr_mgr.has_method("reset_origin_to_camera"):
 		return
 	xr_mgr.call("reset_origin_to_camera", origin, camera)
+	_mr_origin_initialized = false
 	_status("Espacio XR recentrado")
 
 
@@ -2494,13 +3659,20 @@ func _find_xr_origin() -> XROrigin3D:
 
 
 ## First XRCamera3D found in the running scene tree.
+##
+## Cached: this used to run a full recursive tree scan from several per-frame
+## paths (MR safeguard, deferred object queue). The cache revalidates the node
+## and falls back to a fresh scan when it is freed or leaves the tree.
 func _find_xr_camera() -> XRCamera3D:
 	if not is_inside_tree():
 		return null
+	if _cached_xr_camera != null and is_instance_valid(_cached_xr_camera) and _cached_xr_camera.is_inside_tree():
+		return _cached_xr_camera
 	var matches := get_tree().root.find_children("*", "XRCamera3D", true, false)
 	if matches.is_empty():
 		return null
-	return matches[0] as XRCamera3D
+	_cached_xr_camera = matches[0] as XRCamera3D
+	return _cached_xr_camera
 
 
 # --- Provider File Viewer, Output Preview & GPT Live Tool Dispatch ---------
@@ -2681,6 +3853,18 @@ func _sync_gauge_update_to_live_model(changed_keys: PackedStringArray, document:
 
 func _apply_live_rules_to_panels(rules: Dictionary) -> void:
 	_voice_helper._apply_live_rules_to_panels(self, rules)
+	if rules.has("hover_dwell_detail_sec") and _project_workspace != null and is_instance_valid(_project_workspace):
+		var dwell_sec: float = float(rules.get("hover_dwell_detail_sec", 8.0))
+		if _project_workspace.has_method("apply_interaction_rules"):
+			_project_workspace.call("apply_interaction_rules", rules)
+		var idea_map: Variant = _project_workspace.call("get_idea_map") if _project_workspace.has_method("get_idea_map") else null
+		if idea_map is Node and is_instance_valid(idea_map) and (idea_map as Node).has_method("set_hover_dwell_delay_sec"):
+			(idea_map as Node).call("set_hover_dwell_delay_sec", dwell_sec)
+		var panels_v: Variant = _project_workspace.get("_panels")
+		if panels_v is Dictionary:
+			for pv in (panels_v as Dictionary).values():
+				if pv is Node and is_instance_valid(pv) and (pv as Node).has_method("apply_interaction_rules"):
+					(pv as Node).call("apply_interaction_rules", rules)
 
 func _apply_all_spatial_settings(settings: Dictionary, changed_keys: PackedStringArray = PackedStringArray()) -> void:
 	_voice_helper._apply_all_spatial_settings(self, settings, changed_keys)
@@ -2695,6 +3879,8 @@ func apply_structured_settings_tool(arguments: Dictionary) -> Dictionary:
 	return _voice_helper.apply_structured_settings_tool(self, arguments)
 
 func _on_gpt_live_user_transcript(text: String, transcript_panel: Node) -> void:
+	if not text.strip_edges().is_empty():
+		show_caption(text, {"speaker": "Vos"})
 	_voice_helper._on_gpt_live_user_transcript(self, text, transcript_panel)
 
 func _consume_voice_settings_dedup(arguments: Dictionary) -> Dictionary:

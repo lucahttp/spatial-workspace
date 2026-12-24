@@ -122,6 +122,39 @@ func _process(delta: float) -> void:
 
 # --- Configuration -----------------------------------------------------------
 
+## Applies runtime configuration (base_url, password, model_provider_id,
+## model_id, workspace_directory) without clobbering omitted keys. Restarts
+## the SSE stream when the endpoint or credentials change.
+func configure(config: Dictionary) -> void:
+	var reconnect_needed: bool = false
+	if config.has("base_url"):
+		var new_url: String = String(config["base_url"]).strip_edges()
+		if not new_url.is_empty() and new_url != base_url:
+			base_url = new_url
+			reconnect_needed = true
+	if config.has("password"):
+		var new_pw: String = String(config["password"])
+		if new_pw != password:
+			password = new_pw
+			reconnect_needed = true
+	if config.has("model_provider_id"):
+		model_provider_id = String(config["model_provider_id"])
+	if config.has("model_id"):
+		model_id = String(config["model_id"])
+	if config.has("workspace_directory"):
+		workspace_directory = String(config["workspace_directory"])
+	if reconnect_needed and _sse_active and is_inside_tree():
+		var was_emitted: bool = _sse_connected_emitted
+		_teardown_sse_client()
+		_sse_connected_emitted = false
+		_sse_state = SseState.DISCONNECTED
+		_sse_backoff_delay = SSE_BACKOFF_MIN_SEC
+		_sse_backoff_timer = 0.0
+		_sse_watchdog = 0.0
+		if was_emitted:
+			sse_connection_changed.emit(false)
+
+
 ## Re-reads env/config JSON and applies it over the current client settings.
 func reload_config() -> void:
 	_apply_discovered_config(true)
@@ -529,9 +562,7 @@ func _dispatch_success(meta: Dictionary, parsed: Variant, raw_text: String) -> v
 				info = payload as Dictionary
 			elif parsed is Dictionary:
 				info = parsed as Dictionary
-			info = info.duplicate()
-			info["online"] = true
-			health_checked.emit(true, info)
+			health_checked.emit(true, info.duplicate())
 		"sessions":
 			var sessions: Array = _as_array(payload)
 			if sessions.is_empty() and parsed is Dictionary and (parsed as Dictionary).has("sessions"):

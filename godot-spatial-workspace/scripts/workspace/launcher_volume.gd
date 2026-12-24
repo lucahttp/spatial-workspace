@@ -21,6 +21,7 @@ const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 const FaceUserScript := preload("res://scripts/xr/spatial_face_user.gd")
 const ManipulationMathScript := preload("res://scripts/ui/spatial_manipulation_math.gd")
+const PicoErgonomicsScript := preload("res://scripts/ui/pico_ergonomics.gd")
 
 const GRAB_COLLISION_LAYER := 2
 const TILE_W := 0.228
@@ -36,17 +37,27 @@ const BACKPLATE_D := 0.010
 
 const PINCH_DRAG_THRESHOLD := 0.040
 const SINGLE_DRAG_DEADZONE_M := 0.022
-const MIN_SCALE := 0.55
+## PICO ergonomics: at 0.55 a 0.072 m tile subtends only ~1.9 deg at 1.18 m,
+## below the 2.5 deg hard floor. 0.78 keeps the visual tile at ~2.7 deg and,
+## with the taller hit area below, the touch target at ~3.3 deg.
+const MIN_SCALE := 0.78
 const MAX_SCALE := 1.85
+## The tile hit Area3D is this much taller than the visual tile so the >= 3 deg
+## target budget survives the minimum scale (vertical gap still clears
+## neighbouring rows: 0.012 - 0.072 * 0.20 = 0.0048 m at scale 1).
+const TILE_HIT_SCALE_Y := 1.20
+## Distance used to reason about angular size: launcher rest pose
+## (0, 1.24, -1.18) seen from the ~1.6 m eye height.
+const ERGONOMIC_REFERENCE_DISTANCE_M := 1.18
 
-const BACKPLATE_COLOR := Color(0.08, 0.10, 0.14, 0.86)
-const BORDER_COLOR := Color(0.92, 0.95, 1.0, 0.28)
-const TILE_WINDOW_COLOR := Color(0.15, 0.18, 0.24, 0.92)
-const TILE_VOLUME_COLOR := Color(0.16, 0.23, 0.32, 0.92)
-const TILE_SPACE_COLOR := Color(0.14, 0.26, 0.24, 0.92)
-const TILE_OPEN_COLOR := Color(0.20, 0.42, 0.68, 0.96)
-const TILE_ADV_OFF_COLOR := Color(0.18, 0.20, 0.26, 0.88)
-const TILE_ADV_ON_COLOR := Color(0.26, 0.44, 0.66, 0.96)
+const BACKPLATE_COLOR := Color(0.0471, 0.0392, 0.0549, 0.90)
+const BORDER_COLOR := Color(0.9490, 0.9412, 0.9608, 0.14)
+const TILE_WINDOW_COLOR := Color(0.1098, 0.0941, 0.1255, 0.94)
+const TILE_VOLUME_COLOR := Color(0.1490, 0.1333, 0.1647, 0.94)
+const TILE_SPACE_COLOR := Color(0.1294, 0.1569, 0.1412, 0.94)
+const TILE_OPEN_COLOR := Color(0.26, 0.12, 0.16, 0.96)
+const TILE_ADV_OFF_COLOR := Color(0.1098, 0.0941, 0.1255, 0.90)
+const TILE_ADV_ON_COLOR := Color(0.9412, 0.9412, 0.9412, 0.96)
 
 const ADVANCED_TOGGLE_ID := "__toggle_advanced__"
 
@@ -74,6 +85,7 @@ var _second_hand := -1
 var _direct_grab := false
 var _use_pinch := false
 var _second_use_pinch := false
+var _second_direct := false
 var _pending_pinch_hand := -1
 var _pending_pinch_start := Vector3.ZERO
 var _pending_pinch_hit := Vector3.ZERO
@@ -365,7 +377,8 @@ func _create_tile_box(
 	area.position = pos
 	var shape_node := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
-	shape.size = Vector3(tile_size.x, tile_size.y, TILE_D + 0.014)
+	# Taller hit area (same visual tile) keeps the 3 deg target budget at MIN_SCALE.
+	shape.size = Vector3(tile_size.x, tile_size.y * TILE_HIT_SCALE_Y, TILE_D + 0.014)
 	shape_node.shape = shape
 	area.add_child(shape_node)
 	_tiles_root.add_child(area)
@@ -539,12 +552,16 @@ func _process_drag(delta: float) -> void:
 		return
 
 	var other: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip(other, self) and not _hit_grab_bar(other).is_empty() and _xr_manager.claim_grip(other, self):
-		_attach_second_hand(other, false)
-		return
-	if _xr_manager.is_using_bare_hand(other) and _xr_manager.can_claim_pinch(other, self) and not _hit_grab_bar(other).is_empty() and _xr_manager.claim_pinch(other, self):
-		_attach_second_hand(other, true)
-		return
+	if _xr_manager.can_claim_grip(other, self):
+		var gh := _hit_grab_bar(other)
+		if not gh.is_empty() and _xr_manager.claim_grip(other, self):
+			_attach_second_hand(other, false, bool(gh.get("direct", false)))
+			return
+	if _xr_manager.is_using_bare_hand(other) and _xr_manager.can_claim_pinch(other, self):
+		var ph := _hit_grab_bar(other)
+		if not ph.is_empty() and _xr_manager.claim_pinch(other, self):
+			_attach_second_hand(other, true, bool(ph.get("direct", false)))
+			return
 
 	_update_single_drag(delta)
 
@@ -633,11 +650,12 @@ func _update_single_drag(delta: float) -> void:
 		FaceUserScript.smooth_yaw(self, cam_face, delta, 6.0)
 
 
-func _attach_second_hand(hand: int, use_pinch: bool) -> void:
+func _attach_second_hand(hand: int, use_pinch: bool, direct: bool = false) -> void:
 	_second_hand = hand
 	_second_use_pinch = use_pinch
+	_second_direct = direct
 	var pa := _hand_or_ray_point(_dragging_hand, _direct_grab, _drag_depth)
-	var pb := _hand_or_ray_point(_second_hand, true, _drag_depth)
+	var pb := _hand_or_ray_point(_second_hand, _second_direct, _drag_depth)
 	_bimanual_start_dist = maxf(pa.distance_to(pb), 0.08)
 	_bimanual_start_angle = atan2(pa.x - pb.x, pa.z - pb.z)
 	_bimanual_start_scale = scale
@@ -647,7 +665,7 @@ func _attach_second_hand(hand: int, use_pinch: bool) -> void:
 
 func _update_bimanual() -> void:
 	var pa := _hand_or_ray_point(_dragging_hand, _direct_grab, _drag_depth)
-	var pb := _hand_or_ray_point(_second_hand, true, _drag_depth)
+	var pb := _hand_or_ray_point(_second_hand, _second_direct, _drag_depth)
 	var dist := pa.distance_to(pb)
 	if dist < 0.08:
 		return
@@ -725,3 +743,51 @@ func get_tile_titles() -> Array[String]:
 		if String(rec.get("id", "")) != ADVANCED_TOGGLE_ID:
 			out.append(String(rec.get("title", "")))
 	return out
+
+
+# --- PICO ergonomics ---------------------------------------------------------
+
+## Angular height (degrees) of a visual tile at [param scale_override]
+## (defaults to the current volume scale) at the reference distance.
+func get_tile_angular_height_deg(scale_override: float = -1.0) -> float:
+	var s: float = scale.y if scale_override < 0.0 else scale_override
+	var metrics: Dictionary = PicoErgonomicsScript.launcher_tile_metrics(
+		s, TILE_W, TILE_H, ERGONOMIC_REFERENCE_DISTANCE_M, TILE_HIT_SCALE_Y
+	)
+	return float(metrics.get("angle_h_deg", 0.0))
+
+
+## Angular height (degrees) of the (taller) tile hit area at [param scale_override].
+func get_tile_hit_angular_height_deg(scale_override: float = -1.0) -> float:
+	var s: float = scale.y if scale_override < 0.0 else scale_override
+	var metrics: Dictionary = PicoErgonomicsScript.launcher_tile_metrics(
+		s, TILE_W, TILE_H, ERGONOMIC_REFERENCE_DISTANCE_M, TILE_HIT_SCALE_Y
+	)
+	return float(metrics.get("hit_angle_h_deg", 0.0))
+
+
+## Full ergonomic snapshot for tests/telemetry: current and minimum-scale tile
+## angles plus the chassis panel FOV classification.
+func get_ergonomics_report() -> Dictionary:
+	var s: float = maxf(scale.y, 0.01)
+	var current: Dictionary = PicoErgonomicsScript.launcher_tile_metrics(
+		s, TILE_W, TILE_H, ERGONOMIC_REFERENCE_DISTANCE_M, TILE_HIT_SCALE_Y
+	)
+	var min_metrics: Dictionary = PicoErgonomicsScript.launcher_tile_metrics(
+		MIN_SCALE, TILE_W, TILE_H, ERGONOMIC_REFERENCE_DISTANCE_M, TILE_HIT_SCALE_Y
+	)
+	var panel: Dictionary = PicoErgonomicsScript.panel_metrics(
+		Vector2(_panel_width, _panel_height), ERGONOMIC_REFERENCE_DISTANCE_M
+	)
+	return {
+		"min_scale": MIN_SCALE,
+		"max_scale": MAX_SCALE,
+		"current_scale": s,
+		"reference_distance_m": ERGONOMIC_REFERENCE_DISTANCE_M,
+		"tile_hit_scale_y": TILE_HIT_SCALE_Y,
+		"current": current,
+		"min_scale_metrics": min_metrics,
+		"min_scale_visual_ok": bool(min_metrics.get("visual_ok", false)),
+		"min_scale_hit_ok": bool(min_metrics.get("hit_ok", false)),
+		"panel": panel,
+	}

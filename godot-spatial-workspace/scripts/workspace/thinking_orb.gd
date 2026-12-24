@@ -121,7 +121,8 @@ const MAX_TILT_RAD := 0.65
 const PINCH_DRAG_THRESHOLD := 0.018
 const GRIP_DRAG_DEADZONE := 0.018
 const DIRECT_GRIP_RADIUS := 0.15
-const GRAB_BAR_OFFSET_Y := -0.118
+const GRAB_BAR_OFFSET_Y := -0.155
+const GRAB_BAR_OFFSET_Z := 0.048
 const GRAB_BAR_WIDTH := 0.13
 const VOICE_MIX_RATE := 24000.0
 const VOICE_MAX_QUEUED_FRAMES := 720000
@@ -150,6 +151,13 @@ var _grab_bar_mesh: MeshInstance3D
 var _grab_bar_mat: StandardMaterial3D
 var _grab_bar_area: Area3D
 var _grab_bar_hovered := false
+var _reply_bubble: Node3D = null
+var _reply_bubble_bg: MeshInstance3D = null
+var _reply_bubble_label: Label3D = null
+var _reply_bubble_text: String = ""
+var _reply_bubble_seq: int = 0
+var _context_lbl: Label3D = null
+var _context_text: String = ""
 var _xr: XRManagerScript
 
 # Materials
@@ -160,8 +168,16 @@ var _ring_material_outer: StandardMaterial3D
 var _cloner_material: StandardMaterial3D
 var _particle_material: StandardMaterial3D
 
+# Constant spin axes (normalized once instead of every frame).
+var _inner_ring_axis := Vector3(0.5, 1.0, 0.2).normalized()
+var _outer_ring_axis := Vector3(-0.3, 0.4, 0.9).normalized()
+
 # Cloner base distribution
 var _base_dirs: Array[Vector3] = []
+var _base_bases: Array[Basis] = []
+var _last_clone_colors: Array[Color] = []
+# Last applied GrabBar look (0 drag, 1 hover, 2 idle) to skip redundant writes.
+var _grab_bar_visual_state := -1
 
 # Spring dynamics for recoil
 var _bounce_scale := 1.0
@@ -193,6 +209,8 @@ var _direct_grab := false
 var _drag_unlocked := false
 var _drag_start_point := Vector3.ZERO
 var _trigger_consumed: Array[bool] = [false, false]
+var _pending_tap_hand: int = -1
+var _pending_tap_start := Vector3.ZERO
 var _poke_consumed: Array[bool] = [false, false]
 var _voice_energy := 0.0
 var _voice_player: AudioStreamPlayer3D
@@ -303,6 +321,8 @@ func _setup_nodes() -> void:
 	_setup_particles()
 	_setup_light()
 	_setup_grab_bar()
+	_setup_reply_bubble()
+	_setup_context_label()
 	_setup_voice_player()
 
 
@@ -311,13 +331,129 @@ func _setup_grab_bar() -> void:
 	if existing != null:
 		existing.queue_free()
 	var chrome := get_surface_chrome()
-	chrome.attach(self, Vector3(0.0, GRAB_BAR_OFFSET_Y, 0.0), GRAB_BAR_WIDTH, 0.17, false, 0.0055, 0.042)
+	chrome.attach(self, Vector3(0.0, GRAB_BAR_OFFSET_Y, GRAB_BAR_OFFSET_Z), GRAB_BAR_WIDTH, 0.17, false, 0.0055, 0.042)
 	chrome.half_width = 0.085
 	_grab_bar_root = chrome.root
 	_grab_bar_root.name = "GrabBar"
 	_grab_bar_mesh = chrome.grab_bar_mesh
 	_grab_bar_mat = chrome.grab_bar_mat
 	_grab_bar_area = chrome.grab_bar_area
+	_grab_bar_visual_state = -1
+
+
+func _setup_reply_bubble() -> void:
+	if _reply_bubble != null and is_instance_valid(_reply_bubble):
+		return
+	_reply_bubble = Node3D.new()
+	_reply_bubble.name = "ReplyBubble"
+	_reply_bubble.position = Vector3(0.165, 0.015, 0.025)
+	_reply_bubble.visible = false
+	add_child(_reply_bubble)
+
+	_reply_bubble_bg = MeshInstance3D.new()
+	_reply_bubble_bg.name = "BubbleBg"
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.12, 0.056)
+	_reply_bubble_bg.mesh = quad
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = Color(0.047, 0.039, 0.055, 0.94)
+	_reply_bubble_bg.material_override = mat
+	_reply_bubble_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_reply_bubble.add_child(_reply_bubble_bg)
+
+	_reply_bubble_label = Label3D.new()
+	_reply_bubble_label.name = "BubbleLabel"
+	_reply_bubble_label.text = ""
+	_reply_bubble_label.font_size = 38
+	_reply_bubble_label.pixel_size = 0.00075
+	_reply_bubble_label.modulate = Color(0.95, 0.94, 0.96, 1.0)
+	_reply_bubble_label.outline_size = 3
+	_reply_bubble_label.outline_modulate = Color(0.04, 0.03, 0.05, 0.85)
+	_reply_bubble_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reply_bubble_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_reply_bubble_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_reply_bubble_label.position = Vector3(0.0, 0.0, 0.004)
+	_reply_bubble_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_reply_bubble.add_child(_reply_bubble_label)
+
+
+func show_reply_bubble(text: String = "Dale", duration_sec: float = 3.2) -> void:
+	_setup_reply_bubble()
+	var clean := text.strip_edges()
+	if clean.is_empty():
+		hide_reply_bubble()
+		return
+	_reply_bubble_seq += 1
+	var my_seq := _reply_bubble_seq
+	_reply_bubble_text = clean
+	if _reply_bubble_label != null:
+		_reply_bubble_label.text = clean
+	if _reply_bubble_bg != null and _reply_bubble_bg.mesh is QuadMesh:
+		var w := clampf(0.068 + float(clean.length()) * 0.014, 0.115, 0.34)
+		(_reply_bubble_bg.mesh as QuadMesh).size = Vector2(w, 0.056)
+	if _reply_bubble != null:
+		_reply_bubble.visible = true
+		_reply_bubble.scale = Vector3.ONE * 0.85
+		if is_inside_tree():
+			var tw := create_tween()
+			tw.set_trans(Tween.TRANS_BACK)
+			tw.set_ease(Tween.EASE_OUT)
+			tw.tween_property(_reply_bubble, "scale", Vector3.ONE, 0.18)
+			if duration_sec > 0.0:
+				get_tree().create_timer(duration_sec).timeout.connect(func() -> void:
+					if is_instance_valid(self) and _reply_bubble_seq == my_seq:
+						hide_reply_bubble()
+				)
+		else:
+			_reply_bubble.scale = Vector3.ONE
+
+
+func hide_reply_bubble() -> void:
+	_reply_bubble_text = ""
+	if _reply_bubble != null and is_instance_valid(_reply_bubble):
+		_reply_bubble.visible = false
+
+
+func get_reply_bubble_text() -> String:
+	return _reply_bubble_text
+
+
+func _setup_context_label() -> void:
+	if _context_lbl != null and is_instance_valid(_context_lbl):
+		return
+	_context_lbl = Label3D.new()
+	_context_lbl.name = "ContextLabel"
+	_context_lbl.text = ""
+	_context_lbl.font_size = 22
+	_context_lbl.pixel_size = 0.00045
+	_context_lbl.modulate = Color(0.82, 0.90, 0.98, 0.86)
+	_context_lbl.outline_size = 5
+	_context_lbl.outline_modulate = Color(0.03, 0.04, 0.07, 0.82)
+	_context_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_context_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_context_lbl.position = Vector3(0.0, 0.185, 0.02)
+	_context_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_context_lbl.visible = false
+	add_child(_context_lbl)
+
+
+## Shows the active project/selection context above the Orb. Empty hides it.
+func set_context_text(text: String) -> void:
+	_setup_context_label()
+	_context_text = text.strip_edges()
+	if _context_text.length() > 64:
+		_context_text = _context_text.substr(0, 61) + "..."
+	if _context_lbl != null:
+		_context_lbl.text = _context_text
+		_context_lbl.visible = not _context_text.is_empty()
+
+
+func get_context_text() -> String:
+	return _context_text
 
 
 func _setup_voice_player() -> void:
@@ -430,6 +566,8 @@ func _setup_fibonacci_cloner() -> void:
 	mm.mesh = capsule
 
 	_base_dirs.clear()
+	_base_bases.clear()
+	_last_clone_colors.clear()
 	var phi := (1.0 + sqrt(5.0)) / 2.0
 	var golden_angle := 2.0 * PI * (1.0 - 1.0 / phi)
 
@@ -443,9 +581,11 @@ func _setup_fibonacci_cloner() -> void:
 		_base_dirs.append(dir)
 
 		var basis := _basis_from_up(dir)
+		_base_bases.append(basis)
 		var t := Transform3D(basis, dir * BASE_CLONE_RADIUS)
 		mm.set_instance_transform(i, t)
 		mm.set_instance_color(i, _target_color)
+		_last_clone_colors.append(_target_color)
 
 	_cloner.multimesh = mm
 
@@ -554,10 +694,13 @@ func _setup_materials() -> void:
 func _process(delta: float) -> void:
 	if not is_inside_tree():
 		return
+	# Audio drains and the recoil spring settle even while hidden so playback and
+	# state transitions stay coherent; visuals/interaction are skipped.
 	_pump_voice_playback(delta)
 	_update_physics_spring(delta)
 	if not is_visible_in_tree():
-		_cancel_orb_drag()
+		if _dragging:
+			_cancel_orb_drag()
 		return
 	_update_proximity_and_pointer()
 	_update_visuals(delta)
@@ -567,6 +710,10 @@ func _process(delta: float) -> void:
 
 
 func _update_physics_spring(delta: float) -> void:
+	if absf(_bounce_scale - 1.0) < 0.0001 and absf(_bounce_velocity) < 0.0001:
+		_bounce_scale = 1.0
+		_bounce_velocity = 0.0
+		return
 	var force := -_bounce_spring * (_bounce_scale - 1.0) - _bounce_damping * _bounce_velocity
 	_bounce_velocity += force * delta
 	_bounce_scale += _bounce_velocity * delta
@@ -577,7 +724,7 @@ func _update_proximity_and_pointer() -> void:
 	var pointer_world := global_position + Vector3.FORWARD
 
 	if _xr != null:
-		for hand: int in [0, 1]:
+		for hand in 2:
 			if not _xr.is_controller_active(hand):
 				continue
 			if _xr.is_using_bare_hand(hand):
@@ -645,7 +792,8 @@ func _update_visuals(delta: float) -> void:
 		var q_cur := _visuals.basis.get_rotation_quaternion()
 		var q_target := target_basis.get_rotation_quaternion()
 		_visuals.basis = Basis(q_cur.slerp(q_target, minf(delta * 5.0, 1.0)))
-	else:
+	elif not _visuals.basis.is_equal_approx(Basis.IDENTITY):
+		# Skip the write once the idle slerp has converged back to rest.
 		var q_cur := _visuals.basis.get_rotation_quaternion()
 		_visuals.basis = Basis(q_cur.slerp(Quaternion.IDENTITY, minf(delta * 3.0, 1.0)))
 
@@ -657,40 +805,59 @@ func _update_visuals(delta: float) -> void:
 		_projected_rings.scale = Vector3.ONE * breathe * _bounce_scale
 
 	if _inner_ring != null:
-		_inner_ring.rotate_object_local(Vector3(0.5, 1.0, 0.2).normalized(), delta * (0.7 + _proximity * 1.5))
+		_inner_ring.rotate_object_local(_inner_ring_axis, delta * (0.7 + _proximity * 1.5))
 	if _outer_ring != null:
-		_outer_ring.rotate_object_local(Vector3(-0.3, 0.4, 0.9).normalized(), delta * (0.5 + _proximity * 1.2))
+		_outer_ring.rotate_object_local(_outer_ring_axis, delta * (0.5 + _proximity * 1.2))
 
-	# 3. Understated pearl/frosted-glass material modulation
+	# 3. Understated pearl/frosted-glass material modulation. Material writes go
+	# through change-guarded setters: a write re-uploads the material to the
+	# RenderingServer, while the colors only change on state transitions.
 	if _core != null:
 		_core.scale = Vector3.ONE * breathe * _bounce_scale
-	if _core_material != null:
-		_core_material.albedo_color = Color(_target_color.r, _target_color.g, _target_color.b, 0.82)
-		_core_material.emission = _target_color
-		_core_material.emission_energy_multiplier = 0.24 + _proximity * 0.12 + _voice_energy * 0.22
+	_set_material_albedo(_core_material, Color(_target_color.r, _target_color.g, _target_color.b, 0.82))
+	_set_material_emission(_core_material, _target_color)
+	_set_material_emission_energy(_core_material, 0.24 + _proximity * 0.12 + _voice_energy * 0.22)
 
 	if _light != null:
-		_light.light_color = _light.light_color.lerp(_target_color, clampf(delta * 4.0, 0.0, 1.0))
-		_light.light_energy = (_target_energy * 0.5 + _voice_energy * 0.8) * (0.9 + _proximity * 0.4)
+		var target_light_color := _light.light_color.lerp(_target_color, clampf(delta * 4.0, 0.0, 1.0))
+		if not _light.light_color.is_equal_approx(target_light_color):
+			_light.light_color = target_light_color
+		var target_light_energy := (_target_energy * 0.5 + _voice_energy * 0.8) * (0.9 + _proximity * 0.4)
+		if not is_equal_approx(_light.light_energy, target_light_energy):
+			_light.light_energy = target_light_energy
 
-	if _ring_contour_material != null:
-		_ring_contour_material.albedo_color = Color(_target_rim.r, _target_rim.g, _target_rim.b, 0.34)
-		_ring_contour_material.emission = _target_color
-		_ring_contour_material.emission_energy_multiplier = 0.10 + _proximity * 0.08 + _voice_energy * 0.12
-	if _ring_material_inner != null:
-		_ring_material_inner.albedo_color = Color(_target_color.r, _target_color.g, _target_color.b, 0.68)
-		_ring_material_inner.emission = _target_color
-		_ring_material_inner.emission_energy_multiplier = 0.12 + _proximity * 0.10
-	if _ring_material_outer != null:
-		_ring_material_outer.albedo_color = Color(_target_rim.r, _target_rim.g, _target_rim.b, 0.52)
-		_ring_material_outer.emission = _target_color
-		_ring_material_outer.emission_energy_multiplier = 0.08 + _proximity * 0.08
-	if _cloner_material != null:
-		_cloner_material.emission_energy_multiplier = 0.14 + _proximity * 0.10 + _voice_energy * 0.12
+	_set_material_albedo(_ring_contour_material, Color(_target_rim.r, _target_rim.g, _target_rim.b, 0.34))
+	_set_material_emission(_ring_contour_material, _target_color)
+	_set_material_emission_energy(_ring_contour_material, 0.10 + _proximity * 0.08 + _voice_energy * 0.12)
+	_set_material_albedo(_ring_material_inner, Color(_target_color.r, _target_color.g, _target_color.b, 0.68))
+	_set_material_emission(_ring_material_inner, _target_color)
+	_set_material_emission_energy(_ring_material_inner, 0.12 + _proximity * 0.10)
+	_set_material_albedo(_ring_material_outer, Color(_target_rim.r, _target_rim.g, _target_rim.b, 0.52))
+	_set_material_emission(_ring_material_outer, _target_color)
+	_set_material_emission_energy(_ring_material_outer, 0.08 + _proximity * 0.08)
+	_set_material_emission_energy(_cloner_material, 0.14 + _proximity * 0.10 + _voice_energy * 0.12)
+
+
+## Change-guarded material writes for the per-frame orb modulation.
+func _set_material_albedo(mat: StandardMaterial3D, color: Color) -> void:
+	if mat != null and mat.albedo_color != color:
+		mat.albedo_color = color
+
+
+func _set_material_emission(mat: StandardMaterial3D, color: Color) -> void:
+	if mat != null and mat.emission != color:
+		mat.emission = color
+
+
+func _set_material_emission_energy(mat: StandardMaterial3D, energy: float) -> void:
+	if mat != null and not is_equal_approx(mat.emission_energy_multiplier, energy):
+		mat.emission_energy_multiplier = energy
 
 
 func _update_cloner(delta: float) -> void:
 	if _cloner == null or _cloner.multimesh == null:
+		return
+	if _base_dirs.size() < CLONE_COUNT or _base_bases.size() < CLONE_COUNT or _last_clone_colors.size() < CLONE_COUNT:
 		return
 
 	var mm := _cloner.multimesh
@@ -698,10 +865,11 @@ func _update_cloner(delta: float) -> void:
 	var breathe_wave := sin(_pulse * 2.8) * 0.003 * pulse_amp
 	var voice_swell := _voice_energy * 0.024
 	var total_spread := _target_spread * (1.0 + _proximity * 0.5)
+	var harmonic_amp := (0.0035 + _voice_energy * 0.008) * pulse_amp
 
-	for i in range(CLONE_COUNT):
-		var dir := _base_dirs[i]
-		var harmonic := sin(_pulse * 2.2 + float(i) * 0.4) * (0.0035 + _voice_energy * 0.008) * pulse_amp
+	for i in CLONE_COUNT:
+		var dir: Vector3 = _base_dirs[i]
+		var harmonic := sin(_pulse * 2.2 + float(i) * 0.4) * harmonic_amp
 
 		# Localized distance bloom from the pointer
 		var base_pos := dir * BASE_CLONE_RADIUS
@@ -713,13 +881,14 @@ func _update_cloner(delta: float) -> void:
 		var scale_rad := (1.0 + infl * 0.6 + _voice_energy * 0.7) * _bounce_scale
 		var scale_len := (1.0 + infl * 1.3 + _voice_energy * 1.4) * _bounce_scale
 
-		var basis := _basis_from_up(dir)
-		basis = basis.scaled(Vector3(scale_rad, scale_len, scale_rad))
-		var xform := Transform3D(basis, dir * r)
-		mm.set_instance_transform(i, xform)
+		# Base orientation is fixed per clone; only the non-uniform scale varies.
+		var basis: Basis = _base_bases[i].scaled(Vector3(scale_rad, scale_len, scale_rad))
+		mm.set_instance_transform(i, Transform3D(basis, dir * r))
 
 		var clone_color := _target_color.lerp(_target_rim, clampf(infl * 0.8 + _voice_energy * 0.6, 0.0, 1.0))
-		mm.set_instance_color(i, clone_color)
+		if clone_color != _last_clone_colors[i]:
+			_last_clone_colors[i] = clone_color
+			mm.set_instance_color(i, clone_color)
 
 
 func _basis_from_up(up_dir: Vector3) -> Basis:
@@ -765,6 +934,27 @@ func _trigger_voice(tree: SceneTree) -> void:
 	SpatialAudioScript.play_chime(tree, global_position)
 
 
+## Applies the GrabBar look for the current interaction state. The state only
+## changes on hover/drag transitions, so repeated identical writes are skipped.
+func _update_grab_bar_visual() -> void:
+	if _grab_bar_mat == null or _grab_bar_mesh == null:
+		return
+	var next_state: int = 0 if _dragging else (1 if _grab_bar_hovered else 2)
+	if next_state == _grab_bar_visual_state:
+		return
+	_grab_bar_visual_state = next_state
+	match next_state:
+		0:
+			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
+			_grab_bar_mesh.scale = Vector3(1.08, 1.15, 1.15)
+		1:
+			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.88)
+			_grab_bar_mesh.scale = Vector3(1.05, 1.10, 1.10)
+		_:
+			_grab_bar_mat.albedo_color = Color(0.9490, 0.9412, 0.9608, 0.56)
+			_grab_bar_mesh.scale = Vector3.ONE
+
+
 func _update_grab_bar_facing(delta: float) -> void:
 	if _grab_bar_root == null or not is_inside_tree():
 		return
@@ -780,7 +970,7 @@ func _update_grab_bar_facing(delta: float) -> void:
 
 
 func _hit_on_grab_bar(hand: int) -> Dictionary:
-	return get_surface_chrome().hit_grab_bar(_xr, hand, self, false, 0.010, 0.036, 0.045)
+	return get_surface_chrome().hit_grab_bar(_xr, hand, self, false, 0.032, 0.055, 0.070)
 
 
 func _begin_orb_drag(hand: int, hit_pos: Vector3, direct: bool, via_pinch: bool, tree: SceneTree) -> void:
@@ -822,36 +1012,37 @@ func _handle_interaction(delta: float = 0.016) -> void:
 	if tree == null:
 		return
 
+	# Per-frame cache: hand blocking and GrabBar hits are queried by several
+	# interaction passes below and cannot change within one frame.
+	var blocked: Array[bool] = [false, false]
+	var bar_hits: Array[Dictionary] = [{}, {}]
+	if not _dragging:
+		for hand in 2:
+			blocked[hand] = _hand_blocked(hand)
+			if not blocked[hand]:
+				bar_hits[hand] = _hit_on_grab_bar(hand)
+
 	# Refresh GrabBar hover feedback
 	_grab_bar_hovered = false
 	if not _dragging:
-		for hand: int in [0, 1]:
-			if not _hand_blocked(hand) and not _hit_on_grab_bar(hand).is_empty():
+		for hand in 2:
+			if not blocked[hand] and not bar_hits[hand].is_empty():
 				_grab_bar_hovered = true
 				break
-	if _grab_bar_mat != null and _grab_bar_mesh != null:
-		if _dragging:
-			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
-			_grab_bar_mesh.scale = Vector3(1.08, 1.15, 1.15)
-		elif _grab_bar_hovered:
-			_grab_bar_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.88)
-			_grab_bar_mesh.scale = Vector3(1.05, 1.10, 1.10)
-		else:
-			_grab_bar_mat.albedo_color = Color(0.95, 0.96, 0.98, 0.56)
-			_grab_bar_mesh.scale = Vector3.ONE
+	_update_grab_bar_visual()
 
 	# 1. Direct finger poke on the Orb sphere is disabled: tapping the orb with
 	# a finger no longer fires voice. Use the armed pointer + pinch instead.
 
 	# 2. GrabBar drag (pinch or grip from any distance, bare hand or controller)
 	if not _dragging:
-		for hand: int in [0, 1]:
-			if _hand_blocked(hand):
+		for hand in 2:
+			if blocked[hand]:
 				continue
 			var can_pinch := _xr.can_claim_pinch_press(hand, self)
 			var can_grip := _xr.can_claim_grip_press(hand, self)
 			if can_pinch or can_grip:
-				var bar_hit := _hit_on_grab_bar(hand)
+				var bar_hit: Dictionary = bar_hits[hand]
 				if not bar_hit.is_empty():
 					if can_pinch and _xr.claim_pinch(hand, self):
 						_begin_orb_drag(hand, bar_hit["position"] as Vector3, bool(bar_hit.get("direct", false)), true, tree)
@@ -860,30 +1051,50 @@ func _handle_interaction(delta: float = 0.016) -> void:
 						_begin_orb_drag(hand, bar_hit["position"] as Vector3, bool(bar_hit.get("direct", false)), false, tree)
 						return
 
-	# 3. Pointer pinch on the orb sphere (bare hand must have the pointing pointer armed).
+	# 3. Pointer pinch on the orb sphere (armed ray OR near-field intentional pinch-tap).
 	if not _dragging:
-		for hand: int in [0, 1]:
-			if _hand_blocked(hand):
+		if _pending_tap_hand >= 0:
+			var tap_h: int = _pending_tap_hand
+			var near_now: Dictionary = _near_orb_hit(tap_h, DIRECT_GRIP_RADIUS + 0.04)
+			var cur_pos: Vector3 = near_now.get("position", _pending_tap_start) as Vector3
+			if cur_pos.distance_to(_pending_tap_start) >= PINCH_DRAG_THRESHOLD:
+				_pending_tap_hand = -1
+			elif not _xr.is_trigger_pressed(tap_h):
+				_pending_tap_hand = -1
+				_trigger_consumed[tap_h] = false
+				_trigger_voice(tree)
+				return
+		for hand in 2:
+			if blocked[hand]:
 				continue
 			var armed: bool = true
 			if _xr.is_using_bare_hand(hand) and _xr.has_method("is_hand_pointer_armed"):
 				armed = bool(_xr.call("is_hand_pointer_armed", hand))
-			if armed and _xr.is_trigger_just_pressed(hand):
+			if _xr.is_trigger_just_pressed(hand):
 				if _trigger_consumed[hand]:
 					continue
-				if not _hit_on_grab_bar(hand).is_empty():
+				if not bar_hits[hand].is_empty():
 					continue
-				var hit := _raycast_hit(hand)
-				if not hit.is_empty():
-					_trigger_consumed[hand] = true
-					_trigger_voice(tree)
+				if armed:
+					var hit := _raycast_hit(hand)
+					if not hit.is_empty():
+						_trigger_consumed[hand] = true
+						_pending_tap_hand = -1
+						_trigger_voice(tree)
+						continue
+				if _xr.is_using_bare_hand(hand):
+					var near_hit := _near_orb_hit(hand, DIRECT_GRIP_RADIUS)
+					if not near_hit.is_empty():
+						_pending_tap_hand = hand
+						_pending_tap_start = near_hit["position"] as Vector3
+						_trigger_consumed[hand] = true
 			elif not _xr.is_trigger_pressed(hand):
 				_trigger_consumed[hand] = false
 
 	# 4. Close-range direct fist grip fallback on the orb sphere (<= 0.15 m)
 	if not _dragging:
-		for hand: int in [0, 1]:
-			if _hand_blocked(hand):
+		for hand in 2:
+			if blocked[hand]:
 				continue
 			if _xr.can_claim_grip_press(hand, self):
 				var hit := _near_orb_hit(hand, DIRECT_GRIP_RADIUS)

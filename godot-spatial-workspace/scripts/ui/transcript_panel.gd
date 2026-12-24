@@ -114,6 +114,9 @@ var _eq_bars: Array[ColorRect] = []
 var _time := 0.0
 var _is_speaking := false
 var _current_mic_volume := 0.0
+var _eq_continuous_active: bool = false
+var _eq_bars_at_rest: bool = true
+var _host_panel: Node = null
 var _model_http: HTTPRequest
 var _settings_mgr: RefCounted = null
 var _ai_settings_nodes: Array[Control] = []
@@ -153,6 +156,43 @@ func _ready() -> void:
 		"Dos manos: escalar y rotar · se congela si se superponen",
 		"Palma izq/der: menús rápidos y Sensores PICO 4 Ultra",
 	])
+
+
+func _get_host_panel() -> Node:
+	if _host_panel != null and is_instance_valid(_host_panel):
+		return _host_panel
+	_host_panel = null
+	var node := get_parent()
+	while node != null:
+		if node.has_method("set_continuous_panel_render"):
+			_host_panel = node
+			return _host_panel
+		node = node.get_parent()
+	return null
+
+
+func _update_eq_continuous(active: bool) -> void:
+	if _eq_continuous_active == active:
+		return
+	if active:
+		var host := _get_host_panel()
+		if host == null:
+			return
+		_eq_continuous_active = true
+		host.call("set_continuous_panel_render", true)
+	else:
+		_eq_continuous_active = false
+		var host := _get_host_panel()
+		if host != null:
+			host.call("set_continuous_panel_render", false)
+
+
+func _request_host_redraw() -> void:
+	if not is_visible_in_tree():
+		return
+	var host := _get_host_panel()
+	if host != null and host.has_method("request_panel_redraw"):
+		host.call("request_panel_redraw")
 
 
 func _setup_audio_capture() -> void:
@@ -232,18 +272,30 @@ func _prevent_virtual_keyboard_hijack() -> void:
 
 
 func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		if _eq_continuous_active:
+			_update_eq_continuous(false)
+		return
 	_time += delta
 	var target_volume := _current_mic_volume if _mic_active else 0.0
-	var speed := 14.0 if _is_speaking else 8.0
-
-	for i in range(_eq_bars.size()):
-		var harmonic := absf(sin(_time * speed + float(i) * 1.2))
-		var height := 4.0 + (target_volume * 22.0) + (harmonic * 6.0 if _is_speaking else 0.0)
-		_eq_bars[i].custom_minimum_size.y = clampf(height, 4.0, 26.0)
-		if target_volume > 0.05 or _is_speaking:
+	var active_audio: bool = _is_speaking or target_volume > 0.05
+	if active_audio != _eq_continuous_active:
+		_update_eq_continuous(active_audio)
+	if active_audio:
+		_eq_bars_at_rest = false
+		var speed := 14.0 if _is_speaking else 8.0
+		for i in range(_eq_bars.size()):
+			var harmonic := absf(sin(_time * speed + float(i) * 1.2))
+			var height := 4.0 + (target_volume * 22.0) + (harmonic * 6.0 if _is_speaking else 0.0)
+			_eq_bars[i].custom_minimum_size.y = clampf(height, 4.0, 26.0)
 			_eq_bars[i].color = Color(1.0, 1.0, 1.0, 0.96)
-		else:
-			_eq_bars[i].color = Color(0.80, 0.84, 0.90, 0.80)
+		return
+	if _eq_bars_at_rest:
+		return
+	_eq_bars_at_rest = true
+	for i in range(_eq_bars.size()):
+		_eq_bars[i].custom_minimum_size.y = 4.0
+		_eq_bars[i].color = Color(0.80, 0.84, 0.90, 0.80)
 
 
 func _on_mic_volume_updated(volume: float) -> void:
@@ -324,6 +376,7 @@ func _on_gpt_live_connection_changed(connected: bool, status_text: String) -> vo
 	orb_state_changed.emit(1 if connected else 0)
 	live_connection_changed.emit(connected)
 	_on_message_logged("GPT-LIVE", status_text, "#cbd5e1" if connected else "#94a3b8")
+	_request_host_redraw()
 
 
 func _on_gpt_live_speech_started() -> void:
@@ -332,12 +385,14 @@ func _on_gpt_live_speech_started() -> void:
 	orb_state_changed.emit(1)
 	if _orb_state_label != null:
 		_orb_state_label.text = "Escuchando"
+	_request_host_redraw()
 
 
 func _on_gpt_live_speech_stopped() -> void:
 	orb_state_changed.emit(2)
 	if _orb_state_label != null:
 		_orb_state_label.text = "Pensando"
+	_request_host_redraw()
 
 
 func _on_gpt_live_audio_delta(pcm16_24khz: PackedByteArray) -> void:
@@ -346,6 +401,7 @@ func _on_gpt_live_audio_delta(pcm16_24khz: PackedByteArray) -> void:
 	if _orb_state_label != null:
 		_orb_state_label.text = "Hablando"
 	live_audio_delta_received.emit(pcm16_24khz)
+	_request_host_redraw()
 
 
 func _on_gpt_live_user_transcript(text: String) -> void:
@@ -360,6 +416,7 @@ func _on_gpt_live_assistant_turn_finished(full_text: String) -> void:
 	orb_state_changed.emit(1 if live_on else 0)
 	if _orb_state_label != null:
 		_orb_state_label.text = "Conectado" if live_on else "Listo"
+	_request_host_redraw()
 
 
 func _on_gpt_live_tool_call(call_id: String, tool_name: String, arguments: Dictionary) -> void:
@@ -554,6 +611,7 @@ func _refresh_all_ui() -> void:
 		_api_key_edit.text = _model_manager.api_key
 
 	_rebuild_model_chips()
+	_request_host_redraw()
 
 
 func _rebuild_model_chips() -> void:
@@ -704,6 +762,7 @@ func _on_orchestrator_state_changed(_new_state: int, state_name: String) -> void
 			_orchestrator.State.SPEAKING:
 				_start_button.text = "Hablando…"
 				_start_button.modulate = Color(1.0, 1.0, 1.0)
+	_request_host_redraw()
 
 
 func _on_message_logged(speaker: String, text: String, color_hex: String) -> void:
@@ -711,6 +770,7 @@ func _on_message_logged(speaker: String, text: String, color_hex: String) -> voi
 		return
 	var time := Time.get_time_string_from_system()
 	_transcript_label.append_text("[color=#64748b][%s][/color] [color=%s][b]%s:[/b][/color] %s\n" % [time, color_hex, speaker, text])
+	_request_host_redraw()
 
 
 func toggle_settings_view() -> void:
@@ -730,6 +790,7 @@ func show_settings(show: bool, tab: String = "") -> void:
 		_settings_toggle_btn.text = "Volver" if show else "Ajustes"
 	if show:
 		_refresh_xr_settings_ui()
+	_request_host_redraw()
 
 
 func _setup_xr_settings_ui() -> void:
@@ -1073,6 +1134,7 @@ func _refresh_live_json_ui() -> void:
 			hist_arr.size(),
 		]
 	_live_json_preview.text = mgr.get_live_json_string(true)
+	_request_host_redraw()
 
 
 func _refresh_xr_settings_ui() -> void:
@@ -1095,6 +1157,7 @@ func _refresh_xr_settings_ui() -> void:
 			(ctrl_var as Button).text = mgr.format_value(k)
 		elif ctrl_var is Label:
 			(ctrl_var as Label).text = mgr.format_value(k)
+	_request_host_redraw()
 
 
 func get_audio_capture() -> AudioCaptureServiceScript:
@@ -1107,11 +1170,13 @@ func set_transcript(lines: Array) -> void:
 	_transcript_label.clear()
 	for line in lines:
 		_transcript_label.append_text("• %s\n" % str(line))
+	_request_host_redraw()
 
 
 func append_log(text: String) -> void:
 	if _transcript_label != null:
 		_transcript_label.append_text("  %s\n" % text)
+		_request_host_redraw()
 
 
 func get_orchestrator() -> RealtimeOrchestratorScript:
@@ -1161,6 +1226,7 @@ func _update_mic_button_visual() -> void:
 	_voice_mic_btn.set_pressed_no_signal(_mic_active)
 	_voice_mic_btn.text = "Mic" if _mic_active else "Mic off"
 	_voice_mic_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if _mic_active else MIC_MUTED_TINT
+	_request_host_redraw()
 
 
 ## Binds an optional STT client node (e.g. SpatialSttClient). Supported request
@@ -1252,14 +1318,15 @@ func _on_stt_client_result(payload: Variant = "") -> void:
 
 
 func _on_stt_client_failed(message: Variant = "") -> void:
-	_finish_stt_status()
 	var msg: String = str(message).strip_edges()
+	if msg == "busy":
+		# A transcription is already in flight; let its eventual result settle.
+		return
+	_finish_stt_status()
 	if msg.is_empty() or msg == "<null>":
 		msg = "no se pudo transcribir el audio"
 	elif msg == "empty_audio":
 		msg = "no se capturó audio del micrófono"
-	elif msg == "busy":
-		msg = "ya hay una transcripción en curso"
 	_on_message_logged("STT", "Error de transcripción: %s" % msg, "#94a3b8")
 
 
@@ -1270,6 +1337,7 @@ func _begin_stt_transcribing() -> void:
 	if _pipeline_breadcrumb != null:
 		_pipeline_breadcrumb.text = "Transcribiendo..."
 	_on_message_logged("STT", "Transcribiendo...", "#94a3b8")
+	_request_host_redraw()
 
 
 func _finish_stt_status() -> void:
@@ -1279,6 +1347,7 @@ func _finish_stt_status() -> void:
 	var live_on: bool = _gpt_live != null and _gpt_live.is_live_connected()
 	if _orb_state_label != null:
 		_orb_state_label.text = "Conectado" if live_on else "Listo"
+	_request_host_redraw()
 
 
 func _show_stt_fallback_notice() -> void:
@@ -1288,6 +1357,7 @@ func _show_stt_fallback_notice() -> void:
 	if _orb_state_label != null:
 		_orb_state_label.text = "Listo"
 	_on_message_logged("STT", "Transcripción no disponible: no hay cliente STT vinculado", "#94a3b8")
+	_request_host_redraw()
 
 
 func _consume_stt_wav_bytes() -> PackedByteArray:

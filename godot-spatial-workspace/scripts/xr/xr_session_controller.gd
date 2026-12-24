@@ -13,6 +13,9 @@ const PCVR_CHROMA_PRESETS := {
 	"blue": Color(0.0, 0.0, 1.0, 1.0),
 }
 const PCVR_CHROMA_ORDER := ["green", "black", "blue"]
+## PICO's own launcher (VRShell2) requests 72 Hz: a 13.89 ms budget that
+## aligns with the passthrough compositor and cuts GPU pressure 20 % vs 90 Hz.
+const DEFAULT_ANDROID_REFRESH_RATE := 72.0
 
 
 func detect_runtime(mgr: Node) -> int:
@@ -55,6 +58,7 @@ func start_session(mgr: Node) -> bool:
 				mgr.call_deferred("_setup_spatial_environment", true)
 			return false
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	_configure_xr_display(mgr)
 	mgr.get_viewport().use_xr = true
 	mgr._collect_controllers()
 	mgr._setup_hand_visuals()
@@ -75,6 +79,51 @@ func start_session(mgr: Node) -> bool:
 	])
 	mgr.session_started.emit(mgr.runtime)
 	return true
+
+
+## Applies display refresh rate and logs foveation/render-scale state as soon
+## as the OpenXR session is initialized. Every call is feature-gated so runtimes
+## without XR_FB_display_refresh_rate simply keep their default rate.
+func _configure_xr_display(mgr: Node) -> void:
+	var iface: XRInterface = mgr.xr_interface
+	if iface == null or not iface.has_method("set_display_refresh_rate"):
+		return
+	var env_rate := OS.get_environment("SPATIAL_XR_REFRESH_RATE").strip_edges()
+	var target_rate := 0.0
+	if not env_rate.is_empty():
+		target_rate = float(env_rate)
+	elif OS.get_name() == "Android":
+		target_rate = DEFAULT_ANDROID_REFRESH_RATE
+	var available: Array[float] = []
+	if iface.has_method("get_available_display_refresh_rates"):
+		var rates_v: Variant = iface.call("get_available_display_refresh_rates")
+		if rates_v is Array or rates_v is PackedFloat32Array or rates_v is PackedFloat64Array:
+			for rate_v in rates_v:
+				available.append(float(rate_v))
+	var requested := false
+	var rate_ok := available.is_empty()
+	for available_rate in available:
+		if absf(available_rate - target_rate) < 0.5:
+			rate_ok = true
+			break
+	if target_rate > 0.0 and rate_ok:
+		iface.call("set_display_refresh_rate", target_rate)
+		requested = true
+	var current_rate: Variant = iface.call("get_display_refresh_rate") if iface.has_method("get_display_refresh_rate") else "?"
+	var fov_supported: Variant = iface.call("is_foveation_supported") if iface.has_method("is_foveation_supported") else "?"
+	var fov_level: Variant = iface.call("get_foveation_level") if iface.has_method("get_foveation_level") else "?"
+	var fov_dynamic: Variant = iface.call("get_foveation_dynamic") if iface.has_method("get_foveation_dynamic") else "?"
+	var render_scale: Variant = iface.call("get_render_target_size_multiplier") if iface.has_method("get_render_target_size_multiplier") else "?"
+	print("XR_DISPLAY: rate=%s requested=%s target=%.0f available=%s | foveation_supported=%s level=%s dynamic=%s render_scale=%s" % [
+		str(current_rate),
+		str(requested),
+		target_rate,
+		str(available),
+		str(fov_supported),
+		str(fov_level),
+		str(fov_dynamic),
+		str(render_scale),
+	])
 
 
 func stop_session(mgr: Node) -> void:

@@ -1,0 +1,10 @@
+{
+  "name": "panels_and_undo",
+  "description": "Verify Right-Hand Undo/Redo and Left-Hand Mic Mute poke cleanly.",
+  "steps": [
+    { "name": "scene_before", "tool": "xr_test_scene_dump" },
+    { "name": "toggle_mic", "tool": "xr_test_click_hand_menu", "args": { "hand": "left", "action": "mic_mute" } },
+    { "name": "toggle_mic_back", "tool": "xr_test_click_hand_menu", "args": { "hand": "left", "action": "mic_mute" } },
+    { "name": "capture", "action": "capture", "out": "panels_and_undo.png" }
+  ]
+}

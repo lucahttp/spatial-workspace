@@ -728,6 +728,7 @@ func _run_checks() -> void:
 			_assert(not bool(gmenu.call("is_menu_open")) and g_col.collision_layer == 0, "Force-closed HandGaugeMenu3D must close and disable collider")
 
 			# Sensor Lab access on demand (no radial dials on right hand)
+			_assert(coord.get("_sensor_lab_panel") == null, "Launcher/state polling must not eagerly create Sensor Lab")
 			var lab_panel: Node3D = coord.call("get_sensor_lab_panel") as Node3D
 			_assert(lab_panel != null and is_instance_valid(lab_panel), "Workspace must create SensorLabPanel3D on demand")
 			if lab_panel != null:
@@ -739,9 +740,15 @@ func _run_checks() -> void:
 					_assert(lab_grab_bar.collision_layer == 0, "Closed Sensor Lab GrabBarCollider must have collision_layer=0")
 				var lab_col: Area3D = lab_panel.get_node_or_null("SensorLabCollider") as Area3D
 				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must have collision_layer=0")
-				gmenu.call("request_sensor_lab")
+				var sensor_btn: Button = gmenu.call("get_sensor_lab_button") as Button
+				_assert(sensor_btn != null and sensor_btn.text.contains("Sensor Lab"), "Right hand dock must expose a labeled Sensor Lab button")
+				if sensor_btn != null:
+					sensor_btn.emit_signal("pressed")
+				else:
+					gmenu.call("request_sensor_lab")
 				await process_frame
-				_assert(bool(lab_panel.call("is_panel_open")), "HandGaugeMenu3D Sensors button must open Sensor Lab")
+				_assert(bool(lab_panel.call("is_panel_open")), "HandGaugeMenu3D Sensor Lab button must open Sensor Lab")
+				_assert(bool(coord.call("is_sensor_lab_open")), "Workspace reports Sensor Lab open for hand-menu state sync")
 				_assert(lab_col != null and lab_col.collision_layer == 2, "Open Sensor Lab collider must have collision_layer=2")
 				if lab_grab_bar != null:
 					_assert(lab_grab_bar.collision_layer == 2, "Open Sensor Lab GrabBarCollider must have collision_layer=2")
@@ -758,12 +765,23 @@ func _run_checks() -> void:
 						await create_timer(1.15).timeout
 						await process_frame
 				_assert(String(lab_panel.call("get_selected_test")) == "anchors", "Sensor Lab select_test should switch the active test")
+				lab_panel.call("_set_footer", "No se pudo iniciar cámara", Color(1.0, 0.5, 0.5))
+				lab_panel.call("select_test", "mesh")
+				await process_frame
+				var lab_footer: Label = lab_panel.get("_footer_lbl") as Label
+				_assert(lab_footer != null and not lab_footer.text.contains("cámara"), "Selecting Malla clears stale camera error from the footer")
 				lab_panel.call("set_open", false)
 				await process_frame
 				_assert(not bool(lab_panel.call("is_panel_open")), "Sensor Lab must close with set_open(false)")
 				_assert(lab_col != null and lab_col.collision_layer == 0, "Closed Sensor Lab collider must return collision_layer=0")
 				if lab_grab_bar != null:
 					_assert(lab_grab_bar.collision_layer == 0, "Closed Sensor Lab GrabBarCollider must return collision_layer=0")
+				coord.call("_on_palm_menu_action", "sensor_lab")
+				await process_frame
+				_assert(bool(lab_panel.call("is_panel_open")), "Left palm Sensor Lab action must open Sensor Lab")
+				coord.call("_on_palm_menu_action", "sensor_lab")
+				await process_frame
+				_assert(not bool(lab_panel.call("is_panel_open")), "Left palm Sensor Lab action toggles Sensor Lab closed")
 
 	# Rule propagation to SpatialPanel3D & XRManager + GPT Live Live-JSON tools/delegation
 	coord.call("patch_live_interaction_json", {

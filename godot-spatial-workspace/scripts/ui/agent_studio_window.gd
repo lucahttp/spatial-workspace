@@ -34,6 +34,7 @@ signal surface_bar_toggled(visible: bool)
 const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
 const SpatialViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
+const ContextChromeScript := preload("res://scripts/ui/context_chrome.gd")
 
 const PANEL_SIZE := Vector2(0.96, 0.64)
 const VIEWPORT_SIZE := Vector2i(1440, 960)
@@ -79,17 +80,17 @@ const CLIENT_SIGNALS: Array[String] = [
 	"request_failed",
 ]
 
-const TEXT_PRIMARY := Color(0.96, 0.97, 0.99, 1.0)
-const TEXT_SECONDARY := Color(0.72, 0.76, 0.84, 0.95)
-const TEXT_MUTED := Color(0.58, 0.62, 0.70, 0.9)
-const ACCENT := Color(0.56, 0.76, 1.0, 1.0)
-const OK_COLOR := Color(0.56, 0.86, 0.68, 1.0)
-const WARN_COLOR := Color(0.98, 0.76, 0.42, 1.0)
-const ERROR_COLOR := Color(1.0, 0.54, 0.54, 1.0)
-const USER_BUBBLE_BG := Color(0.28, 0.46, 0.78, 0.42)
-const ASSISTANT_BUBBLE_BG := Color(1.0, 1.0, 1.0, 0.065)
-const CARD_BG := Color(0.08, 0.09, 0.12, 0.52)
-const PANEL_BG := Color(1.0, 1.0, 1.0, 0.045)
+const TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0)
+const TEXT_SECONDARY := Color(0.6980, 0.6745, 0.7294, 1.0)
+const TEXT_MUTED := Color(0.6039, 0.5804, 0.6510, 1.0)
+const ACCENT := Color(1.0, 0.1882, 0.2824, 1.0)
+const OK_COLOR := Color(0.2902, 0.8706, 0.5020, 1.0)
+const WARN_COLOR := Color(1.0, 0.7020, 0.2784, 1.0)
+const ERROR_COLOR := Color(1.0, 0.3608, 0.4235, 1.0)
+const USER_BUBBLE_BG := Color(0.1490, 0.1333, 0.1647, 0.92)
+const ASSISTANT_BUBBLE_BG := Color(1.0, 1.0, 1.0, 0.055)
+const CARD_BG := Color(0.1098, 0.0941, 0.1255, 0.88)
+const PANEL_BG := Color(0.0902, 0.0745, 0.1137, 0.72)
 
 # --- 3D window state ---------------------------------------------------------
 var panel_size: Vector2 = PANEL_SIZE
@@ -120,14 +121,17 @@ var _health_info: Dictionary = {}
 var _mcp_connected: bool = false
 var _safety_mode: String = "drive"
 var _dictating: bool = false
+var _streaming: bool = false
 var _compact_side_chat: bool = false
 var _side_chat_context: String = ""
-var _sidebar_collapsed: bool = false
-var _surface_bar_visible: bool = true
+var _context_prefix: String = ""
+var _sidebar_collapsed: bool = true
+var _surface_bar_visible: bool = false
 var _auto_select_first_session: bool = true
 
 var _pending_prompt_text: String = ""
 var _pending_prompt_to_send: String = ""
+var _pending_prompt_title: String = ""
 var _pending_prompt_sessionless: bool = false
 
 var _stream_labels: Dictionary = {}
@@ -165,6 +169,8 @@ var _stop_button: Button = null
 var _surface_column: PanelContainer = null
 var _surface_list: VBoxContainer = null
 var _status_hint_label: Label = null
+var _chrome_context: Node = null
+var _overflow_button: Button = null
 
 
 func _ready() -> void:
@@ -213,7 +219,7 @@ func _build_window_nodes() -> void:
 	_viewport.handle_input_locally = true
 	_viewport.gui_embed_subwindows = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_viewport.msaa_2d = Viewport.MSAA_2X
+	_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	add_child(_viewport)
 
@@ -233,8 +239,10 @@ func _build_window_nodes() -> void:
 	_glass_material.shader = VisionOSGlassShader
 	_glass_material.set_shader_parameter("content_tex", _viewport.get_texture())
 	_glass_material.set_shader_parameter("aspect_ratio", panel_size.x / maxf(panel_size.y, 0.01))
-	_glass_material.set_shader_parameter("corner_radius", 0.045)
-	_glass_material.set_shader_parameter("border_width", 0.007)
+	_glass_material.set_shader_parameter("corner_radius", 0.032)
+	_glass_material.set_shader_parameter("border_width", 0.004)
+	_glass_material.set_shader_parameter("border_color", Color(0.949, 0.941, 0.961, 0.14))
+	_glass_material.set_shader_parameter("glass_tint", Color(0.0471, 0.0392, 0.0549, 0.88))
 	_glass_material.set_shader_parameter("hover_mix", 0.0)
 	_glass_material.set_shader_parameter("focus_dim", 1.0)
 	_glass_material.set_shader_parameter("panel_alpha", 1.0)
@@ -323,6 +331,8 @@ func _apply_geometry(size_m: Vector2, pixels: Vector2i) -> void:
 		var shape_node := _collider.get_child(0) as CollisionShape3D
 		if shape_node != null and shape_node.shape is BoxShape3D:
 			(shape_node.shape as BoxShape3D).size = Vector3(size_m.x, size_m.y, 0.02)
+	if _chrome_context != null and _chrome_context.has_method("close_menu"):
+		_chrome_context.call("close_menu")
 	if is_inside_tree():
 		_setup_chrome()
 
@@ -335,8 +345,11 @@ func _sync_visibility_state() -> void:
 		_collider.collision_layer = 2 if active else 0
 		_collider.monitorable = active
 	get_surface_chrome().set_colliders_enabled(active)
-	if not active and _dragging:
-		_release_drag()
+	if not active:
+		if _chrome_context != null and _chrome_context.has_method("close_menu"):
+			_chrome_context.call("close_menu")
+		if _dragging:
+			_release_drag()
 
 
 func _get_xr_manager() -> Node:
@@ -349,47 +362,14 @@ func _get_xr_manager() -> Node:
 
 
 func _release_drag() -> void:
-	if _dragging and _drag_hand >= 0 and _xr_cache != null and is_instance_valid(_xr_cache) and _xr_cache.has_method("release_grip"):
-		_xr_cache.call("release_grip", _drag_hand, self)
+	release_window_drag(_xr_cache)
 	_dragging = false
 	_drag_hand = -1
 
 
 func _update_chrome_and_drag(xr: Node) -> void:
-	var chrome := get_surface_chrome()
-	if _dragging:
-		var held: bool = bool(xr.call("is_grip_pressed", _drag_hand)) if xr.has_method("is_grip_pressed") else false
-		if not held:
-			_release_drag()
-		elif xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
-			var origin: Vector3 = xr.call("get_aim_origin", _drag_hand) as Vector3
-			var dir: Vector3 = xr.call("get_aim_direction", _drag_hand) as Vector3
-			if dir.length_squared() > 0.0001:
-				global_position = origin + dir.normalized() * _drag_depth + _drag_offset
-	else:
-		for hand: int in [0, 1]:
-			if not (xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))):
-				continue
-			var hit: Dictionary = chrome.hit_grab_bar(xr, hand, self, false, 0.012, 0.038, 0.05)
-			if hit.is_empty():
-				continue
-			var claimed: bool = true
-			if xr.has_method("claim_grip"):
-				claimed = bool(xr.call("claim_grip", hand, self))
-			if not claimed:
-				continue
-			var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
-			var origin: Vector3 = global_position
-			if xr.has_method("get_aim_origin"):
-				origin = xr.call("get_aim_origin", hand) as Vector3
-			_drag_hand = hand
-			_drag_depth = maxf(origin.distance_to(hit_pos), 0.25)
-			_drag_offset = global_position - hit_pos
-			_dragging = true
-			break
-	var state: Dictionary = chrome.update_interaction(xr, self, _dragging, false)
-	if bool(state.get("close_requested", false)):
-		request_close()
+	_dragging = update_chrome_and_window_drag(xr, Callable(self, "request_close"))
+	_drag_hand = _win_drag_hand
 
 
 # --- 2D UI construction ------------------------------------------------------
@@ -437,9 +417,16 @@ func _pill_label(pill: PanelContainer) -> Label:
 func _build_ui(host: Control) -> void:
 	var backdrop := PanelContainer.new()
 	backdrop.name = "Backdrop"
-	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.065, 0.075, 0.10, 0.66), Color(1.0, 1.0, 1.0, 0.10), 28, 12))
+	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.0902, 0.0745, 0.1137, 0.78), Color(0.9490, 0.9412, 0.9608, 0.14), 28, 12))
 	host.add_child(backdrop)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_chrome_context = ContextChromeScript.new()
+	_chrome_context.name = "ContextChrome"
+	host.add_child(_chrome_context)
+	_chrome_context.call("setup", host, _bridge, 82.0)
+	_chrome_context.set("menu_provider", Callable(self, "_build_studio_menu_items"))
+	_chrome_context.set("detail_provider", Callable(self, "_build_dwell_detail"))
 
 	var main_row := HBoxContainer.new()
 	main_row.name = "MainRow"
@@ -460,11 +447,11 @@ func _build_sidebar(parent: Control) -> void:
 
 	var col := VBoxContainer.new()
 	col.name = "SidebarColumn"
-	col.add_theme_constant_override("separation", 10)
+	col.add_theme_constant_override("separation", 12)
 	_sidebar.add_child(col)
 
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 22)
 	col.add_child(header)
 
 	var threads_title := _make_label("Hilos", 20, TEXT_PRIMARY)
@@ -474,9 +461,11 @@ func _build_sidebar(parent: Control) -> void:
 	var new_btn := Button.new()
 	new_btn.name = "NewSessionButton"
 	new_btn.text = "+ Nuevo"
-	new_btn.focus_mode = Control.FOCUS_NONE
-	new_btn.custom_minimum_size = Vector2(0, 48)
+	new_btn.focus_mode = Control.FOCUS_ALL
+	new_btn.custom_minimum_size = Vector2(66, 66)
 	new_btn.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(new_btn)
+	VisionOSThemeScript.apply_unified_button_style(new_btn, "secondary", 16, 18)
 	new_btn.pressed.connect(_on_new_session_pressed)
 	header.add_child(new_btn)
 
@@ -489,7 +478,7 @@ func _build_sidebar(parent: Control) -> void:
 	_session_list = VBoxContainer.new()
 	_session_list.name = "SessionList"
 	_session_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_session_list.add_theme_constant_override("separation", 6)
+	_session_list.add_theme_constant_override("separation", 22)
 	scroll.add_child(_session_list)
 
 	_connection_pill = _make_pill("OpenCode :4096 · offline", Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
@@ -522,16 +511,21 @@ func _build_center(parent: Control) -> void:
 	# Header
 	var header := HBoxContainer.new()
 	header.name = "Header"
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 22)
 	col.add_child(header)
 
 	_sidebar_toggle_btn = Button.new()
 	_sidebar_toggle_btn.name = "SidebarToggleButton"
 	_sidebar_toggle_btn.text = "☰"
-	_sidebar_toggle_btn.tooltip_text = "Mostrar u ocultar hilos"
+	_sidebar_toggle_btn.tooltip_text = "Paneles: hilos y superficies"
 	_sidebar_toggle_btn.focus_mode = Control.FOCUS_NONE
-	_sidebar_toggle_btn.custom_minimum_size = Vector2(48, 48)
-	_sidebar_toggle_btn.pressed.connect(toggle_sidebar)
+	_sidebar_toggle_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_sidebar_toggle_btn.custom_minimum_size = Vector2(66, 66)
+	_sidebar_toggle_btn.add_theme_font_size_override("font_size", 24)
+	_sidebar_toggle_btn.pressed.connect(_on_panel_menu_pressed)
+	VisionOSThemeScript.enforce_button_ergonomics(_sidebar_toggle_btn)
+	if _chrome_context != null:
+		_chrome_context.call("style_icon_button", _sidebar_toggle_btn, false)
 	header.add_child(_sidebar_toggle_btn)
 
 	_header_title_label = _make_label("Nuevo hilo", 20, TEXT_PRIMARY)
@@ -546,15 +540,9 @@ func _build_center(parent: Control) -> void:
 	_safety_pill_label = _pill_label(_safety_pill)
 	header.add_child(_safety_pill)
 
-	_surface_toggle_btn = Button.new()
-	_surface_toggle_btn.name = "SurfaceBarToggleButton"
-	_surface_toggle_btn.text = "Superficies"
-	_surface_toggle_btn.tooltip_text = "Mostrar u ocultar Abrir superficie"
-	_surface_toggle_btn.focus_mode = Control.FOCUS_NONE
-	_surface_toggle_btn.custom_minimum_size = Vector2(0, 48)
-	_surface_toggle_btn.add_theme_font_size_override("font_size", 15)
-	_surface_toggle_btn.pressed.connect(toggle_surface_bar)
-	header.add_child(_surface_toggle_btn)
+	_overflow_button = _chrome_context.call("make_overflow_button", "OverflowButton") as Button
+	header.add_child(_overflow_button)
+	_surface_toggle_btn = null
 
 	# Chat stream
 	_chat_scroll = ScrollContainer.new()
@@ -570,7 +558,7 @@ func _build_center(parent: Control) -> void:
 	_chat_stream.add_theme_constant_override("separation", 8)
 	_chat_scroll.add_child(_chat_stream)
 
-	var hint := _make_label("Dictá o escribí tu pedido. OpenCode puede abrir superficies en el espacio.", 13, TEXT_MUTED)
+	var hint := _make_label("Dictá o escribí tu pedido. OpenCode puede abrir superficies en el espacio.", 14, TEXT_MUTED)
 	hint.name = "WelcomeHint"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_chat_stream.add_child(hint)
@@ -585,76 +573,97 @@ func _build_center(parent: Control) -> void:
 	composer_col.add_theme_constant_override("separation", 8)
 	composer.add_child(composer_col)
 
-	var model_row := HBoxContainer.new()
-	model_row.add_theme_constant_override("separation", 8)
-	composer_col.add_child(model_row)
-
-	var model_label := _make_label(MODEL_LABEL, 13, TEXT_SECONDARY)
-	model_row.add_child(model_label)
-
+	# Kept for API/test compatibility but hidden: model choice lives in the "…" menu.
 	_model_selector = OptionButton.new()
 	_model_selector.name = "ModelSelector"
 	_model_selector.focus_mode = Control.FOCUS_NONE
-	_model_selector.custom_minimum_size = Vector2(340, 46)
+	_model_selector.visible = false
+	_model_selector.custom_minimum_size = Vector2(120, 48)
 	_model_selector.add_theme_font_size_override("font_size", 15)
 	_model_selector.add_item(DEFAULT_MODEL_LABEL)
 	_model_selector.selected = 0
 	_model_selector.item_selected.connect(_on_model_selected)
-	model_row.add_child(_model_selector)
+	composer_col.add_child(_model_selector)
 
-	_status_hint_label = _make_label("", 13, TEXT_MUTED)
+	_status_hint_label = _make_label("", 14, TEXT_MUTED)
 	_status_hint_label.name = "StatusHint"
 	_status_hint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_status_hint_label.clip_text = true
-	model_row.add_child(_status_hint_label)
+	_status_hint_label.visible = false
+	composer_col.add_child(_status_hint_label)
 
 	var input_row := HBoxContainer.new()
 	input_row.name = "ComposerRow"
-	input_row.add_theme_constant_override("separation", 8)
+	input_row.add_theme_constant_override("separation", 22)
 	composer_col.add_child(input_row)
 
-	_dictate_button = Button.new()
-	_dictate_button.name = "DictateButton"
-	_dictate_button.text = DICTATE_LABEL
-	_dictate_button.toggle_mode = true
-	_dictate_button.focus_mode = Control.FOCUS_NONE
-	_dictate_button.custom_minimum_size = Vector2(236, 58)
-	_dictate_button.add_theme_font_size_override("font_size", 17)
-	_dictate_button.toggled.connect(_on_dictate_toggled)
-	input_row.add_child(_dictate_button)
-
+	var prompt_normal := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.72), Color(0.9490, 0.9412, 0.9608, 0.14), 22, 14)
+	prompt_normal.content_margin_right = 82.0
+	var prompt_focus := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.82), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 22, 14)
+	prompt_focus.content_margin_right = 82.0
 	_prompt_input = LineEdit.new()
 	_prompt_input.name = "PromptInput"
 	_prompt_input.placeholder_text = "Escribí tu pedido o dictá en ES/EN…"
 	_prompt_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_prompt_input.custom_minimum_size = Vector2(0, 54)
-	_prompt_input.add_theme_font_size_override("font_size", 17)
+	_prompt_input.custom_minimum_size = Vector2(0, 72)
+	_prompt_input.add_theme_font_size_override("font_size", 18)
 	_prompt_input.add_theme_color_override("font_color", TEXT_PRIMARY)
 	_prompt_input.add_theme_color_override("font_placeholder_color", TEXT_MUTED)
-	_prompt_input.add_theme_stylebox_override("normal", _style_panel(Color(0.04, 0.05, 0.08, 0.62), Color(1.0, 1.0, 1.0, 0.16), 16, 12))
-	_prompt_input.add_theme_stylebox_override("focus", _style_panel(Color(0.04, 0.05, 0.08, 0.72), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 16, 12))
+	_prompt_input.add_theme_stylebox_override("normal", prompt_normal)
+	_prompt_input.add_theme_stylebox_override("focus", prompt_focus)
 	_prompt_input.text = _pending_prompt_text
 	_prompt_input.text_submitted.connect(_on_prompt_text_submitted)
 	input_row.add_child(_prompt_input)
 
+	_dictate_button = Button.new()
+	_dictate_button.name = "DictateButton"
+	_dictate_button.text = "🎙"
+	_dictate_button.tooltip_text = "Dictar pedido (ES/EN)"
+	_dictate_button.toggle_mode = true
+	_dictate_button.focus_mode = Control.FOCUS_NONE
+	_dictate_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_dictate_button.custom_minimum_size = Vector2(64, 56)
+	_dictate_button.add_theme_font_size_override("font_size", 24)
+	_dictate_button.toggled.connect(_on_dictate_toggled)
+	_prompt_input.add_child(_dictate_button)
+	_dictate_button.anchor_left = 1.0
+	_dictate_button.anchor_right = 1.0
+	_dictate_button.anchor_top = 0.0
+	_dictate_button.anchor_bottom = 1.0
+	_dictate_button.offset_left = -70.0
+	_dictate_button.offset_right = -3.0
+	_dictate_button.offset_top = 3.0
+	_dictate_button.offset_bottom = -3.0
+	VisionOSThemeScript.enforce_button_ergonomics(_dictate_button)
+	if _chrome_context != null:
+		_chrome_context.call("style_icon_button", _dictate_button, false)
+
 	_send_button = Button.new()
 	_send_button.name = "SendButton"
 	_send_button.text = SEND_LABEL
-	_send_button.focus_mode = Control.FOCUS_NONE
-	_send_button.custom_minimum_size = Vector2(104, 58)
-	_send_button.add_theme_font_size_override("font_size", 17)
-	_send_button.pressed.connect(_on_send_pressed)
+	_send_button.tooltip_text = "Enviar pedido (Enter)"
+	_send_button.focus_mode = Control.FOCUS_ALL
+	_send_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_send_button.custom_minimum_size = Vector2(132, 56)
+	_send_button.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(_send_button)
+	_send_button.pressed.connect(_on_primary_action_pressed)
 	input_row.add_child(_send_button)
 
 	_stop_button = Button.new()
 	_stop_button.name = "StopButton"
 	_stop_button.text = STOP_LABEL
-	_stop_button.focus_mode = Control.FOCUS_NONE
-	_stop_button.custom_minimum_size = Vector2(84, 58)
-	_stop_button.add_theme_font_size_override("font_size", 17)
+	_stop_button.tooltip_text = "Detener respuesta"
+	_stop_button.focus_mode = Control.FOCUS_ALL
+	_stop_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_stop_button.custom_minimum_size = Vector2(132, 56)
+	_stop_button.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(_stop_button)
 	_stop_button.pressed.connect(_on_stop_pressed)
 	input_row.add_child(_stop_button)
+
+	_apply_primary_button_style()
 
 
 func _build_surface_column(parent: Control) -> void:
@@ -666,7 +675,7 @@ func _build_surface_column(parent: Control) -> void:
 
 	var col := VBoxContainer.new()
 	col.name = "SurfaceColumnBox"
-	col.add_theme_constant_override("separation", 8)
+	col.add_theme_constant_override("separation", 12)
 	_surface_column.add_child(col)
 
 	var title := _make_label("Abrir superficie", 18, TEXT_PRIMARY)
@@ -682,7 +691,7 @@ func _build_surface_column(parent: Control) -> void:
 	_surface_list = VBoxContainer.new()
 	_surface_list.name = "SurfaceList"
 	_surface_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_surface_list.add_theme_constant_override("separation", 6)
+	_surface_list.add_theme_constant_override("separation", 22)
 	scroll.add_child(_surface_list)
 
 	for surface_def: Dictionary in SURFACES:
@@ -691,9 +700,11 @@ func _build_surface_column(parent: Control) -> void:
 		btn.name = "Surface_%s_Button" % surface_id
 		btn.text = "%s  %s" % [String(surface_def.get("glyph", "")), String(surface_def.get("label", surface_id))]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.custom_minimum_size = Vector2(0, 48)
-		btn.add_theme_font_size_override("font_size", 15)
+		btn.focus_mode = Control.FOCUS_ALL
+		btn.custom_minimum_size = Vector2(0, 66)
+		btn.add_theme_font_size_override("font_size", 16)
+		VisionOSThemeScript.enforce_button_ergonomics(btn)
+		VisionOSThemeScript.apply_unified_button_style(btn, "secondary", 16, 16)
 		btn.pressed.connect(_on_surface_button_pressed.bind(surface_id))
 		_surface_list.add_child(btn)
 
@@ -714,6 +725,8 @@ func bind_opencode_client(client: Node) -> void:
 					_client.disconnect(sig_name, old_cb)
 	_client = client
 	if _client == null:
+		_online = false
+		_sse_connected = false
 		_update_connection_pill()
 		return
 	for sig_name: String in CLIENT_SIGNALS:
@@ -797,13 +810,22 @@ func get_safety_mode() -> String:
 	return _safety_mode
 
 
-## Toggles the visual dictation state of the big STT button.
+## Toggles the visual dictation state of the composer microphone icon.
 func set_dictating(active: bool) -> void:
 	_dictating = active
 	if _dictate_button != null and is_instance_valid(_dictate_button):
 		_dictate_button.set_pressed_no_signal(active)
-		_dictate_button.text = DICTATE_ACTIVE_LABEL if active else DICTATE_LABEL
+	_apply_dictate_button_visuals()
 	_update_status_hint("Dictando…" if active else "")
+
+
+func _apply_dictate_button_visuals() -> void:
+	if _dictate_button == null or not is_instance_valid(_dictate_button):
+		return
+	_dictate_button.text = "■" if _dictating else "🎙"
+	_dictate_button.tooltip_text = "Detener dictado (ES/EN)" if _dictating else "Dictar pedido (ES/EN)"
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("style_icon_button", _dictate_button, _dictating)
 
 
 func is_dictating() -> bool:
@@ -836,37 +858,58 @@ func submit_prompt_text(text: String) -> void:
 	var clean: String = text.strip_edges()
 	if clean.is_empty():
 		return
+	var wire_text: String = clean
+	if not _context_prefix.is_empty() and not clean.begins_with("CONTEXTO_XR"):
+		wire_text = _context_prefix + "\n\n" + clean
 	_pending_prompt_text = ""
 	if _prompt_input != null:
 		_prompt_input.text = ""
 	_add_user_bubble(clean)
 	if _active_session_id.is_empty():
 		if _client != null and _client.has_method("create_session"):
-			_pending_prompt_to_send = clean
+			_pending_prompt_to_send = wire_text
+			_pending_prompt_title = _make_title_from_text(clean)
 			_pending_prompt_sessionless = true
-			_update_status_hint("Creando hilo…")
+			_update_status_hint("Creando hilo.")
+			_set_streaming(true)
 			_client.call("create_session", _make_title_from_text(clean))
 			session_create_requested.emit()
 			return
-		prompt_submitted.emit("", clean)
+		prompt_submitted.emit("", wire_text)
 		return
-	prompt_submitted.emit(_active_session_id, clean)
+	prompt_submitted.emit(_active_session_id, wire_text)
 	if _client != null and _client.has_method("send_prompt"):
-		_client.call("send_prompt", _active_session_id, clean, "steer")
+		_set_streaming(true)
+		_client.call("send_prompt", _active_session_id, wire_text, "steer")
+
+
+## Injects the compact workspace context block into every prompt sent from
+## this window (Agent Studio, Side Chat and any compact surface subclass).
+func set_context_prefix(prefix: String) -> void:
+	_context_prefix = prefix.strip_edges()
+
+
+func get_context_prefix() -> String:
+	return _context_prefix
+
+
+## Returns the current Side Chat context title (set via configure_compact_side_chat).
+func get_side_chat_context() -> String:
+	return _side_chat_context
 
 
 ## Switches this window into the compact Side Chat layout (sidebar + surfaces hidden).
 func configure_compact_side_chat(context_title: String = "") -> void:
 	_compact_side_chat = true
 	_side_chat_context = context_title
+	if _chrome_context != null and _chrome_context.has_method("close_menu"):
+		_chrome_context.call("close_menu")
 	if _sidebar != null:
 		_sidebar.visible = false
 	if _surface_column != null:
 		_surface_column.visible = false
 	if _sidebar_toggle_btn != null:
 		_sidebar_toggle_btn.visible = false
-	if _surface_toggle_btn != null:
-		_surface_toggle_btn.visible = false
 	if _viewport != null or _surface != null:
 		_apply_geometry(SIDE_CHAT_PANEL_SIZE, SIDE_CHAT_VIEWPORT_SIZE)
 	_update_header()
@@ -895,8 +938,6 @@ func set_surface_bar_visible(visible_bar: bool) -> void:
 	_surface_bar_visible = visible_bar
 	if _surface_column != null:
 		_surface_column.visible = visible_bar and not _compact_side_chat
-	if _surface_toggle_btn != null:
-		_surface_toggle_btn.text = "Superficies" if visible_bar else "Superficies ›"
 	surface_bar_toggled.emit(visible_bar)
 
 
@@ -931,6 +972,52 @@ func is_opencode_online() -> bool:
 	return _online
 
 
+## True while the active thread is streaming a response (primary button shows Stop).
+func is_streaming() -> bool:
+	return _streaming
+
+
+func set_streaming(active: bool) -> void:
+	_set_streaming(active)
+
+
+func _set_streaming(active: bool) -> void:
+	if _streaming == active:
+		return
+	_streaming = active
+	_update_primary_button()
+
+
+func _update_primary_button() -> void:
+	if _send_button == null or not is_instance_valid(_send_button):
+		return
+	if _stop_button == null or not is_instance_valid(_stop_button):
+		return
+	# Mutually exclusive: only one button active at a time
+	if _streaming:
+		_send_button.visible = false
+		_send_button.disabled = true
+		_stop_button.visible = true
+		_stop_button.disabled = false
+	else:
+		_send_button.visible = true
+		_send_button.disabled = false
+		_stop_button.visible = false
+		_stop_button.disabled = true
+	_apply_primary_button_style()
+
+
+func _apply_primary_button_style() -> void:
+	if _send_button == null or not is_instance_valid(_send_button):
+		return
+	if _stop_button == null or not is_instance_valid(_stop_button):
+		return
+	# Unified action hierarchy: light primary pill with dark ink for Send,
+	# coral destructive pill with dark ink for Stop, both with visible focus.
+	VisionOSThemeScript.apply_unified_button_style(_send_button, "primary", 16, 22)
+	VisionOSThemeScript.apply_unified_button_style(_stop_button, "destructive", 16, 22)
+
+
 func get_sessions() -> Array[Dictionary]:
 	return _sessions.duplicate()
 
@@ -939,6 +1026,7 @@ func get_sessions() -> Array[Dictionary]:
 func append_stream_delta(session_id: String, message_id: String, delta: String) -> void:
 	if delta.is_empty():
 		return
+	_set_streaming(true)
 	var key: String = _stream_key(session_id, message_id)
 	var acc: String = String(_stream_texts.get(key, "")) + delta
 	_stream_texts[key] = acc
@@ -966,6 +1054,7 @@ func finish_stream(session_id: String, message_id: String, full_text: String) ->
 	var label: RichTextLabel = _get_or_create_assistant_label(session_id, message_id)
 	if label != null and is_instance_valid(label) and not acc.is_empty():
 		label.text = acc
+	_set_streaming(false)
 	_scroll_chat_to_bottom()
 
 
@@ -1026,34 +1115,40 @@ func add_permission_request(request: Dictionary) -> void:
 		col.add_child(detail)
 
 	var btn_row := HBoxContainer.new()
-	btn_row.add_theme_constant_override("separation", 8)
+	btn_row.add_theme_constant_override("separation", 22)
 	col.add_child(btn_row)
 
 	var once_btn := Button.new()
 	once_btn.name = "AllowOnceButton"
 	once_btn.text = "Permitir una vez"
-	once_btn.focus_mode = Control.FOCUS_NONE
-	once_btn.custom_minimum_size = Vector2(0, 46)
-	once_btn.add_theme_font_size_override("font_size", 14)
+	once_btn.focus_mode = Control.FOCUS_ALL
+	once_btn.custom_minimum_size = Vector2(0, 66)
+	once_btn.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(once_btn)
+	VisionOSThemeScript.apply_unified_button_style(once_btn, "primary", 16, 22)
 	btn_row.add_child(once_btn)
 
 	var always_btn := Button.new()
 	always_btn.name = "AllowAlwaysButton"
 	always_btn.text = "Siempre"
-	always_btn.focus_mode = Control.FOCUS_NONE
-	always_btn.custom_minimum_size = Vector2(0, 46)
-	always_btn.add_theme_font_size_override("font_size", 14)
+	always_btn.focus_mode = Control.FOCUS_ALL
+	always_btn.custom_minimum_size = Vector2(0, 66)
+	always_btn.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(always_btn)
+	VisionOSThemeScript.apply_unified_button_style(always_btn, "secondary", 16, 22)
 	btn_row.add_child(always_btn)
 
 	var reject_btn := Button.new()
 	reject_btn.name = "RejectButton"
 	reject_btn.text = "Rechazar"
-	reject_btn.focus_mode = Control.FOCUS_NONE
-	reject_btn.custom_minimum_size = Vector2(0, 46)
-	reject_btn.add_theme_font_size_override("font_size", 14)
+	reject_btn.focus_mode = Control.FOCUS_ALL
+	reject_btn.custom_minimum_size = Vector2(0, 66)
+	reject_btn.add_theme_font_size_override("font_size", 16)
+	VisionOSThemeScript.enforce_button_ergonomics(reject_btn)
+	VisionOSThemeScript.apply_unified_button_style(reject_btn, "destructive", 16, 22)
 	btn_row.add_child(reject_btn)
 
-	var status_lbl := _make_label("Esperando decisión…", 13, TEXT_SECONDARY)
+	var status_lbl := _make_label("Esperando decisión…", 14, TEXT_SECONDARY)
 	status_lbl.name = "PermissionStatus"
 	col.add_child(status_lbl)
 
@@ -1089,15 +1184,14 @@ func _refresh_all_ui() -> void:
 	_update_model_selector()
 	if _dictate_button != null:
 		_dictate_button.set_pressed_no_signal(_dictating)
-		_dictate_button.text = DICTATE_ACTIVE_LABEL if _dictating else DICTATE_LABEL
+	_apply_dictate_button_visuals()
+	_update_primary_button()
 	if _sidebar != null:
 		_sidebar.visible = not _sidebar_collapsed and not _compact_side_chat
 	if _surface_column != null:
 		_surface_column.visible = _surface_bar_visible and not _compact_side_chat
 	if _sidebar_toggle_btn != null:
 		_sidebar_toggle_btn.visible = not _compact_side_chat
-	if _surface_toggle_btn != null:
-		_surface_toggle_btn.visible = not _compact_side_chat
 	_rebuild_session_list()
 
 
@@ -1210,6 +1304,7 @@ func _update_header() -> void:
 func _update_status_hint(text: String) -> void:
 	if _status_hint_label != null:
 		_status_hint_label.text = text
+		_status_hint_label.visible = not text.strip_edges().is_empty()
 
 
 func _update_model_selector() -> void:
@@ -1243,15 +1338,17 @@ func _rebuild_session_list() -> void:
 		btn.tooltip_text = "%s\n%s" % [title, sid]
 		btn.toggle_mode = true
 		btn.button_pressed = (sid == _active_session_id)
-		btn.focus_mode = Control.FOCUS_NONE
+		btn.focus_mode = Control.FOCUS_ALL
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.clip_text = true
 		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		btn.custom_minimum_size = Vector2(0, 48)
-		btn.add_theme_font_size_override("font_size", 15)
+		btn.custom_minimum_size = Vector2(0, 66)
+		btn.add_theme_font_size_override("font_size", 16)
+		VisionOSThemeScript.enforce_button_ergonomics(btn)
 		if sid == _active_session_id:
 			btn.add_theme_stylebox_override("normal", _style_panel(Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.26), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.55), 16, 12))
 			btn.add_theme_stylebox_override("hover", _style_panel(Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.32), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.65), 16, 12))
+		btn.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(TEXT_PRIMARY, 16, 2, 3.0))
 		btn.pressed.connect(_on_session_button_pressed.bind(sid))
 		_session_list.add_child(btn)
 		_session_buttons[sid] = btn
@@ -1315,7 +1412,7 @@ func _add_user_bubble(text: String) -> void:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 2)
 	panel.add_child(col)
-	var author := _make_label("Vos", 12, Color(0.84, 0.90, 1.0, 0.92))
+	var author := _make_label("Vos", 12, TEXT_SECONDARY)
 	col.add_child(author)
 	var body := RichTextLabel.new()
 	body.name = "UserText"
@@ -1339,7 +1436,7 @@ func _make_assistant_label(text: String) -> RichTextLabel:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 2)
 	panel.add_child(col)
-	var author := _make_label("OpenCode", 12, Color(0.72, 0.84, 1.0, 0.92))
+	var author := _make_label("OpenCode", 12, TEXT_PRIMARY)
 	col.add_child(author)
 	var body := RichTextLabel.new()
 	body.name = "AssistantText"
@@ -1371,7 +1468,7 @@ func _add_notice(text: String, color: Color = TEXT_SECONDARY) -> void:
 	panel.add_theme_stylebox_override("panel", _style_panel(Color(1.0, 1.0, 1.0, 0.04), Color(1.0, 1.0, 1.0, 0.08), 12, 8))
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_stream.add_child(panel)
-	var label := _make_label(text, 13, color)
+	var label := _make_label(text, 14, color)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	panel.add_child(label)
 	_scroll_chat_to_bottom()
@@ -1500,16 +1597,18 @@ func _handle_tool_event_ui(session_id: String, event_type: String, data: Diction
 		var pill := Button.new()
 		pill.name = "ToolButton"
 		pill.toggle_mode = true
-		pill.focus_mode = Control.FOCUS_NONE
+		pill.focus_mode = Control.FOCUS_ALL
 		pill.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		pill.clip_text = true
-		pill.custom_minimum_size = Vector2(0, 44)
-		pill.add_theme_font_size_override("font_size", 15)
-		pill.add_theme_stylebox_override("normal", _style_panel(Color(0.15, 0.17, 0.22, 0.72), Color(1.0, 1.0, 1.0, 0.12), 16, 10))
-		pill.add_theme_stylebox_override("hover", _style_panel(Color(0.20, 0.23, 0.30, 0.82), Color(1.0, 1.0, 1.0, 0.22), 16, 10))
-		pill.add_theme_stylebox_override("pressed", _style_panel(Color(0.22, 0.26, 0.34, 0.86), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.5), 16, 10))
+		pill.custom_minimum_size = Vector2(0, 66)
+		pill.add_theme_font_size_override("font_size", 16)
+		VisionOSThemeScript.enforce_button_ergonomics(pill)
+		pill.add_theme_stylebox_override("normal", VisionOSThemeScript.make_unified_card_style(false, 16, 10.0, 10.0))
+		pill.add_theme_stylebox_override("hover", VisionOSThemeScript.make_unified_card_style(true, 16, 10.0, 10.0))
+		pill.add_theme_stylebox_override("pressed", VisionOSThemeScript.make_selected_style(ACCENT, 16, Vector4(10.0, 10.0, 10.0, 10.0)))
+		pill.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(TEXT_PRIMARY, 16, 2, 3.0))
 		wrapper.add_child(pill)
-		var detail_lbl := _make_label("", 13, TEXT_SECONDARY)
+		var detail_lbl := _make_label("", 14, TEXT_SECONDARY)
 		detail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		detail_lbl.visible = false
 		detail_lbl.add_theme_stylebox_override("normal", _style_panel(Color(0.05, 0.06, 0.09, 0.6), Color(1.0, 1.0, 1.0, 0.08), 12, 8))
@@ -1524,7 +1623,11 @@ func _handle_tool_event_ui(session_id: String, event_type: String, data: Diction
 
 	button.text = "%s  %s  ·  %s" % [glyph, tool_name, status_text]
 	if not detail_text.is_empty():
-		detail.text = detail_text
+		var existing_detail: String = detail.text
+		if existing_detail.is_empty():
+			detail.text = detail_text
+		elif not existing_detail.contains(detail_text):
+			detail.text = existing_detail + "\n" + detail_text
 	_scroll_chat_to_bottom()
 
 
@@ -1680,7 +1783,7 @@ func _on_session_created(session: Dictionary) -> void:
 		_active_session_id = sid
 		var title: String = String(session.get("title", "")).strip_edges()
 		if title.is_empty() and not _pending_prompt_to_send.is_empty():
-			title = _make_title_from_text(_pending_prompt_to_send)
+			title = _pending_prompt_title if not _pending_prompt_title.is_empty() else _make_title_from_text(_pending_prompt_to_send)
 		_active_session_title = title if not title.is_empty() else "Nuevo hilo"
 	_update_header()
 	_rebuild_session_list()
@@ -1688,6 +1791,7 @@ func _on_session_created(session: Dictionary) -> void:
 	if _pending_prompt_sessionless and not _pending_prompt_to_send.is_empty():
 		var text: String = _pending_prompt_to_send
 		_pending_prompt_to_send = ""
+		_pending_prompt_title = ""
 		_pending_prompt_sessionless = false
 		prompt_submitted.emit(_active_session_id, text)
 		if _client != null and _client.has_method("send_prompt"):
@@ -1797,11 +1901,13 @@ func _on_session_idle(session_id: String) -> void:
 			break
 	_rebuild_session_list()
 	if session_id == _active_session_id:
+		_set_streaming(false)
 		_update_status_hint("")
 
 
 func _on_session_failed(session_id: String, error_text: String) -> void:
 	if _active_session_id.is_empty() or session_id.is_empty() or session_id == _active_session_id:
+		_set_streaming(false)
 		_add_notice("⚠️ Error de sesión: %s" % error_text, ERROR_COLOR)
 
 
@@ -1860,6 +1966,13 @@ func _on_prompt_text_submitted(text: String) -> void:
 	submit_prompt_text(text)
 
 
+func _on_primary_action_pressed() -> void:
+	if _streaming:
+		_on_stop_pressed()
+	else:
+		_on_send_pressed()
+
+
 func _on_send_pressed() -> void:
 	var text: String = _prompt_input.text if _prompt_input != null else ""
 	submit_prompt_text(text)
@@ -1869,26 +1982,131 @@ func _on_stop_pressed() -> void:
 	if _client != null and _client.has_method("interrupt_session") and not _active_session_id.is_empty():
 		_client.call("interrupt_session", _active_session_id)
 	interrupt_requested.emit(_active_session_id)
+	_set_streaming(false)
 	_update_status_hint("Interrumpido")
 
 
 func _on_dictate_toggled(pressed: bool) -> void:
 	_dictating = pressed
-	if _dictate_button != null:
-		_dictate_button.text = DICTATE_ACTIVE_LABEL if pressed else DICTATE_LABEL
+	_apply_dictate_button_visuals()
 	_update_status_hint("Dictando…" if pressed else "")
 	dictation_requested.emit()
+
+
+func _on_menu_dictate() -> void:
+	var next: bool = not _dictating
+	if _dictate_button != null and is_instance_valid(_dictate_button):
+		_dictate_button.set_pressed_no_signal(next)
+	_on_dictate_toggled(next)
 
 
 func _on_model_selected(index: int) -> void:
 	if index < 0 or index >= _model_entries.size():
 		return
-	_selected_model = _model_entries[index].duplicate()
+	_select_model_entry(_model_entries[index])
+
+
+func _select_model_entry(entry: Dictionary) -> void:
+	_selected_model = entry.duplicate()
 	var provider_id: String = String(_selected_model.get("provider_id", DEFAULT_MODEL_PROVIDER))
 	var model_ident: String = String(_selected_model.get("model_id", DEFAULT_MODEL_ID))
 	if _client != null and _client.has_method("set_session_model") and not _active_session_id.is_empty():
 		_client.call("set_session_model", _active_session_id, provider_id, model_ident)
+	_update_model_selector()
 	model_changed.emit(provider_id, model_ident, _active_session_id)
+
+
+func _on_panel_menu_pressed() -> void:
+	if _chrome_context == null or _sidebar_toggle_btn == null:
+		return
+	_chrome_context.call("toggle_menu", _sidebar_toggle_btn, _build_panel_menu_items())
+
+
+func _build_panel_menu_items() -> Array:
+	var items: Array = []
+	items.append({"header": "Paneles"})
+	items.append({
+		"text": "Ocultar hilos" if not _sidebar_collapsed else "Mostrar hilos",
+		"callback": Callable(self, "toggle_sidebar"),
+	})
+	items.append({
+		"text": "Ocultar superficies" if _surface_bar_visible else "Mostrar superficies",
+		"callback": Callable(self, "toggle_surface_bar"),
+	})
+	items.append({"header": "Hilo"})
+	items.append({
+		"text": "＋ Nuevo hilo",
+		"callback": Callable(self, "_on_new_session_pressed"),
+	})
+	if _streaming:
+		items.append({
+			"text": "⏹ Detener",
+			"callback": Callable(self, "_on_stop_pressed"),
+		})
+	return items
+
+
+func _build_studio_menu_items() -> Array:
+	var items: Array = []
+	items.append({"header": "Modelo"})
+	var models: Array = []
+	if _model_entries.is_empty():
+		models.append(_selected_model.duplicate())
+	else:
+		for entry_v: Dictionary in _model_entries:
+			models.append(entry_v)
+	var selected_label: String = String(_selected_model.get("label", DEFAULT_MODEL_LABEL))
+	for entry_v: Variant in models:
+		if not (entry_v is Dictionary):
+			continue
+		var entry: Dictionary = entry_v as Dictionary
+		var label: String = String(entry.get("label", DEFAULT_MODEL_LABEL))
+		var prefix: String = "✓ " if label == selected_label else ""
+		items.append({
+			"text": prefix + label,
+			"callback": Callable(self, "_select_model_entry").bind(entry.duplicate()),
+		})
+	items.append({"header": "Hilo"})
+	items.append({
+		"text": "＋ Nuevo hilo",
+		"callback": Callable(self, "_on_new_session_pressed"),
+	})
+	if _streaming:
+		items.append({
+			"text": "⏹ Detener",
+			"destructive": true,
+			"callback": Callable(self, "_on_stop_pressed"),
+		})
+	items.append({
+		"text": "⏹ Detener dictado (ES/EN)" if _dictating else "🎙 Dictar (ES/EN)",
+		"callback": Callable(self, "_on_menu_dictate"),
+	})
+	if not _compact_side_chat:
+		items.append({
+			"text": "Ocultar hilos" if not _sidebar_collapsed else "Mostrar hilos",
+			"callback": Callable(self, "toggle_sidebar"),
+		})
+		items.append({
+			"text": "Ocultar superficies" if _surface_bar_visible else "Mostrar superficies",
+			"callback": Callable(self, "toggle_surface_bar"),
+		})
+	items.append({"header": "Abrir superficie"})
+	for surface_def: Dictionary in SURFACES:
+		var surface_id: String = String(surface_def.get("id", ""))
+		items.append({
+			"text": "%s  %s" % [String(surface_def.get("glyph", "")), String(surface_def.get("label", surface_id))],
+			"callback": Callable(self, "_on_surface_button_pressed").bind(surface_id),
+		})
+	items.append({"header": "Conexiones"})
+	items.append({
+		"text": "OpenCode :%s · %s" % [_extract_port(), "online" if _online else "offline"],
+		"disabled": true,
+	})
+	items.append({
+		"text": "MCP :4130 · %s" % ("online" if _mcp_connected else "offline"),
+		"disabled": true,
+	})
+	return items
 
 
 func _on_surface_button_pressed(surface_id: String) -> void:
@@ -1900,6 +2118,7 @@ func _build_surface_params(surface_id: String) -> Dictionary:
 	match surface_id:
 		"files":
 			params["path"] = ""
+			params["directory"] = ""
 		"diff":
 			params["title"] = _active_session_title
 		"terminal":
@@ -1957,3 +2176,28 @@ func _card_buttons(card: PanelContainer) -> Array[Button]:
 		if child is Button:
 			out.append(child as Button)
 	return out
+
+
+func _build_dwell_detail() -> Dictionary:
+	var lines: Array[String] = []
+	lines.append("Sesión: %s" % (_active_session_title if not _active_session_title.is_empty() else "Sin sesión activa"))
+	lines.append("Hilos: %d   ·   Estado: %s" % [_sessions.size(), "online" if _online else "offline"])
+	lines.append("Modo seguridad: %s   ·   MCP: %s" % [_safety_mode, "conectado" if _mcp_connected else "desconectado"])
+	return {"title": "Agent Studio", "lines": lines}
+
+
+func get_dwell_state() -> String:
+	return String(_chrome_context.call("get_dwell_state")) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"
+
+
+func is_detail_expanded() -> bool:
+	return bool(_chrome_context.call("is_detail_expanded")) if _chrome_context != null and is_instance_valid(_chrome_context) else false
+
+
+func set_detail_expanded(expanded: bool, reason: String = "api") -> void:
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("set_detail_expanded", expanded, reason)
+
+
+func advance_dwell_for_test(delta: float, pointer_px: Vector2 = Vector2(-1.0, -1.0)) -> String:
+	return String(_chrome_context.call("advance_dwell_for_test", delta, pointer_px)) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"

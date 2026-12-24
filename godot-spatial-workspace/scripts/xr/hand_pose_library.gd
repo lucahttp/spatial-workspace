@@ -20,6 +20,16 @@ const WEIGHT_CURLS: float = 0.15
 var _mirror_cache: Dictionary = {}
 var _mirror_cache_count: int = -1
 
+## Scratch buffers reused across match_pose() calls so the live-joint probe no
+## longer allocates a new XRHandPoseTemplate (+ PackedArrays) every frame. The
+## probe's palm-normalized joint positions, tip offsets and finger curls are
+## written directly into these reused arrays, then compared against each
+## template's stored features with the exact same math/weights as
+## XRHandPoseTemplate.capture_from_joints() + compute_difference().
+var _probe_joint_positions: PackedVector3Array = PackedVector3Array()
+var _probe_tip_offsets: PackedVector3Array = PackedVector3Array()
+var _probe_finger_curls: PackedFloat32Array = PackedFloat32Array()
+
 
 ## Adds a template, replacing any existing one with the same name.
 ## Returns false when the template is null or unnamed.
@@ -150,6 +160,78 @@ static func _mean_abs(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
 	return total / float(count)
 
 
+## Fills out_positions/out_tips/out_curls with the same palm-normalized
+## features that XRHandPoseTemplate.capture_from_joints() would compute, into
+## reused scratch arrays so no new Resource or PackedArray is allocated.
+## Returns false when the joints are unusable (fewer than 26 entries or any
+## non-finite coordinate). Mirrors capture_from_joints() exactly: palm span,
+## palm basis (handedness-aware), inverse-basis normalization and the
+## metacarpal-aware / thumb curl formulas.
+static func capture_features_into(
+	joints: Array[Vector3],
+	is_right: bool,
+	out_positions: PackedVector3Array,
+	out_tips: PackedVector3Array,
+	out_curls: PackedFloat32Array
+) -> bool:
+	if joints.size() < XRHandPoseTemplate.JOINT_COUNT:
+		return false
+	for i in range(XRHandPoseTemplate.JOINT_COUNT):
+		if not joints[i].is_finite():
+			return false
+
+	var palm_span: float = XRHandPoseTemplate.compute_palm_span(joints)
+	if palm_span <= 0.0:
+		return false
+	var basis: Basis = XRHandPoseTemplate.palm_basis(joints, is_right)
+	var inv_basis: Basis = basis.transposed()
+	var origin: Vector3 = joints[XRHandTracker.HAND_JOINT_PALM]
+
+	out_positions.resize(XRHandPoseTemplate.JOINT_COUNT)
+	for i in range(XRHandPoseTemplate.JOINT_COUNT):
+		out_positions[i] = (inv_basis * (joints[i] - origin)) / palm_span
+
+	out_tips.resize(XRHandPoseTemplate.TIP_COUNT)
+	for i in range(XRHandPoseTemplate.TIP_COUNT):
+		out_tips[i] = out_positions[XRHandPoseTemplate.TIP_JOINTS[i]]
+
+	out_curls.resize(XRHandPoseTemplate.FINGER_COUNT)
+	out_curls[0] = XRHandPoseTemplate._finger_curl(
+		joints,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL
+	)
+	out_curls[1] = XRHandPoseTemplate._finger_curl(
+		joints,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_INTERMEDIATE,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_DISTAL,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL
+	)
+	out_curls[2] = XRHandPoseTemplate._finger_curl(
+		joints,
+		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_PROXIMAL,
+		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_INTERMEDIATE,
+		XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_DISTAL,
+		XRHandTracker.HAND_JOINT_RING_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL
+	)
+	out_curls[3] = XRHandPoseTemplate._finger_curl(
+		joints,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_INTERMEDIATE,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP,
+		XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL
+	)
+	out_curls[4] = XRHandPoseTemplate._thumb_curl(joints)
+	return true
+
+
 ## Weighted palm-normalized difference between two complete templates.
 static func compute_difference(a: XRHandPoseTemplate, b: XRHandPoseTemplate) -> float:
 	if a == null or b == null or not a.is_complete() or not b.is_complete():
@@ -167,6 +249,11 @@ static func compute_difference(a: XRHandPoseTemplate, b: XRHandPoseTemplate) -> 
 ## "best_other" is the runner-up template name ("" when there is none).
 ## A template is used when its handedness is "any" or matches the hand; when it
 ## does not, its mirrored() copy is used if mirror_allowed is set.
+##
+## The live-joint probe is computed into reused scratch buffers (see
+## capture_features_into()) so match_pose() no longer allocates a new
+## XRHandPoseTemplate + PackedArrays every frame. Results are identical to the
+## previous capture_from_joints() + compute_difference() path.
 func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", stabilizer: float = 0.015) -> Dictionary:
 	var result: Dictionary = {
 		"matched": false,
@@ -175,8 +262,15 @@ func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", 
 		"difference": INF,
 		"best_other": "",
 	}
-	var probe: XRHandPoseTemplate = XRHandPoseTemplate.capture_from_joints(joints, is_right, "__probe__")
-	if probe == null:
+
+	var probe_ok: bool = capture_features_into(
+		joints,
+		is_right,
+		_probe_joint_positions,
+		_probe_tip_offsets,
+		_probe_finger_curls
+	)
+	if not probe_ok:
 		return result
 
 	var hand: String = "right" if is_right else "left"
@@ -194,18 +288,31 @@ func match_pose(joints: Array[Vector3], is_right: bool, incumbent: String = "", 
 		var template: XRHandPoseTemplate = templates[i]
 		if template == null or not template.is_complete():
 			continue
-		var candidate: XRHandPoseTemplate = template
 		var template_hand: String = template.handedness
-		if template_hand != "any" and template_hand != hand:
-			if not template.mirror_allowed:
-				continue
+		var cand_positions: PackedVector3Array
+		var cand_tips: PackedVector3Array
+		var cand_curls: PackedFloat32Array
+		if template_hand == "any" or template_hand == hand:
+			cand_positions = template.joint_positions
+			cand_tips = template.tip_offsets
+			cand_curls = template.finger_curls
+		elif not template.mirror_allowed:
+			continue
+		else:
 			var template_id: int = template.get_instance_id()
 			var cached_mirror: XRHandPoseTemplate = _mirror_cache.get(template_id) as XRHandPoseTemplate
 			if cached_mirror == null:
 				cached_mirror = template.mirrored()
 				_mirror_cache[template_id] = cached_mirror
-			candidate = cached_mirror
-		var diff: float = compute_difference(probe, candidate)
+			cand_positions = cached_mirror.joint_positions
+			cand_tips = cached_mirror.tip_offsets
+			cand_curls = cached_mirror.finger_curls
+
+		var diff: float = (
+			WEIGHT_TIPS * _mean_distance(_probe_tip_offsets, cand_tips)
+			+ WEIGHT_JOINTS * _mean_distance(_probe_joint_positions, cand_positions)
+			+ WEIGHT_CURLS * _mean_abs(_probe_finger_curls, cand_curls)
+		)
 		if not is_finite(diff):
 			continue
 		if template.template_name == incumbent:

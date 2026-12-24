@@ -61,30 +61,34 @@ extends HBoxContainer
 ## -----
 ##   - This container uses `mouse_filter = MOUSE_FILTER_IGNORE` so it doesn't block pointer
 ##     interactions with the panel behind the buttons.
-##   - Buttons use `focus_mode = FOCUS_NONE` to avoid focus outlines in VR.
+##   - Buttons keep a visible 2 px focus ring for keyboard / controller / gaze parity.
 ##   - The script will be registered under `class_name VisionOSWindowControls` after the
 ##     Godot editor imports it and generates a `.uid` file.
+
+const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 
 signal close_pressed
 signal minimize_pressed
 signal resize_started
 
-const CLOSE_BASE := Color(1.0, 1.0, 1.0, 0.12)
-const MINIMIZE_BASE := Color(1.0, 1.0, 1.0, 0.10)
-const RESIZE_BASE := Color(1.0, 1.0, 1.0, 0.10)
+const SURFACE_NORMAL := Color(0.1490, 0.1333, 0.1647, 0.84) # SURFACE_MENU @ 0.84
+const SURFACE_HOVER := Color(1.0, 1.0, 1.0, 0.18) # ghost hover ladder
+const SURFACE_PRESSED := Color(1.0, 1.0, 1.0, 0.24)
+const CLOSE_HOVER := Color(1.0, 0.1882, 0.2824, 0.96) # ACCENT_PRIMARY
+const CLOSE_PRESSED := Color(1.0, 0.3020, 0.3804, 0.98) # ACCENT_HOVER
+const BORDER_NORMAL := Color(0.9490, 0.9412, 0.9608, 0.16)
+const BORDER_HOVER := Color(0.9490, 0.9412, 0.9608, 0.30)
 
-const GLYPH_COLOR := Color(0.96, 0.97, 0.99)
-const GLYPH_ALPHA := 0.92
-
-const ACCENT_MIX_NORMAL := 0.06
-const ACCENT_MIX_HOVER := 0.14
-const ACCENT_MIX_PRESSED := 0.26
+const GLYPH_COLOR := Color(0.9490, 0.9412, 0.9608) # TEXT_PRIMARY (no pure white)
+const GLYPH_ALPHA := 0.94
+const GLYPH_ON_DANGER := Color(0.0588, 0.0588, 0.0588) # TEXT_ON_LIGHT
 
 const BUTTON_SEPARATION := 8
 
-@export var accent: Color = Color(0.78, 0.88, 1.0, 1.0)
+@export var accent: Color = Color(1.0, 0.1882, 0.2824, 1.0)
 
-@export var button_size := Vector2(44.0, 44.0)
+## visionOS 60 pt / Meta 60 dp primary target; PICO 56 dp floor.
+@export var button_size := Vector2(60.0, 60.0)
 
 @export var close_glyph := "×"
 @export var minimize_glyph := "-"
@@ -108,9 +112,9 @@ func _ready() -> void:
 	_minimize_btn = _find_or_create_button("MinimizeButton")
 	_resize_btn = _find_or_create_button("ResizeButton")
 
-	_apply_button_base(_close_btn)
-	_apply_button_base(_minimize_btn)
-	_apply_button_base(_resize_btn)
+	_apply_button_base(_close_btn, true)
+	_apply_button_base(_minimize_btn, false)
+	_apply_button_base(_resize_btn, false)
 
 	_close_btn.text = close_glyph
 	_minimize_btn.text = minimize_glyph
@@ -137,55 +141,59 @@ func _find_or_create_button(node_name: String) -> Button:
 	return btn
 
 
-func _apply_button_base(btn: Button) -> void:
+func _apply_button_base(btn: Button, is_close: bool) -> void:
 	if btn == null:
 		return
 	btn.custom_minimum_size = button_size
-	btn.focus_mode = Control.FOCUS_NONE
+	btn.focus_mode = Control.FOCUS_ALL
 	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.add_theme_font_size_override("font_size", 22)
+	btn.set_meta("is_close_control", is_close)
 
 
 func apply_styles() -> void:
 	if _close_btn != null:
-		_apply_styles_for_button(_close_btn, CLOSE_BASE)
+		_apply_styles_for_button(_close_btn, true)
 	if _minimize_btn != null:
-		_apply_styles_for_button(_minimize_btn, MINIMIZE_BASE)
+		_apply_styles_for_button(_minimize_btn, false)
 	if _resize_btn != null:
-		_apply_styles_for_button(_resize_btn, RESIZE_BASE)
+		_apply_styles_for_button(_resize_btn, false)
 
 
-func _apply_styles_for_button(btn: Button, base_color: Color) -> void:
+func _apply_styles_for_button(btn: Button, is_close: bool) -> void:
 	var radius := button_size.x * 0.5
-	var glyph_color := GLYPH_COLOR.lerp(accent, ACCENT_MIX_NORMAL * 0.5)
+	var glyph_color := GLYPH_COLOR
 	glyph_color.a = GLYPH_ALPHA
+	var hover_glyph := glyph_color
+	var pressed_glyph := glyph_color
+	if is_close:
+		hover_glyph = GLYPH_ON_DANGER
+		pressed_glyph = GLYPH_ON_DANGER
 	btn.add_theme_color_override("font_color", glyph_color)
-	btn.add_theme_color_override("font_hover_color", glyph_color)
-	btn.add_theme_color_override("font_pressed_color", glyph_color)
-	btn.add_theme_color_override("font_focus_color", glyph_color)
-	btn.add_theme_color_override("font_hover_pressed_color", glyph_color)
-	btn.add_theme_color_override("font_disabled_color", Color(0.96, 0.97, 0.99, 0.42))
+	btn.add_theme_color_override("font_hover_color", hover_glyph)
+	btn.add_theme_color_override("font_pressed_color", pressed_glyph)
+	btn.add_theme_color_override("font_focus_color", hover_glyph)
+	btn.add_theme_color_override("font_hover_pressed_color", pressed_glyph)
+	btn.add_theme_color_override("font_disabled_color", Color(GLYPH_COLOR.r, GLYPH_COLOR.g, GLYPH_COLOR.b, 0.42))
 
-	var normal := _make_round_stylebox(
-		base_color.lerp(accent, ACCENT_MIX_NORMAL),
-		radius,
-		Color(1.0, 1.0, 1.0, 0.16)
-	)
-	var hover := _make_round_stylebox(
-		base_color.lerp(accent, ACCENT_MIX_HOVER),
-		radius,
-		Color(1.0, 1.0, 1.0, 0.30)
-	)
-	var pressed := _make_round_stylebox(
-		base_color.lerp(accent, ACCENT_MIX_PRESSED),
-		radius,
-		Color(0.88, 0.93, 1.0, 0.42)
-	)
+	var normal := _make_round_stylebox(SURFACE_NORMAL, radius, BORDER_NORMAL)
+	var close_hover := Color(accent.r, accent.g, accent.b, 0.96)
+	var close_pressed := accent.lerp(Color(1.0, 1.0, 1.0, 1.0), 0.16)
+	close_pressed.a = 0.98
+	var hover_bg := close_hover if is_close else SURFACE_HOVER
+	var hover_border := Color(0.0, 0.0, 0.0, 0.0) if is_close else BORDER_HOVER
+	var pressed_bg := close_pressed if is_close else SURFACE_PRESSED
+	var hover := _make_round_stylebox(hover_bg, radius, hover_border)
+	var pressed := _make_round_stylebox(pressed_bg, radius, hover_border)
+	var focus := VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, int(round(radius)), 2, 3.0)
 
 	btn.add_theme_stylebox_override("normal", normal)
 	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("hover_pressed", pressed)
 	btn.add_theme_stylebox_override("pressed", pressed)
-	btn.add_theme_stylebox_override("focus", hover)
+	btn.add_theme_stylebox_override("focus", focus)
 	btn.add_theme_stylebox_override("disabled", normal)
 
 

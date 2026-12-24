@@ -183,9 +183,17 @@ func _on_sensing_session_ready() -> void:
 	if bool(_sensing_ext.call("is_spatial_scene_supported")):
 		if int(_sensing_ext.call("get_scene_provider_state")) != PROVIDER_STATE_RUNNING:
 			_sensing_ext.call("start_spatial_scene")
-	if bool(_sensing_ext.call("is_spatial_plane_supported")):
+	# When Godot's OpenXR spatial entities plane tracking is enabled, the core
+	# OpenXRPlaneTracker path is authoritative; keep the BD plane provider as a
+	# fallback only so planes are not duplicated in the scene.
+	if bool(_sensing_ext.call("is_spatial_plane_supported")) and not _core_spatial_planes_enabled():
 		if int(_sensing_ext.call("get_plane_provider_state")) != PROVIDER_STATE_RUNNING:
 			_sensing_ext.call("start_spatial_plane")
+
+
+func _core_spatial_planes_enabled() -> bool:
+	return bool(ProjectSettings.get_setting("xr/openxr/extensions/spatial_entity/enabled", false)) \
+		and bool(ProjectSettings.get_setting("xr/openxr/extensions/spatial_entity/enable_plane_tracking", false))
 
 
 func _on_scene_entity_updated(uuid: String, entity_data: Dictionary) -> void:
@@ -702,14 +710,53 @@ func probe_anchor_extensions() -> Dictionary:
 			extensions = PackedStringArray(raw)
 	var joined := "|".join(extensions)
 	var has_bd := joined.find("BD_") >= 0 or joined.find("PICO") >= 0
+	var persistent_uuids := get_persistent_anchor_uuids()
 	return {
 		"xr_ext_spatial_anchor": joined.find("XR_EXT_spatial_anchor") >= 0,
 		"xr_bd_spatial_anchor": joined.find("XR_BD_spatial_anchor") >= 0,
 		"xr_bd_spatial_scene": joined.find("XR_BD_spatial_scene") >= 0,
 		"xr_bd_spatial_plane": joined.find("XR_BD_spatial_plane") >= 0,
 		"pico_runtime": has_bd or Engine.has_singleton("OpenXRBdSpatialSensingExtension"),
+		"spatial_entity_enabled": bool(ProjectSettings.get_setting("xr/openxr/extensions/spatial_entity/enabled", false)),
+		"persistent_anchors_enabled": bool(ProjectSettings.get_setting("xr/openxr/extensions/spatial_entity/enable_persistent_anchors", false)),
+		"openxr_anchor_trackers": persistent_uuids.size(),
+		"persistent_anchor_uuids": persistent_uuids,
 		"extensions": extensions,
 	}
+
+
+## UUIDs of the `OpenXRAnchorTracker` instances currently tracked by XRServer
+## (empty on Desktop or when no persistent anchors were restored/created yet).
+func get_persistent_anchor_uuids() -> PackedStringArray:
+	var uuids := PackedStringArray()
+	for tracker_name in XRServer.get_trackers(XRServer.TRACKER_ANCHOR):
+		var tracker: Variant = XRServer.get_tracker(tracker_name)
+		if tracker == null:
+			continue
+		if tracker.get_class() != "OpenXRAnchorTracker":
+			continue
+		var uuid := ""
+		if tracker.has_method("has_uuid") and bool(tracker.call("has_uuid")):
+			uuid = String(tracker.get("uuid"))
+		elif tracker.get("uuid") != null:
+			uuid = String(tracker.get("uuid"))
+		if not uuid.is_empty():
+			uuids.append(uuid)
+	return uuids
+
+
+## Clears the persisted room scan data (mesh snapshot, refined layout and
+## surface anchors) without touching live workspace state.
+func clear_saved_room_data() -> bool:
+	var ok := false
+	if _pico_mesh_manager != null and _pico_mesh_manager.has_method("clear_saved_snapshot"):
+		ok = bool(_pico_mesh_manager.call("clear_saved_snapshot")) or ok
+	if _room_layout_builder != null and _room_layout_builder.has_method("clear_saved_layout"):
+		ok = bool(_room_layout_builder.call("clear_saved_layout")) or ok
+	if FileAccess.file_exists(ANCHORS_SAVE_PATH):
+		if DirAccess.remove_absolute(ProjectSettings.globalize_path(ANCHORS_SAVE_PATH)) == OK:
+			ok = true
+	return ok
 
 
 ## Atomically persists the surface anchors dictionary.
@@ -867,6 +914,17 @@ func trigger_demo_nim_analysis() -> bool:
 func set_refined_layout_mode(mode: int) -> void:
 	if _room_layout_builder != null and _room_layout_builder.has_method("set_visual_mode"):
 		_room_layout_builder.call("set_visual_mode", mode)
+	if _pico_mesh_manager != null and _pico_mesh_manager.has_method("set_visual_mode"):
+		# Layout modes: 0 Occlusion MR, 1 Wireframe, 2 Neon reskin.
+		var mesh_mode := 0
+		match mode:
+			1:
+				mesh_mode = 3 # PicoSpatialMeshManager.VisualMode.WIREFRAME
+			2:
+				mesh_mode = 2 # PicoSpatialMeshManager.VisualMode.RESKIN
+			_:
+				mesh_mode = 0 # PicoSpatialMeshManager.VisualMode.OCCLUSION
+		_pico_mesh_manager.call("set_visual_mode", mesh_mode)
 
 
 ## Summary of the offline demo state, for the diagnostics panel.
@@ -1022,7 +1080,7 @@ func _add_plane(tracker_name: StringName) -> void:
 
 	var material := ShaderMaterial.new()
 	var shader := Shader.new()
-	shader.code = "shader_type spatial;\nrender_mode unshaded, depth_draw_always, shadow_to_opacity;\nvoid fragment() { ALBEDO = vec3(0.0); }\n"
+	shader.code = "shader_type spatial;\nrender_mode unshaded, depth_draw_always, cull_disabled;\nvoid fragment() { ALBEDO = vec3(0.0); ALPHA = 0.0; }\n"
 	material.shader = shader
 	mesh_instance.material_override = material
 

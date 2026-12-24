@@ -15,6 +15,50 @@ extends RefCounted
 const DEFAULT_MIN_CONFIDENCE := 0.78
 const DEFAULT_COOLDOWN_MS := 1600
 
+## PICO OS 6 InteractionKind parity (Godot/OpenXR on PICO 4 Ultra / OS 5):
+## describes HOW an interaction was triggered, so the same gesture can mean
+## "pinch to move" vs "poke to rotate" without duplicating detectors.
+enum InteractionKind {
+	UNKNOWN,
+	DIRECT_PINCH,
+	POKE,
+	GAZE_PINCH,
+	RAY_BASED_PINCH,
+	POINTER,
+}
+
+const INTERACTION_KIND_NAMES := {
+	InteractionKind.UNKNOWN: "unknown",
+	InteractionKind.DIRECT_PINCH: "direct_pinch",
+	InteractionKind.POKE: "poke",
+	InteractionKind.GAZE_PINCH: "gaze_pinch",
+	InteractionKind.RAY_BASED_PINCH: "ray_based_pinch",
+	InteractionKind.POINTER: "pointer",
+}
+
+
+static func interaction_kind_name(kind: int) -> String:
+	return String(INTERACTION_KIND_NAMES.get(kind, "unknown"))
+
+
+## Resolves the active InteractionKind from per-hand state. PICO 4 Ultra has no
+## eye tracking, so GazePinch is never produced in runtime (kept in the enum
+## for PICO OS 6 API parity / desktop mouse if ever mapped).
+static func resolve_interaction_kind(
+	pinch_pressed: bool,
+	index_extended: bool,
+	direct_mode: bool,
+	near_field_active: bool,
+	controller_active: bool
+) -> int:
+	if controller_active:
+		return InteractionKind.RAY_BASED_PINCH
+	if pinch_pressed:
+		return InteractionKind.DIRECT_PINCH if direct_mode else InteractionKind.RAY_BASED_PINCH
+	if index_extended or near_field_active:
+		return InteractionKind.POKE
+	return InteractionKind.UNKNOWN
+
 ## Template pose name -> desktop intent action id.
 const DEFAULT_TEMPLATE_BINDINGS := {
 	"victory": "toggle_voice",
@@ -144,6 +188,8 @@ func route_body_pose(
 		return {"acted": false, "reason": "disabled_or_empty"}
 	if phase != "started":
 		return {"acted": false, "reason": "phase_ignored"}
+	if pose_name == "hand_up" and is_palm_menu_active(hand):
+		return {"acted": false, "reason": "palm_menu_active", "intent": "toggle_launcher"}
 	if is_manipulating or _user_manipulating:
 		return {"acted": false, "reason": "manipulating"}
 	var intent: String = String(body_pose_bindings.get(pose_name, ""))

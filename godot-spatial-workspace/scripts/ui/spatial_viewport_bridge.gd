@@ -30,6 +30,7 @@ const POKE_HOVER_M := 0.03
 # a headless run without the editor's class cache.
 const XRManagerScript := preload("res://scripts/xr/xr_manager.gd")
 const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
+const MapGestureControllerScript := preload("res://scripts/ui/project/map_gesture_controller.gd")
 
 @export var sub_viewport_path: NodePath
 @export var surface_path: NodePath
@@ -51,22 +52,68 @@ var _touch_limit_hand := -1
 var _press_travel_active := false
 var _press_base_surface_pos := Vector3.ZERO
 
+# Map gestures (native ProjectMapLibreView inside the SubViewport, or a WebView
+# map panel whose parent exposes eval_js()).
+var _map_gesture_controller = null
+var _map_gesture_active := false
+var _map_gesture_hands: Array[int] = [-1, -1]
+var _map_gesture_claimed: Array[bool] = [false, false]
+var _map_native_target: Control = null
+var _map_web_target: Node = null
+var _map_target_lookup_cooldown := 0.0
+var _map_tap_active := false
+var _map_tap_moved := false
+var _map_tap_started_ms := 0
+var _map_tap_start_pos := Vector2.ZERO
+var _last_map_tap_ms := 0
+var _last_map_tap_pos := Vector2(-9999.0, -9999.0)
+var _poke_armed_from_front: Array[bool] = [false, false]
+var _poke_last_px := Vector2.ZERO
+var _poke_has_last_px := false
+## Last viewport pixel actually pushed as a motion event, used to coalesce
+## duplicate InputEventMouseMotion when the pointer pixel did not move.
+var _last_pushed_px: Vector2 = Vector2(-9999.0, -9999.0)
+var _web_pan_velocity_px := Vector2.ZERO
+var _web_pan_dragging := false
+const WEB_PAN_INERTIA_DECAY := 7.5
+
+## Cached availability of parent dragging/resizing methods, resolved once at
+## ready instead of via has_method() every frame.
+var _parent_can_drag: bool = false
+var _parent_can_resize: bool = false
+
 @onready var _camera: Camera3D = get_viewport().get_camera_3d()
 
 
 func _ready() -> void:
+	# Run before the owning panel so two-hand map gestures can claim both
+	# pinches before SpatialPanel3D / SpatialWebPanel3D see the trigger edges.
+	process_priority = -10
 	_viewport = get_node_or_null(sub_viewport_path) as SubViewport
 	_surface = get_node_or_null(surface_path) as MeshInstance3D
 	_collider = get_node_or_null(collider_path) as Area3D
 	_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
+	_cache_parent_methods()
 	if _viewport == null:
 		push_warning("SpatialViewportBridge: no SubViewport assigned.")
+
+
+func _cache_parent_methods() -> void:
+	var parent := get_parent()
+	_parent_can_drag = parent != null and parent.has_method("is_dragging")
+	_parent_can_resize = parent != null and parent.has_method("is_resizing")
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_EXIT_TREE:
+		_cancel_map_hand_gesture()
 
 
 func _process(delta: float) -> void:
 	if _viewport == null or _surface == null:
 		return
 	if not is_visible_in_tree():
+		_cancel_map_hand_gesture()
 		_active_hand = -1
 		_sync_trigger(-1)
 		_clear_poke_state()
@@ -74,9 +121,10 @@ func _process(delta: float) -> void:
 		return
 	var parent_node := get_parent()
 	if parent_node != null:
-		var p_dragging: bool = parent_node.has_method("is_dragging") and bool(parent_node.call("is_dragging"))
-		var p_resizing: bool = parent_node.has_method("is_resizing") and bool(parent_node.call("is_resizing"))
+		var p_dragging: bool = _parent_can_drag and bool(parent_node.call("is_dragging"))
+		var p_resizing: bool = _parent_can_resize and bool(parent_node.call("is_resizing"))
 		if p_dragging or p_resizing:
+			_cancel_map_hand_gesture()
 			_active_hand = -1
 			_sync_trigger(-1)
 			_clear_poke_state()
@@ -84,12 +132,42 @@ func _process(delta: float) -> void:
 			return
 	if _scroll_cooldown > 0.0:
 		_scroll_cooldown = maxf(0.0, _scroll_cooldown - delta)
+	if _map_target_lookup_cooldown > 0.0:
+		_map_target_lookup_cooldown = maxf(0.0, _map_target_lookup_cooldown - delta)
 
-	# Direct finger poke no longer clicks panels: putting a finger on the glass
-	# must not activate controls. Clicks come only from the armed hand pointer
-	# (pointing gesture to arm, pinch to click) or from controller rays/mouse.
-	_clear_poke_state()
+	_refresh_map_targets()
+	var poke_allowed: bool = _xr_manager != null \
+		and (not _xr_manager.has_method("is_near_field_enabled") or bool(_xr_manager.call("is_near_field_enabled"))) \
+		and (not _xr_manager.has_method("is_direct_poke_priority") or bool(_xr_manager.call("is_direct_poke_priority")))
+	var parent_flat: bool = parent_node != null and bool(parent_node.get_meta("horizontal_flat", false))
+	if poke_allowed and _try_finger_poke_step(_is_map_target_available() or parent_flat):
+		return
+	if not poke_allowed:
+		_clear_poke_state()
+	if _try_map_hand_gesture(delta):
+		return
 	_try_ray_pointer_step()
+	_step_web_map_inertia(delta)
+
+
+func _step_web_map_inertia(delta: float) -> void:
+	if _map_web_target == null or not is_instance_valid(_map_web_target):
+		_web_pan_velocity_px = Vector2.ZERO
+		_web_pan_dragging = false
+		return
+	if _map_gesture_active or _poke_down or _trigger_down:
+		return
+	if _web_pan_dragging:
+		_web_pan_dragging = false
+		if _web_pan_velocity_px.length() < 35.0:
+			_web_pan_velocity_px = Vector2.ZERO
+			return
+	if _web_pan_velocity_px.length_squared() < 16.0:
+		_web_pan_velocity_px = Vector2.ZERO
+		return
+	var dt: float = clampf(delta, 0.001, 0.05)
+	_dispatch_map_gesture({"pan": _web_pan_velocity_px * dt})
+	_web_pan_velocity_px *= exp(-WEB_PAN_INERTIA_DECAY * dt)
 
 
 func _clear_poke_state() -> void:
@@ -98,6 +176,7 @@ func _clear_poke_state() -> void:
 	if was_down:
 		_release_press_travel()
 		_poke_down = false
+		_poke_has_last_px = false
 		_push_button(_last_position, false)
 		_play_release_sound(_poke_sound_position())
 	if hand >= 0:
@@ -108,7 +187,7 @@ func _clear_poke_state() -> void:
 	_poke_contact_world = Vector3.ZERO
 
 
-func _try_finger_poke_step() -> bool:
+func _try_finger_poke_step(_prefer_touch: bool = false) -> bool:
 	var poke := _resolve_finger_poke()
 	if poke.is_empty():
 		_clear_poke_state()
@@ -131,18 +210,30 @@ func _try_finger_poke_step() -> bool:
 	else:
 		_release_touch_limit(poke_hand)
 	_set_hovering(true)
-	_push_motion(poke_px)
 	var pressed: bool = bool(poke["pressed"])
+	var is_web_map: bool = _map_web_target != null and is_instance_valid(_map_web_target)
+	if pressed and _poke_down and is_web_map and _poke_has_last_px:
+		var delta_px: Vector2 = poke_px - _poke_last_px
+		_poke_last_px = poke_px
+		if delta_px.length_squared() > 0.25:
+			_dispatch_map_gesture({"pan": -delta_px})
+			var dt_p: float = maxf(get_process_delta_time(), 0.004)
+			_web_pan_velocity_px = _web_pan_velocity_px.lerp(-delta_px / dt_p, 0.45)
+	_push_motion(poke_px)
 	if pressed != _poke_down:
 		_poke_down = pressed
 		_push_button(_last_position, pressed)
 		if pressed:
+			_poke_last_px = poke_px
+			_poke_has_last_px = true
+			_web_pan_velocity_px = Vector2.ZERO
 			_apply_press_travel(true)
 			_play_contact_sound(contact_world)
 			if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 				_xr_manager.call("pulse_haptic", _active_hand, 140.0, 0.22, 0.035)
 			clicked.emit()
 		else:
+			_poke_has_last_px = false
 			_release_press_travel()
 			_play_release_sound(contact_world)
 	return true
@@ -225,34 +316,52 @@ func _resolve_finger_poke() -> Dictionary:
 	for hand: int in [1, 0]:
 		if _xr_manager.has_method("is_using_bare_hand") and not bool(_xr_manager.call("is_using_bare_hand", hand)):
 			continue
+		if _xr_manager.has_method("is_hand_in_rest_zone") and bool(_xr_manager.call("is_hand_in_rest_zone", hand)):
+			_poke_armed_from_front[hand] = false
+			continue
+		if _xr_manager.has_method("is_hand_occluded_by_other") and bool(_xr_manager.call("is_hand_occluded_by_other", hand)):
+			_poke_armed_from_front[hand] = false
+			continue
 		# Index only: a grip, a trigger or a non-pointing hand must never poke,
 		# otherwise the palm or the other fingers would ghost-click (Midas touch).
 		if _xr_manager.is_grip_pressed(hand) or _xr_manager.is_trigger_pressed(hand):
+			_poke_armed_from_front[hand] = false
 			continue
 		if not _is_index_poking(hand):
+			_poke_armed_from_front[hand] = false
 			continue
 		if _xr_manager.has_method("get_pinch_owner") and _xr_manager.call("get_pinch_owner", hand) != null:
+			_poke_armed_from_front[hand] = false
 			continue
 		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
 		if not bool(tip_info.get("active", false)):
+			_poke_armed_from_front[hand] = false
 			continue
 		var world_pos: Vector3 = tip_info.get("position", Vector3.ZERO)
 		if cam != null:
 			if cam.global_position.distance_to(world_pos) > POKE_MAX_DISTANCE_M:
+				_poke_armed_from_front[hand] = false
 				continue
 		elif world_pos.distance_to(global_position) > POKE_MAX_DISTANCE_M:
+			_poke_armed_from_front[hand] = false
 			continue
 		var local := _surface.to_local(world_pos)
-		if local.z < -0.035 or local.z > 0.065:
+		if local.z < -0.035 or local.z > 0.075:
+			_poke_armed_from_front[hand] = false
 			continue
 		var uv := Vector2((local.x / size.x) + 0.5, 0.5 - (local.y / size.y))
 		if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0:
+			_poke_armed_from_front[hand] = false
 			continue
+		# Require entering from the front hover band before triggering a press
+		# so passing behind or spawning inside the glass never ghost-clicks.
+		if local.z > POKE_CONTACT_M:
+			_poke_armed_from_front[hand] = true
 		var pressed: bool = _poke_down and _poke_hand == hand
 		if pressed:
 			if local.z > POKE_RELEASE_M:
 				pressed = false
-		elif local.z <= POKE_CONTACT_M:
+		elif local.z <= POKE_CONTACT_M and _poke_armed_from_front[hand]:
 			pressed = true
 		return {
 			"hand": hand,
@@ -272,7 +381,11 @@ func _resolve_pointer() -> Dictionary:
 		for hand: int in [0, 1]:
 			if _xr_manager.has_method("has_valid_aim") and not bool(_xr_manager.call("has_valid_aim", hand)):
 				continue
-			if _xr_manager.has_method("is_hand_pointer_armed") and not bool(_xr_manager.call("is_hand_pointer_armed", hand)):
+			var allow_map_unarmed: bool = _is_map_target_available() \
+				and _xr_manager.is_trigger_pressed(hand) \
+				and _hand_can_interact_with_map(hand) \
+				and not _is_hand_claimed_by_other_owner(hand)
+			if _xr_manager.has_method("is_hand_pointer_armed") and not bool(_xr_manager.call("is_hand_pointer_armed", hand)) and not allow_map_unarmed:
 				continue
 			var origin := _xr_manager.get_aim_origin(hand)
 			var direction := _xr_manager.get_aim_direction(hand)
@@ -335,6 +448,10 @@ func _sync_trigger(hand: int, at_pos: Vector3 = Vector3.ZERO) -> void:
 		return
 	_trigger_down = pressed
 	_push_button(_last_position, pressed)
+	if pressed:
+		_begin_map_tap_tracking()
+	else:
+		_finish_map_tap_tracking()
 	var sound_pos: Vector3 = at_pos if at_pos != Vector3.ZERO else global_position
 	if pressed:
 		_apply_press_travel(true)
@@ -378,9 +495,57 @@ func _push_wheel(button_idx: MouseButton, factor: float) -> void:
 	wheel_release.global_position = _last_position
 	_viewport.push_input(wheel_release, true)
 
+	# WebView map panels do not receive SubViewport wheel events, so forward
+	# thumbstick/mouse wheel zoom as a map gesture to the page.
+	_refresh_map_targets()
+	if _map_web_target != null and is_instance_valid(_map_web_target):
+		var dz: float = (0.45 * factor) if button_idx == MOUSE_BUTTON_WHEEL_UP else (-0.45 * factor)
+		_dispatch_map_gesture({"zoom": dz})
+
+
+## Cheap local-space slab test against the panel quad before paying for a
+## physics raycast. A ray that cannot cross the quad rectangle + margin can
+## never hit this panel's collider, so other visible panels stay free.
+func _ray_may_hit_surface(from: Vector3, to: Vector3) -> bool:
+	if _surface == null or not is_instance_valid(_surface):
+		return true
+	var size := _surface_size()
+	if size.x <= 0.0 or size.y <= 0.0:
+		return true
+	var inv_xf := _surface.global_transform.affine_inverse()
+	var lo: Vector3 = inv_xf * from
+	var ld: Vector3 = inv_xf.basis * (to - from)
+	var half_x: float = size.x * 0.5 + 0.04
+	var half_y: float = size.y * 0.5 + 0.04
+	var half_z: float = 0.25
+	var tmin: float = 0.0
+	var tmax: float = 1.0
+	var mins: Array[float] = [-half_x - lo.x, -half_y - lo.y, -half_z - lo.z]
+	var maxs: Array[float] = [half_x - lo.x, half_y - lo.y, half_z - lo.z]
+	var dirs: Array[float] = [ld.x, ld.y, ld.z]
+	for axis in 3:
+		var d: float = dirs[axis]
+		if absf(d) < 1e-9:
+			if mins[axis] > 0.0 or maxs[axis] < 0.0:
+				return false
+			continue
+		var t1: float = mins[axis] / d
+		var t2: float = maxs[axis] / d
+		if t1 > t2:
+			var tmp: float = t1
+			t1 = t2
+			t2 = tmp
+		tmin = maxf(tmin, t1)
+		tmax = minf(tmax, t2)
+		if tmin > tmax:
+			return false
+	return tmax >= 0.0
+
 
 ## Raycast against this panel's collider. Returns an empty Dictionary on a miss.
 func _raycast(from: Vector3, to: Vector3) -> Dictionary:
+	if not _ray_may_hit_surface(from, to):
+		return {}
 	var query := PhysicsRayQueryParameters3D.create(from, to, 0x0002)
 	query.collide_with_areas = true
 	query.collide_with_bodies = false
@@ -395,13 +560,27 @@ func _raycast(from: Vector3, to: Vector3) -> Dictionary:
 
 # --- 2D event forwarding ---------------------------------------------------
 
-func _push_motion(pixels: Vector2) -> void:
+func _push_motion(pixels: Vector2, force: bool = false) -> void:
+	if _map_tap_active and pixels.distance_to(_map_tap_start_pos) > 16.0:
+		_map_tap_moved = true
+	var rel_px: Vector2 = pixels - _last_position
+	if _trigger_down and _map_web_target != null and is_instance_valid(_map_web_target) and not _map_gesture_active:
+		var dt_m: float = maxf(get_process_delta_time(), 0.004)
+		_web_pan_velocity_px = _web_pan_velocity_px.lerp(-rel_px / dt_m, 0.35)
+		_web_pan_dragging = true
+	# Coalesce duplicate motion events: when the pointer pixel did not move
+	# meaningfully, skip pushing a new InputEventMouseMotion. Press/release and
+	# hover-state changes should pass force=true to guarantee delivery.
+	if not force and pixels.distance_squared_to(_last_pushed_px) < 0.0625:
+		_last_position = pixels
+		return
 	var motion := InputEventMouseMotion.new()
 	motion.position = pixels
 	motion.global_position = pixels
-	motion.relative = pixels - _last_position
+	motion.relative = rel_px
 	motion.button_mask = MOUSE_BUTTON_MASK_LEFT if (_trigger_down or _poke_down) else 0
 	_last_position = pixels
+	_last_pushed_px = pixels
 	_viewport.push_input(motion, true)
 
 
@@ -544,3 +723,365 @@ func _is_hand_claimed_by_other_owner(hand: int) -> bool:
 ## Viewport pixel position of the last pointer sample.
 func get_pointer_position() -> Vector2:
 	return _last_position
+
+
+# --- Map gestures -----------------------------------------------------------
+#
+# Gestures over a map surface (never the GrabBar/window chrome):
+#   Pan   : single pinch/drag already reaches the map as a pointer drag.
+#   Zoom  : two-hand pinch distance (spread apart = zoom in).
+#   Pitch : two-hand pair rotation (clockwise = tilt up); snaps to 0 at flat.
+#   Reset : quick double pinch on the map (or toolbar 2D/3D button).
+# With both hands pinching the bridge claims both pinches so the panel cannot
+# start dragging its window from the map content.
+
+func _is_web_map_panel(node: Node) -> bool:
+	if node == null or not node.has_method("eval_js"):
+		return false
+	if node.has_meta("project_item_type") and String(node.get_meta("project_item_type")).strip_edges().to_lower() == "map":
+		return true
+	if node.has_signal("diorama_requested") or node.has_method("build_maplibre_html"):
+		return true
+	if node.has_method("handle_map_gesture"):
+		return true
+	return false
+
+
+func _find_map_native_target(node: Node) -> Control:
+	if node != _viewport and node is Control and node.has_method("supports_map_gesture") and node.has_method("handle_map_gesture"):
+		return node as Control
+	for child in node.get_children():
+		var found: Control = _find_map_native_target(child)
+		if found != null:
+			return found
+	return null
+
+
+func _refresh_map_targets() -> void:
+	if _map_native_target != null and not is_instance_valid(_map_native_target):
+		_map_native_target = null
+	if _map_web_target != null and not is_instance_valid(_map_web_target):
+		_map_web_target = null
+	if _map_web_target == null:
+		var parent_node := get_parent()
+		if parent_node != null and _is_web_map_panel(parent_node):
+			_map_web_target = parent_node
+	if _map_native_target == null and _map_web_target == null and _map_target_lookup_cooldown <= 0.0:
+		_map_target_lookup_cooldown = 0.25
+		if _viewport != null:
+			_map_native_target = _find_map_native_target(_viewport)
+
+
+func _is_map_target_available() -> bool:
+	return _map_web_target != null or _map_native_target != null
+
+
+func _world_to_viewport_pixels(world_position: Vector3) -> Vector2:
+	if _surface == null or _viewport == null:
+		return Vector2(-1.0, -1.0)
+	var surface_dim: Vector2 = _surface_size()
+	if surface_dim.x <= 0.0 or surface_dim.y <= 0.0:
+		return Vector2(-1.0, -1.0)
+	var local: Vector3 = _surface.to_local(world_position)
+	var uv: Vector2 = Vector2(
+		(local.x / surface_dim.x) + 0.5,
+		0.5 - (local.y / surface_dim.y)
+	)
+	if uv.x < -0.05 or uv.x > 1.05 or uv.y < -0.05 or uv.y > 1.05:
+		return Vector2(-1.0, -1.0)
+	return Vector2(
+		clampf(uv.x, 0.0, 1.0) * float(_viewport.size.x),
+		clampf(uv.y, 0.0, 1.0) * float(_viewport.size.y)
+	)
+
+
+func _hand_can_interact_with_map(hand: int) -> bool:
+	if _xr_manager == null or hand < 0 or hand > 1:
+		return false
+	if _xr_manager.has_method("has_valid_aim") and not bool(_xr_manager.call("has_valid_aim", hand)):
+		return false
+	if _xr_manager.has_method("is_hand_in_rest_zone") and bool(_xr_manager.call("is_hand_in_rest_zone", hand)):
+		return false
+	if _xr_manager.has_method("is_hand_occluded_by_other") and bool(_xr_manager.call("is_hand_occluded_by_other", hand)):
+		return false
+	if _xr_manager.has_method("is_using_bare_hand") and bool(_xr_manager.call("is_using_bare_hand", hand)):
+		if _xr_manager.has_method("is_hand_pointer_armed") and bool(_xr_manager.call("is_hand_pointer_armed", hand)):
+			return true
+		if _xr_manager.is_trigger_pressed(hand):
+			return true
+		if _xr_manager.has_method("get_hand_pre_pinch_factor") and float(_xr_manager.call("get_hand_pre_pinch_factor", hand)) > 0.20:
+			return true
+		return false
+	return true
+
+
+func _hand_hit_pixels(hand: int) -> Dictionary:
+	if not _hand_can_interact_with_map(hand):
+		return {}
+	var direction: Vector3 = _xr_manager.get_aim_direction(hand)
+	if direction.length_squared() < 0.0001:
+		return {}
+	var origin: Vector3 = _xr_manager.get_aim_origin(hand)
+	var hit: Dictionary = _raycast(origin, origin + direction.normalized() * 10.0)
+	if hit.is_empty():
+		return {}
+	var world_position: Vector3 = hit["position"]
+	var pixels: Vector2 = _world_to_viewport_pixels(world_position)
+	if pixels.x < 0.0:
+		return {}
+	return {"pixels": pixels, "world": world_position}
+
+
+func _can_claim_pinch_for_map(hand: int) -> bool:
+	if _xr_manager == null:
+		return false
+	if _xr_manager.has_method("get_pinch_owner"):
+		var owner_v: Variant = _xr_manager.call("get_pinch_owner", hand)
+		if owner_v != null and owner_v != self:
+			return false
+	if _xr_manager.has_method("get_grip_owner"):
+		var grip_owner_v: Variant = _xr_manager.call("get_grip_owner", hand)
+		if grip_owner_v != null and grip_owner_v != self:
+			return false
+	return true
+
+
+func _map_gesture_holds_claim(hand: int) -> bool:
+	if _xr_manager == null:
+		return false
+	if _xr_manager.has_method("get_pinch_owner"):
+		var owner_v: Variant = _xr_manager.call("get_pinch_owner", hand)
+		return owner_v == self
+	return true
+
+
+func _dispatch_map_gesture(gesture: Dictionary) -> void:
+	if gesture.is_empty():
+		return
+	if _map_native_target != null and is_instance_valid(_map_native_target):
+		if _map_native_target.has_method("handle_map_gesture"):
+			_map_native_target.call("handle_map_gesture", gesture)
+			return
+	if _map_web_target != null and is_instance_valid(_map_web_target):
+		if _map_web_target.has_method("handle_map_gesture"):
+			_map_web_target.call("handle_map_gesture", gesture)
+		else:
+			_dispatch_web_map_gesture_js(gesture)
+
+
+func _dispatch_web_map_gesture_js(gesture: Dictionary) -> void:
+	if _map_web_target == null or not is_instance_valid(_map_web_target) or not _map_web_target.has_method("eval_js"):
+		return
+	var payload: Dictionary = {}
+	if bool(gesture.get("reset_pitch", false)):
+		payload["reset_pitch"] = true
+	if gesture.has("zoom"):
+		var z_v: Variant = gesture.get("zoom")
+		if z_v is float or z_v is int:
+			var dz: float = float(z_v)
+			if not is_zero_approx(dz):
+				payload["zoom"] = dz
+	if gesture.has("pitch") or gesture.has("pitch_deg"):
+		var p_v: Variant = gesture.get("pitch", gesture.get("pitch_deg", 0.0))
+		if p_v is float or p_v is int:
+			var dp: float = float(p_v)
+			if not is_zero_approx(dp):
+				payload["pitch"] = dp
+	if gesture.has("pan"):
+		var pan_v: Variant = gesture.get("pan")
+		if pan_v is Vector2:
+			var pd: Vector2 = pan_v as Vector2
+			if pd.length_squared() > 0.0001:
+				payload["pan"] = {"x": pd.x, "y": pd.y}
+	if payload.is_empty():
+		return
+	var js: String = """(function(){try{
+var g=__GESTURE__;
+if(window.spatialMapHandleGesture){window.spatialMapHandleGesture(g);return;}
+var m=(window.spatialMap&&window.spatialMap._map)||(typeof state!=="undefined"&&state&&state.map)||null;
+if(!m)return;
+if(g.reset_pitch){m.easeTo({pitch:0,duration:180});return;}
+if(typeof g.zoom==="number"&&g.zoom!==0){m.easeTo({zoom:Math.max(__MIN_ZOOM__,Math.min(__MAX_ZOOM__,m.getZoom()+g.zoom)),duration:0});}
+if(typeof g.pitch==="number"&&g.pitch!==0){var np=Math.max(__MIN_PITCH__,Math.min(__MAX_PITCH__,m.getPitch()+g.pitch));if(np<__SNAP_PITCH__)np=0;m.easeTo({pitch:np,duration:0});}
+if(g.pan&&(g.pan.x||g.pan.y)){m.panBy([g.pan.x,g.pan.y],{duration:0});}
+}catch(e){}})();"""
+	js = js.replace("__GESTURE__", JSON.stringify(payload))
+	js = js.replace("__MIN_ZOOM__", str(MapGestureControllerScript.MIN_ZOOM))
+	js = js.replace("__MAX_ZOOM__", str(MapGestureControllerScript.MAX_ZOOM))
+	js = js.replace("__MIN_PITCH__", str(MapGestureControllerScript.MIN_PITCH))
+	js = js.replace("__MAX_PITCH__", str(MapGestureControllerScript.MAX_PITCH))
+	js = js.replace("__SNAP_PITCH__", str(MapGestureControllerScript.PITCH_SNAP_TO_FLAT_DEG))
+	_map_web_target.call("eval_js", js)
+
+
+func _dispatch_two_hand_deltas(res: Dictionary) -> void:
+	var gesture: Dictionary = {"phase": "update"}
+	var pan_v: Variant = res.get("pan", Vector2.ZERO)
+	if pan_v is Vector2:
+		var pan: Vector2 = pan_v as Vector2
+		if pan.length_squared() > 0.0001:
+			gesture["pan"] = pan
+	var zoom_delta: float = float(res.get("zoom", 0.0))
+	if absf(zoom_delta) > 0.00001:
+		gesture["zoom"] = zoom_delta
+	var pitch_delta: float = float(res.get("pitch_deg", 0.0))
+	if absf(pitch_delta) > 0.00001:
+		gesture["pitch"] = pitch_delta
+	if gesture.size() <= 1:
+		return
+	_dispatch_map_gesture(gesture)
+
+
+func _try_map_hand_gesture(_delta: float) -> bool:
+	if _xr_manager == null:
+		return false
+	_refresh_map_targets()
+	if not _is_map_target_available():
+		return false
+	if _map_gesture_controller == null:
+		_map_gesture_controller = MapGestureControllerScript.new()
+	if _map_gesture_active:
+		var h0: int = _map_gesture_hands[0]
+		var h1: int = _map_gesture_hands[1]
+		var still: bool = _xr_manager.is_trigger_pressed(h0) and _xr_manager.is_trigger_pressed(h1)
+		if still:
+			for hand: int in [h0, h1]:
+				if not _map_gesture_claimed[hand] or not _map_gesture_holds_claim(hand):
+					still = false
+					break
+		if still:
+			var hp0: Dictionary = _hand_hit_pixels(h0)
+			var hp1: Dictionary = _hand_hit_pixels(h1)
+			if not hp0.is_empty() and not hp1.is_empty():
+				var p0_v: Variant = hp0.get("pixels", Vector2.ZERO)
+				var p1_v: Variant = hp1.get("pixels", Vector2.ZERO)
+				var p0: Vector2 = Vector2.ZERO
+				var p1: Vector2 = Vector2.ZERO
+				if p0_v is Vector2:
+					p0 = p0_v as Vector2
+				if p1_v is Vector2:
+					p1 = p1_v as Vector2
+				var res: Dictionary = _map_gesture_controller.update_two_hand(p0, p1)
+				_dispatch_two_hand_deltas(res)
+				if _trigger_down:
+					_trigger_down = false
+					_map_tap_active = false
+					_map_tap_moved = false
+					_push_button(_last_position, false)
+				return true
+		_end_map_hand_gesture()
+		return true
+
+	var hits: Dictionary = {}
+	for hand: int in [0, 1]:
+		if not _xr_manager.is_trigger_pressed(hand):
+			continue
+		if not _can_claim_pinch_for_map(hand):
+			continue
+		var hp: Dictionary = _hand_hit_pixels(hand)
+		if hp.is_empty():
+			continue
+		hits[hand] = hp
+	if not hits.has(0) or not hits.has(1):
+		return false
+	if not _xr_manager.claim_pinch(0, self):
+		return false
+	if not _xr_manager.claim_pinch(1, self):
+		_xr_manager.release_pinch(0, self)
+		return false
+	_map_gesture_claimed[0] = true
+	_map_gesture_claimed[1] = true
+	_map_gesture_active = true
+	_map_gesture_hands[0] = 0
+	_map_gesture_hands[1] = 1
+	var q0_v: Variant = (hits[0] as Dictionary).get("pixels", Vector2.ZERO)
+	var q1_v: Variant = (hits[1] as Dictionary).get("pixels", Vector2.ZERO)
+	var q0: Vector2 = Vector2.ZERO
+	var q1: Vector2 = Vector2.ZERO
+	if q0_v is Vector2:
+		q0 = q0_v as Vector2
+	if q1_v is Vector2:
+		q1 = q1_v as Vector2
+	_map_gesture_controller.begin_two_hand(q0, q1)
+	_dispatch_map_gesture({"phase": "begin"})
+	if _trigger_down:
+		_trigger_down = false
+		_map_tap_active = false
+		_map_tap_moved = false
+		_push_button(_last_position, false)
+	for hand: int in [0, 1]:
+		if _xr_manager.has_method("pulse_haptic"):
+			_xr_manager.call("pulse_haptic", hand, 130.0, 0.22, 0.03)
+	return true
+
+
+func _release_map_gesture_claims() -> void:
+	if _xr_manager != null:
+		for hand: int in [0, 1]:
+			if _map_gesture_claimed[hand]:
+				_xr_manager.release_pinch(hand, self)
+	_map_gesture_claimed[0] = false
+	_map_gesture_claimed[1] = false
+
+
+func _end_map_hand_gesture() -> void:
+	if _map_gesture_active:
+		_map_gesture_active = false
+		_dispatch_map_gesture({"phase": "end"})
+		if _map_gesture_controller != null:
+			_map_gesture_controller.end_two_hand()
+	_map_gesture_hands[0] = -1
+	_map_gesture_hands[1] = -1
+	_release_map_gesture_claims()
+
+
+func _cancel_map_hand_gesture() -> void:
+	if _map_gesture_active:
+		_end_map_hand_gesture()
+	else:
+		_release_map_gesture_claims()
+	_map_tap_active = false
+	_map_tap_moved = false
+
+
+func _is_map_pointer_position(pixels: Vector2) -> bool:
+	if _map_native_target != null and is_instance_valid(_map_native_target):
+		return _map_native_target.get_global_rect().grow(4.0).has_point(pixels)
+	if _map_web_target != null and is_instance_valid(_map_web_target):
+		if _viewport != null and _viewport.size.x > 0 and _viewport.size.y > 0:
+			return pixels.x >= 0.0 and pixels.y >= 0.0 and pixels.x <= float(_viewport.size.x) and pixels.y <= float(_viewport.size.y)
+		return true
+	return false
+
+
+func _begin_map_tap_tracking() -> void:
+	_map_tap_active = false
+	_map_tap_moved = false
+	_refresh_map_targets()
+	if not _is_map_target_available():
+		return
+	if not _is_map_pointer_position(_last_position):
+		return
+	_map_tap_active = true
+	_map_tap_started_ms = Time.get_ticks_msec()
+	_map_tap_start_pos = _last_position
+
+
+func _finish_map_tap_tracking() -> void:
+	if not _map_tap_active:
+		return
+	_map_tap_active = false
+	if _map_tap_moved:
+		_last_map_tap_ms = 0
+		return
+	if not _is_map_pointer_position(_last_position):
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _map_tap_started_ms > 320:
+		return
+	if _last_map_tap_ms > 0 and now_ms - _last_map_tap_ms <= 380 and _last_map_tap_pos.distance_to(_last_position) <= 64.0:
+		_last_map_tap_ms = 0
+		_dispatch_map_gesture({"reset_pitch": true})
+		return
+	_last_map_tap_ms = now_ms
+	_last_map_tap_pos = _last_position

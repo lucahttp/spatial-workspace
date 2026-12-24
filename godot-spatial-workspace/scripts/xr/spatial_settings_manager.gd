@@ -404,6 +404,8 @@ func format_value(key: String) -> String:
 				return "Wireframe"
 			"neon":
 				return "Neón"
+			"collision_only":
+				return "Solo colisión"
 			"right":
 				return "Derecha"
 			"left":

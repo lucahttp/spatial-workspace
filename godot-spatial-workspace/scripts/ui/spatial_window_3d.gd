@@ -8,9 +8,18 @@ extends Node3D
 ## individual windows never reimplement surface snapping or bottom-bar chrome.
 
 const SurfaceChromeScript := preload("res://scripts/ui/spatial_surface_chrome.gd")
+const _WindowAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 
 var _surface_chrome: SurfaceChromeScript = null
 var _cached_space_controller: Node = null
+
+var _win_dragging: bool = false
+var _win_drag_hand: int = -1
+var _win_drag_via_pinch: bool = false
+var _win_drag_direct: bool = false
+var _win_drag_depth: float = 0.0
+var _win_drag_offset: Vector3 = Vector3.ZERO
+var _win_drag_start_pos: Vector3 = Vector3.ZERO
 
 
 func get_spatial_kind() -> String:
@@ -30,6 +39,99 @@ func setup_window_chrome(
 	show_close_orb: bool = true
 ) -> Node3D:
 	return get_surface_chrome().attach(self, local_pos, bar_width, collider_width, show_close_orb)
+
+
+func is_window_dragging() -> bool:
+	return _win_dragging
+
+
+func release_window_drag(xr: Node) -> void:
+	if _win_dragging and _win_drag_hand >= 0 and xr != null and is_instance_valid(xr):
+		var release_fn := "release_pinch" if _win_drag_via_pinch else "release_grip"
+		if xr.has_method(release_fn):
+			xr.call(release_fn, _win_drag_hand, self)
+	_win_dragging = false
+	_win_drag_hand = -1
+	_win_drag_via_pinch = false
+	_win_drag_direct = false
+
+
+## Shared 1-hand pinch + grip + direct/ray GrabBar drag helper used by all
+## SpatialWindow3D subclasses so bare-hand pinch dragging works identically.
+func update_chrome_and_window_drag(
+	xr: Node,
+	close_cb: Callable = Callable(),
+	bar_margin_x: float = 0.016,
+	bar_margin_y: float = 0.042,
+	bar_margin_z: float = 0.055
+) -> bool:
+	var chrome := get_surface_chrome()
+	if _win_dragging:
+		var hold_fn := "is_trigger_pressed" if _win_drag_via_pinch else "is_grip_pressed"
+		var held: bool = bool(xr.call(hold_fn, _win_drag_hand)) if xr.has_method(hold_fn) else false
+		if not held:
+			release_window_drag(xr)
+		else:
+			var moved := false
+			if _win_drag_direct and xr.has_method("get_hand_grab_point"):
+				var ginfo: Dictionary = xr.call("get_hand_grab_point", _win_drag_hand)
+				if bool(ginfo.get("active", false)):
+					var gp: Vector3 = ginfo.get("position", Vector3.ZERO) as Vector3
+					if gp != Vector3.ZERO:
+						global_position = gp + _win_drag_offset
+						moved = true
+			if not moved and xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
+				var origin: Vector3 = xr.call("get_aim_origin", _win_drag_hand) as Vector3
+				var dir: Vector3 = xr.call("get_aim_direction", _win_drag_hand) as Vector3
+				if dir.length_squared() > 0.0001:
+					global_position = origin + dir.normalized() * _win_drag_depth + _win_drag_offset
+					moved = true
+			if moved and is_inside_tree():
+				var cam := get_viewport().get_camera_3d()
+				if cam != null:
+					var to_cam := cam.global_position - global_position
+					if Vector2(to_cam.x, to_cam.z).length_squared() > 0.01:
+						var target_yaw := atan2(to_cam.x, to_cam.z)
+						rotation.y = lerp_angle(rotation.y, target_yaw, 0.14)
+	else:
+		for hand: int in [0, 1]:
+			var can_pinch: bool = xr.has_method("can_claim_pinch_press") and bool(xr.call("can_claim_pinch_press", hand, self))
+			var can_grip: bool = xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))
+			if not can_pinch and not can_grip:
+				continue
+			var hit: Dictionary = chrome.hit_grab_bar(xr, hand, self, false, bar_margin_x, bar_margin_y, bar_margin_z)
+			if hit.is_empty():
+				continue
+			var use_pinch := false
+			var claimed := false
+			if can_pinch and xr.has_method("claim_pinch"):
+				claimed = bool(xr.call("claim_pinch", hand, self))
+				use_pinch = claimed
+			if not claimed and can_grip and xr.has_method("claim_grip"):
+				claimed = bool(xr.call("claim_grip", hand, self))
+				use_pinch = false
+			if not claimed:
+				continue
+			var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
+			var origin: Vector3 = global_position
+			if xr.has_method("get_aim_origin"):
+				origin = xr.call("get_aim_origin", hand) as Vector3
+			_win_dragging = true
+			_win_drag_hand = hand
+			_win_drag_via_pinch = use_pinch
+			_win_drag_direct = bool(hit.get("direct", false))
+			_win_drag_depth = maxf(origin.distance_to(hit_pos), 0.25)
+			_win_drag_offset = global_position - hit_pos
+			_win_drag_start_pos = global_position
+			if is_inside_tree():
+				_WindowAudioScript.play_grab(get_tree(), global_position)
+			if xr.has_method("pulse_haptic"):
+				xr.call("pulse_haptic", hand, 110.0, 0.22, 0.035)
+			break
+	var state: Dictionary = chrome.update_interaction(xr, self, _win_dragging, false)
+	if bool(state.get("close_requested", false)) and close_cb.is_valid():
+		close_cb.call()
+	return _win_dragging
 
 
 func get_space_controller() -> Node:

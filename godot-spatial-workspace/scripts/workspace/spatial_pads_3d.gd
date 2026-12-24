@@ -16,7 +16,7 @@ const SpatialAudioScript := preload("res://scripts/audio/spatial_audio.gd")
 
 const COLOR_ARCHIVE := Color(0.66, 0.80, 0.72, 1.0) # Soft sage
 const COLOR_TRASH := Color(0.90, 0.64, 0.60, 1.0) # Soft coral
-const PEDESTAL_GLASS := Color(0.11, 0.12, 0.15, 0.80)
+const PEDESTAL_GLASS := Color(0.1490, 0.1333, 0.1647, 0.84) # SURFACE_MENU @ 0.84
 const GRIP_GRAB_RADIUS_M := 0.12
 
 @export var idea_graph_path: NodePath

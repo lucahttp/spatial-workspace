@@ -368,13 +368,15 @@ func _parse_single_clause(norm: String, persist: bool) -> Dictionary:
 	if bool(rule_phrase.get("handled", false)):
 		return rule_phrase
 
-	# Special phrase: room mesh mode ("malla wireframe", "malla neon", "malla oclusion")
-	if norm.contains("malla") or norm.contains("mesh") or norm.contains("wireframe") or norm.contains("oclusion"):
+	# Special phrase: room mesh mode ("malla wireframe", "malla neon", "malla oclusion", "solo colision")
+	if norm.contains("malla") or norm.contains("mesh") or norm.contains("wireframe") or norm.contains("oclusion") or norm.contains("colision"):
 		var target_mode := ""
 		if norm.contains("wireframe") or norm.contains("alambre"):
 			target_mode = "wireframe"
 		elif norm.contains("neon"):
 			target_mode = "neon"
+		elif norm.contains("colision") or norm.contains("colisionador") or norm.contains("collider"):
+			target_mode = "collision_only"
 		elif norm.contains("oclusion") or norm.contains("occlusion"):
 			target_mode = "occlusion"
 		if not target_mode.is_empty():

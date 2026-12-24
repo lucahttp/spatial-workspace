@@ -127,6 +127,21 @@ func _on_gpt_live_tool_call(ws: Node, call_id: String, tool_name: String, argume
 			var scad_code: String = str(arguments.get("scad_code", ""))
 			var scad_title: String = str(arguments.get("title", "OpenSCAD 3D"))
 			tool_result = ws.compile_openscad_part(scad_code, scad_title)
+		"search_3d_models":
+			if ws._orb != null and ws._orb.has_method("show_reply_bubble"):
+				ws._orb.call("show_reply_bubble", "Dale", 3.4)
+			var m_query: String = str(arguments.get("query", ""))
+			var m_count: int = int(arguments.get("count", 3))
+			tool_result = ws.search_3d_models_web(m_query, m_count, {"actor": "gpt_live"})
+		"create_3d_object":
+			if ws._orb != null and ws._orb.has_method("show_reply_bubble"):
+				ws._orb.call("show_reply_bubble", "Dale", 3.4)
+			var o_desc: String = str(arguments.get("description", "silla"))
+			tool_result = ws.create_3d_object(o_desc, {
+				"title": str(arguments.get("title", "")),
+				"use_openscad": bool(arguments.get("use_openscad", false)),
+				"actor": "gpt_live",
+			})
 
 	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 		var client: Variant = transcript_panel.call("get_gpt_live_client")
@@ -237,6 +252,8 @@ func _apply_live_rules_to_panels(ws: Node, rules: Dictionary) -> void:
 
 func _apply_all_spatial_settings(ws: Node, settings: Dictionary, changed_keys: PackedStringArray = PackedStringArray()) -> void:
 	SpatialAudioScript.apply_settings(settings)
+	if ws.has_method("_sync_caption_settings"):
+		ws.call("_sync_caption_settings")
 
 	var settings_mgr: SpatialSettingsManagerScript = ws.get_settings_manager()
 	var all_rules: Dictionary = settings_mgr.get_all_rules() if settings_mgr != null else {}
@@ -296,6 +313,12 @@ func _apply_all_spatial_settings(ws: Node, settings: Dictionary, changed_keys: P
 		elif mode_str == "neon":
 			mode_idx = 2
 		ws._tour_apply_layout_mode(mode_idx)
+		if mode_str == "collision_only":
+			var env_v: Variant = ws._find_spatial_environment() if ws.has_method("_find_spatial_environment") else null
+			if env_v != null and env_v.has_method("get_pico_mesh_manager"):
+				var mgr: Variant = env_v.call("get_pico_mesh_manager")
+				if mgr != null and mgr.has_method("set_visual_mode"):
+					mgr.call("set_visual_mode", 4)
 		var lab_panel: Node = ws._find_spatial_lab_panel()
 		if lab_panel != null and lab_panel.has_method("set_layout_mode_display"):
 			lab_panel.call("set_layout_mode_display", mode_idx)
@@ -433,9 +456,13 @@ func handle_gesture_intent(ws: Node, intent_rec: Dictionary) -> bool:
 			ws._status("Gesto (%s): voz" % gesture)
 			return true
 		"confirm_action":
-			ws.save_locked_surface_anchors()
-			ws._status("Gesto (%s): confirmado" % gesture)
-			return true
+			if ws.has_method("has_pending_proposal") and bool(ws.call("has_pending_proposal")) and ws.has_method("confirm_pending_proposal"):
+				var cres_v: Variant = ws.call("confirm_pending_proposal", "gesture_%s" % gesture)
+				var cres: Dictionary = cres_v if cres_v is Dictionary else {"ok": false}
+				ws._status("Gesto (%s): %s" % [gesture, "confirmado" if bool(cres.get("ok", false)) else "no confirmado"])
+				return bool(cres.get("ok", false))
+			ws._status("Gesto (%s): sin propuesta pendiente" % gesture)
+			return false
 		"undo_spatial":
 			var undo_res: Dictionary = ws.undo_spatial_action()
 			ws._status("Gesto (%s): %s" % [gesture, "deshecho" if bool(undo_res.get("ok", false)) else "nada para deshacer"])

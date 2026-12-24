@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createWebRenderer } from "./web-renderer.mjs";
 
 export const PROTOCOL_VERSION = "2025-03-26";
 export const SERVER_NAME = "spatial-workspace-mcp";
@@ -42,7 +43,7 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const AGENT_MODES = ["dry_run", "guide", "drive"];
 const SPACE_MODES = ["shared_mr", "full_vr"];
 const VALID_PRIMITIVES = ["arrow", "box", "circle", "step"];
-const VALID_ACTIONS = ["move", "resize", "snap_surface", "focus", "close", "arrange", "pin", "minimize"];
+const VALID_ACTIONS = ["move", "resize", "snap_surface", "focus", "close", "arrange", "pin", "minimize", "set_flat", "set_upright", "toggle_flat", "tilt", "expand_detail", "dwell_expand", "collapse_detail", "dwell_collapse", "advance_dwell", "stow", "dock_to_shelf", "unstow", "undock_from_shelf"];
 
 const MIME_BY_EXT = {
   pdf: "application/pdf",
@@ -261,6 +262,47 @@ export const TOOLS = [
     },
   },
   {
+    name: "surface_search_3d_models",
+    description:
+      "Search public CC0 Khronos glTF-Sample-Assets 3D models on the internet, trigger the Orb 'Dale' reply bubble, and spawn interactive SpatialVolume3D meshes in an arc in front of the user.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional ES/EN search query (e.g. 'silla', 'linterna', 'modelos 3d')." },
+        count: { type: "integer", minimum: 1, maximum: 4, default: 3, description: "Number of 3D models to spawn (1..4)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "surface_create_3d_object",
+    description:
+      "Build an instant multi-part procedural 3D object (chair/silla, table/mesa, lamp/lampara, shelf/estanteria, mug/taza, pyramid, cube, torus, sphere) in front of the user with Orb 'Dale' reply.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        description: { type: "string", description: "ES/EN description of the object to build (e.g. 'silla en 3D')." },
+        title: { type: "string", description: "Optional title override." },
+        use_openscad: { type: "boolean", default: false, description: "Optionally refine via local OpenSCAD sidecar (:4120)." },
+      },
+      required: ["description"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "orb_voice_command",
+    description:
+      "Submit a natural-language voice utterance directly to the Workspace Orb (e.g. 'Buscame modelos 3D en internet' or 'Armame una silla en 3D').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        utterance: { type: "string", description: "Voice command text in Spanish or English." },
+      },
+      required: ["utterance"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "surface_open_files",
     description: "Open the Files surface pointing at a project directory (defaults to workspace root).",
     inputSchema: {
@@ -311,6 +353,253 @@ export const TOOLS = [
     name: "surface_open_subagents",
     description: "Open the Subagents monitor surface for active OpenCode sessions/sub-tasks.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "project_get_state",
+    description: "Return the active .spatialworkspace project state, selection and items.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "project_open",
+    description: "Open a .spatialworkspace project by project_id (defaults to caba-locales).",
+    inputSchema: {
+      type: "object",
+      properties: { project_id: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_focus_item",
+    description: "Focus an item inside the active .spatialworkspace project.",
+    inputSchema: {
+      type: "object",
+      properties: { item_id: { type: "string" } },
+      required: ["item_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_select_barrio",
+    description: "Select a barrio inside the active caba-locales project.",
+    inputSchema: {
+      type: "object",
+      properties: { barrio_key: { type: "string" } },
+      required: ["barrio_key"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_add_web",
+    description: "Add a web surface to the active project (with an optional Idea Map source link and Undo).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "https:// URL to open in the new project web surface." },
+        title: { type: "string", description: "Optional window title." },
+        link_idea: { type: "boolean", description: "Create an Idea Map source node (default true)." },
+        focus: { type: "boolean", description: "Bring the new surface into view (default true)." },
+      },
+      required: ["url"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_add_pdf",
+    description: "Add a PDF asset (project-relative path) as a project surface with an optional Idea Map link.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Project-relative asset path, e.g. assets/habilitacion-3756.pdf" },
+        title: { type: "string" },
+        link_idea: { type: "boolean" },
+        focus: { type: "boolean" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_add_pin",
+    description: "Add a custom geographic pin to the active project map and Idea Map (with Undo).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        label: { type: "string" },
+        lat: { type: "number" },
+        lon: { type: "number" },
+        barrio_key: { type: "string" },
+        local_id: { type: "string" },
+        price: { type: "string" },
+        url: { type: "string" },
+        link_idea: { type: "boolean" },
+      },
+      required: ["label", "lat", "lon"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_add_dynui",
+    description: "Add a native DynUI surface to the active project with an optional Idea Map link and Undo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        link_idea: { type: "boolean" },
+        focus: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_compare",
+    description: "Compare barrios and/or locals in the active project (scores, alt score, rent, locals, summary).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        barrio_keys: { type: "array", items: { type: "string" } },
+        local_ids: { type: "array", items: { type: "string" } },
+        max_items: { type: "integer", minimum: 1, maximum: 10, default: 6 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "project_link_idea",
+    description: "Create an Idea Map source node linked to an existing project item (no-op if already linked).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_id: { type: "string" },
+        label: { type: "string" },
+      },
+      required: ["item_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_capture",
+    description: "Capture a crisp mono PNG from Godot's in-app offscreen camera (bypasses PICO FLAG_SECURE/stereo), storing /artifacts/<id>.png.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        width: { type: "integer", minimum: 160, maximum: 1920, default: 960 },
+        height: { type: "integer", minimum: 90, maximum: 1080, default: 540 },
+        pos: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        look_at: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        fov: { type: "number", minimum: 25, maximum: 120 },
+        inline_base64: { type: "boolean", default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_scene_dump",
+    description: "Dump all visible/hidden windows, GrabBar world positions/layers, hand menus, Orb state and active project info.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "xr_test_telemetry",
+    description: "Return live Godot FPS, XR runtime enum and per-hand tracking/aim/pointer/owner telemetry.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "xr_test_set_hand_pose",
+    description: "Debug-only: inject synthetic bare-hand/controller aim/pinch/grip state into XRManager.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hand: { type: "integer", enum: [0, 1], default: 1 },
+        active: { type: "boolean", default: true },
+        mode: { type: "string", enum: ["bare_hand", "controller"], default: "bare_hand" },
+        has_valid_aim: { type: "boolean", default: true },
+        pointer_armed: { type: "boolean", default: true },
+        aim_origin: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        aim_direction: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        grab_point: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        index_tip: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        pinch: { type: "boolean", default: false },
+        grip: { type: "boolean", default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_move_window",
+    description: "Debug-only: run a deterministic bare-hand pinch-drag sequence on a window's GrabBar and verify displacement.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        delta: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+        hand: { type: "integer", enum: [0, 1], default: 1 },
+      },
+      required: ["target"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_click_hand_menu",
+    description: "Debug-only: open left or right hand menu and poke an action button (apps, spotlight, undo, redo, mic_mute, etc.).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hand: { type: "string", enum: ["left", "right"], default: "right" },
+        action: { type: "string" },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_clear_overrides",
+    description: "Debug-only: clear synthetic hand/controller overrides in XRManager.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "xr_test_hand_diagnostics",
+    description: "Read-only: per-hand raw flags, source, grace, rest/occlusion, pointer arming, aim validity, pose and owners.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "xr_test_close_window",
+    description: "Debug-only: run a deterministic bare-hand pinch click on a window's CloseOrb and verify it closes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        hand: { type: "integer", enum: [0, 1], default: 1 },
+      },
+      required: ["target"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_mesh",
+    description: "Debug-only spatial mesh test control: status, start/freeze/clear scan, visual mode/LOD, snapshots, room capture.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", default: "status" },
+        mode: { type: ["integer", "string"] },
+        lod: { type: "integer", minimum: 0, maximum: 2 },
+        duration_sec: { type: "number", minimum: 1, maximum: 120 },
+        delete_snapshot: { type: "boolean", default: false },
+        path: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "xr_test_set_system_gesture",
+    description: "Debug-only: enable or disable the PICO OS system gesture (palm + pinch = Home). When active, app hand interactions and palm menus pause.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        active: { type: "boolean", description: "Whether to activate the system gesture hook." },
+      },
+      required: ["active"],
+      additionalProperties: false,
+    },
   },
 ];
 
@@ -565,6 +854,7 @@ export async function createSpatialMcpBridge(options = {}) {
   const pendingCalls = new Map();
   const sseClients = new Set();
   const fileTokens = new Map();
+  const webRenderer = createWebRenderer();
   const artifacts = new Map();
 
   let actualPort = port;
@@ -1077,7 +1367,8 @@ export async function createSpatialMcpBridge(options = {}) {
       if (oldestKey === undefined) break;
       fileTokens.delete(oldestKey);
     }
-    const token = crypto.randomBytes(24).toString("base64url");
+    const safeExt = extOf(filename).replace(/[^a-z0-9]/g, "");
+    const token = crypto.randomBytes(24).toString("base64url") + (safeExt ? `.${safeExt}` : "");
     fileTokens.set(token, {
       bytes,
       filename,
@@ -1089,7 +1380,7 @@ export async function createSpatialMcpBridge(options = {}) {
     return token;
   }
 
-  function registerArtifact(bytes, title) {
+  function registerArtifact(bytes, title, ext = "stl", mime = "application/sla") {
     const now = Date.now();
     for (const [key, entry] of artifacts) {
       if (entry.expiresAt <= now) artifacts.delete(key);
@@ -1099,15 +1390,17 @@ export async function createSpatialMcpBridge(options = {}) {
       if (oldestKey === undefined) break;
       artifacts.delete(oldestKey);
     }
-    const id = `stl_${now.toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
-    const safeBase = (title || "model").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "model";
+    const cleanExt = String(ext || "stl").replace(/[^a-z0-9]+/gi, "").toLowerCase() || "stl";
+    const id = `${cleanExt}_${now.toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+    const safeBase = (title || "artifact").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "artifact";
     artifacts.set(id, {
       bytes,
-      filename: `${safeBase}.stl`,
+      filename: `${safeBase}.${cleanExt}`,
+      mime,
       createdAt: now,
       expiresAt: now + ARTIFACT_TTL_MS,
     });
-    return { id, url: `${getPublicBaseUrl()}/artifacts/${id}.stl` };
+    return { id, url: `${getPublicBaseUrl()}/artifacts/${id}.${cleanExt}` };
   }
 
   function serveBytes(req, res, entry, contentType) {
@@ -1167,7 +1460,7 @@ export async function createSpatialMcpBridge(options = {}) {
       sendJson(res, 405, { ok: false, error: "method_not_allowed" });
       return;
     }
-    const fileMatch = /^\/files\/([A-Za-z0-9_-]+)$/.exec(pathname);
+    const fileMatch = /^\/files\/([A-Za-z0-9_.-]+)$/.exec(pathname);
     if (fileMatch) {
       const token = fileMatch[1];
       const entry = fileTokens.get(token);
@@ -1179,16 +1472,17 @@ export async function createSpatialMcpBridge(options = {}) {
       serveBytes(req, res, entry, entry.mime || "application/octet-stream");
       return;
     }
-    const artifactMatch = /^\/artifacts\/([A-Za-z0-9_-]+)\.stl$/.exec(pathname);
+    const artifactMatch = /^\/artifacts\/([A-Za-z0-9_-]+)\.(stl|png)$/.exec(pathname);
     if (artifactMatch) {
       const id = artifactMatch[1];
+      const ext = artifactMatch[2];
       const entry = artifacts.get(id);
       if (!entry || entry.expiresAt <= Date.now()) {
         if (entry) artifacts.delete(id);
         sendJson(res, 404, { ok: false, error: "artifact_not_found" });
         return;
       }
-      serveBytes(req, res, entry, "application/sla");
+      serveBytes(req, res, entry, entry.mime || (ext === "png" ? "image/png" : "application/sla"));
       return;
     }
     sendJson(res, 404, { ok: false, error: "not_found", path: pathname });
@@ -1238,7 +1532,10 @@ export async function createSpatialMcpBridge(options = {}) {
     const title = titleArg || filename;
 
     const payload = {
-      path_or_url: target,
+      // Godot QuickLook receives the served URL (token carries the extension)
+      // so PDF/video URLs classify correctly on the standalone PICO.
+      path_or_url: fileUrl,
+      source_path: target,
       host_path: resolved.absPath,
       relative_path: resolved.relativePath,
       file_url: fileUrl,
@@ -1253,6 +1550,7 @@ export async function createSpatialMcpBridge(options = {}) {
     };
     if (category === "text") {
       payload.content_text = bytes.subarray(0, MAX_INLINE_TEXT_BYTES).toString("utf8");
+      payload.content = payload.content_text;
     }
     if (bytes.length <= MAX_INLINE_BASE64_BYTES) {
       payload.data_base64 = bytes.toString("base64");
@@ -1514,6 +1812,25 @@ export async function createSpatialMcpBridge(options = {}) {
         case "surface_create_3d_openscad":
           return await runSurfaceCreate3dOpenscad(args);
 
+        case "surface_search_3d_models":
+          return await callGodot("surface_search_3d_models", {
+            query: asString(args.query).trim(),
+            count: Math.max(1, Math.min(4, asInteger(args.count, 3))),
+          });
+
+        case "surface_create_3d_object":
+          return await callGodot("surface_create_3d_object", {
+            description: asString(args.description).trim() || "silla",
+            title: asString(args.title).trim(),
+            use_openscad: Boolean(args.use_openscad),
+          });
+
+        case "orb_voice_command": {
+          const utterance = asString(args.utterance).trim();
+          if (!utterance) return { ok: false, error: "missing_utterance", message: "utterance is required." };
+          return await callGodot("orb_voice_command", { utterance });
+        }
+
         case "surface_open_files": {
           const dirArg = asString(args.directory).trim();
           const resolved = await resolveWorkspacePath(dirArg, { expect: "directory" });
@@ -1562,6 +1879,104 @@ export async function createSpatialMcpBridge(options = {}) {
 
         case "surface_open_subagents":
           return await callGodot("surface_open_subagents", {});
+
+        case "project_get_state":
+          return await callGodot("project_get_state", {});
+
+        case "project_open":
+          return await callGodot("project_open", { project_id: asString(args.project_id).trim() || "caba-locales" });
+
+        case "project_focus_item":
+          return await callGodot("project_focus_item", { item_id: asString(args.item_id).trim() });
+
+        case "project_select_barrio":
+          return await callGodot("project_select_barrio", { barrio_key: asString(args.barrio_key).trim() });
+
+        case "project_add_web":
+          return await callGodot("project_add_web", {
+            url: asString(args.url).trim(),
+            title: asString(args.title).trim(),
+            link_idea: args.link_idea !== false,
+            focus: args.focus !== false,
+          });
+
+        case "project_add_pdf":
+          return await callGodot("project_add_pdf", {
+            path: asString(args.path).trim(),
+            title: asString(args.title).trim(),
+            link_idea: args.link_idea !== false,
+            focus: args.focus !== false,
+          });
+
+        case "project_add_pin":
+          return await callGodot("project_add_pin", {
+            label: asString(args.label).trim(),
+            lat: typeof args.lat === "number" ? args.lat : Number(args.lat),
+            lon: typeof args.lon === "number" ? args.lon : Number(args.lon),
+            barrio_key: asString(args.barrio_key).trim(),
+            local_id: asString(args.local_id).trim(),
+            price: asString(args.price).trim(),
+            url: asString(args.url).trim(),
+            link_idea: args.link_idea !== false,
+          });
+
+        case "project_add_dynui":
+          return await callGodot("project_add_dynui", {
+            title: asString(args.title).trim(),
+            link_idea: args.link_idea !== false,
+            focus: args.focus !== false,
+          });
+
+        case "project_compare":
+          return await callGodot("project_compare", {
+            barrio_keys: Array.isArray(args.barrio_keys) ? args.barrio_keys : asString(args.barrio_keys).split(",").map((s) => s.trim()).filter(Boolean),
+            local_ids: Array.isArray(args.local_ids) ? args.local_ids : asString(args.local_ids).split(",").map((s) => s.trim()).filter(Boolean),
+            max_items: Number.isFinite(Number(args.max_items)) ? Number(args.max_items) : 6,
+          });
+
+        case "project_link_idea":
+          return await callGodot("project_link_idea", {
+            item_id: asString(args.item_id).trim(),
+            label: asString(args.label).trim(),
+          });
+
+        case "xr_test_capture": {
+          const inlineBase64 = Boolean(args.inline_base64);
+          const payload = { ...args };
+          delete payload.inline_base64;
+          const cap = await callGodot("xr_test_capture", payload, 25000);
+          if (!cap || cap.ok === false) return cap;
+          const rawB64 = asString(cap.png_base64 || cap.result?.png_base64);
+          if (rawB64) {
+            const bytes = Buffer.from(rawB64, "base64");
+            const art = registerArtifact(bytes, "xr-capture", "png", "image/png");
+            const out = {
+              ok: true,
+              width: cap.width ?? cap.result?.width,
+              height: cap.height ?? cap.result?.height,
+              bytes: bytes.length,
+              source: cap.source ?? cap.result?.source ?? "godot_subviewport",
+              artifact_id: art.id,
+              artifact_url: art.url,
+              artifact_path: `/artifacts/${art.id}.png`,
+            };
+            if (inlineBase64) out.png_base64 = rawB64;
+            return out;
+          }
+          return cap;
+        }
+
+        case "xr_test_scene_dump":
+        case "xr_test_telemetry":
+        case "xr_test_set_hand_pose":
+        case "xr_test_move_window":
+        case "xr_test_close_window":
+        case "xr_test_click_hand_menu":
+        case "xr_test_clear_overrides":
+        case "xr_test_hand_diagnostics":
+        case "xr_test_mesh":
+        case "xr_test_set_system_gesture":
+          return await callGodot(name, asObject(args));
 
         default:
           return { ok: false, error: "unknown_tool", message: `Unknown tool: ${name}` };
@@ -1828,6 +2243,35 @@ export async function createSpatialMcpBridge(options = {}) {
       await handleFileServing(req, res, pathname);
       return;
     }
+    if (pathname.startsWith("/web-render/")) {
+      if (!isAuthorizedHttp(req)) {
+        sendJson(res, 401, { ok: false, error: "unauthorized", message: "Bearer token required." }, { "WWW-Authenticate": "Bearer" });
+        return;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed" }, { Allow: "POST, OPTIONS" });
+        return;
+      }
+      try {
+        const raw = await readBody(req, 2 * 1024 * 1024);
+        const body = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+        let out;
+        if (pathname === "/web-render/open") {
+          out = await webRenderer.open(body);
+        } else if (pathname === "/web-render/input") {
+          out = await webRenderer.input(body);
+        } else if (pathname === "/web-render/close") {
+          out = await webRenderer.closeTab(String(body?.id || ""));
+        } else {
+          sendJson(res, 404, { ok: false, error: "not_found", path: pathname });
+          return;
+        }
+        sendJson(res, out?.ok === false ? 404 : 200, out);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: "web_render_failed", message: String(err?.message || err) });
+      }
+      return;
+    }
     if (pathname === "/mcp") {
       if (!isAuthorizedHttp(req)) {
         sendJson(res, 401, { ok: false, error: "unauthorized", message: "Bearer token required." }, { "WWW-Authenticate": "Bearer" });
@@ -1946,6 +2390,11 @@ export async function createSpatialMcpBridge(options = {}) {
     },
     async close() {
       clearInterval(cleanupTimer);
+      try {
+        await webRenderer.close();
+      } catch {
+        /* ignore */
+      }
       for (const res of sseClients) {
         try {
           res.end();

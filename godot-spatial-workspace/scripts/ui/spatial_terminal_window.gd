@@ -1,9 +1,10 @@
 class_name SpatialTerminalWindow
 extends "res://scripts/ui/spatial_window_3d.gd"
-## T3 Code style "Terminal" surface: quick command chips, monospace scrollable
-## output, command input with dictation and Run button. Commands are emitted
-## through `command_requested` (routed by the host through
-## OpenCodeV2Client.run_shell() or the MCP bridge + SafetyGate).
+## T3 Code style "Terminal" surface: monospace scrollable output, command input
+## with an embedded microphone icon, contextual Run / quick suggestions in the
+## fixed bottom ornament, and an overflow "…" menu. Commands are emitted through
+## `command_requested` (routed by the host through OpenCodeV2Client.run_shell()
+## or the MCP bridge + SafetyGate).
 
 signal command_requested(command: String)
 signal close_requested()
@@ -12,19 +13,20 @@ signal dictation_requested()
 const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
 const SpatialViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
+const ContextChromeScript := preload("res://scripts/ui/context_chrome.gd")
 
 const PANEL_SIZE := Vector2(0.84, 0.52)
 const VIEWPORT_SIZE := Vector2i(1260, 780)
 const QUICK_COMMANDS := ["git status", "git diff --stat", "ls", "clear"]
 
-const TEXT_PRIMARY := Color(0.93, 0.97, 0.94, 1.0)
-const TEXT_SECONDARY := Color(0.72, 0.76, 0.84, 0.95)
-const TEXT_MUTED := Color(0.58, 0.62, 0.70, 0.9)
-const ACCENT := Color(0.56, 0.76, 1.0, 1.0)
-const TERMINAL_OUTPUT := Color(0.88, 0.94, 0.90, 1.0)
-const TERMINAL_PROMPT := Color(0.60, 0.82, 1.0, 1.0)
-const TERMINAL_ERROR := Color(1.0, 0.62, 0.62, 1.0)
-const PANEL_BG := Color(1.0, 1.0, 1.0, 0.045)
+const TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0)
+const TEXT_SECONDARY := Color(0.6980, 0.6745, 0.7294, 1.0)
+const TEXT_MUTED := Color(0.6039, 0.5804, 0.6510, 1.0)
+const ACCENT := Color(1.0, 0.1882, 0.2824, 1.0)
+const TERMINAL_OUTPUT := Color(0.9490, 0.9412, 0.9608, 1.0)
+const TERMINAL_PROMPT := Color(0.2902, 0.8706, 0.5020, 1.0)
+const TERMINAL_ERROR := Color(1.0, 0.3608, 0.4235, 1.0)
+const PANEL_BG := Color(0.0353, 0.0275, 0.0431, 0.94)
 
 var panel_size: Vector2 = PANEL_SIZE
 var _viewport: SubViewport = null
@@ -53,6 +55,9 @@ var _command_input: LineEdit = null
 var _run_button: Button = null
 var _dictate_button: Button = null
 var _mono_font: SystemFont = null
+var _chrome_context: Node = null
+var _overflow_button: Button = null
+var _quick_chips: Array[Button] = []
 
 
 func _ready() -> void:
@@ -100,7 +105,7 @@ func _build_window_nodes() -> void:
 	_viewport.handle_input_locally = true
 	_viewport.gui_embed_subwindows = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_viewport.msaa_2d = Viewport.MSAA_2X
+	_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	add_child(_viewport)
 
@@ -120,8 +125,10 @@ func _build_window_nodes() -> void:
 	_glass_material.shader = VisionOSGlassShader
 	_glass_material.set_shader_parameter("content_tex", _viewport.get_texture())
 	_glass_material.set_shader_parameter("aspect_ratio", panel_size.x / maxf(panel_size.y, 0.01))
-	_glass_material.set_shader_parameter("corner_radius", 0.045)
-	_glass_material.set_shader_parameter("border_width", 0.007)
+	_glass_material.set_shader_parameter("corner_radius", 0.032)
+	_glass_material.set_shader_parameter("border_width", 0.004)
+	_glass_material.set_shader_parameter("border_color", Color(0.949, 0.941, 0.961, 0.14))
+	_glass_material.set_shader_parameter("glass_tint", Color(0.0471, 0.0392, 0.0549, 0.88))
 	_glass_material.set_shader_parameter("hover_mix", 0.0)
 	_glass_material.set_shader_parameter("focus_dim", 1.0)
 	_glass_material.set_shader_parameter("panel_alpha", 1.0)
@@ -201,8 +208,11 @@ func _sync_visibility_state() -> void:
 		_collider.collision_layer = 2 if active else 0
 		_collider.monitorable = active
 	get_surface_chrome().set_colliders_enabled(active)
-	if not active and _dragging:
-		_release_drag()
+	if not active:
+		if _chrome_context != null and _chrome_context.has_method("close_menu"):
+			_chrome_context.call("close_menu")
+		if _dragging:
+			_release_drag()
 
 
 func _get_xr_manager() -> Node:
@@ -215,47 +225,14 @@ func _get_xr_manager() -> Node:
 
 
 func _release_drag() -> void:
-	if _dragging and _drag_hand >= 0 and _xr_cache != null and is_instance_valid(_xr_cache) and _xr_cache.has_method("release_grip"):
-		_xr_cache.call("release_grip", _drag_hand, self)
+	release_window_drag(_xr_cache)
 	_dragging = false
 	_drag_hand = -1
 
 
 func _update_chrome_and_drag(xr: Node) -> void:
-	var chrome := get_surface_chrome()
-	if _dragging:
-		var held: bool = bool(xr.call("is_grip_pressed", _drag_hand)) if xr.has_method("is_grip_pressed") else false
-		if not held:
-			_release_drag()
-		elif xr.has_method("get_aim_origin") and xr.has_method("get_aim_direction"):
-			var origin: Vector3 = xr.call("get_aim_origin", _drag_hand) as Vector3
-			var dir: Vector3 = xr.call("get_aim_direction", _drag_hand) as Vector3
-			if dir.length_squared() > 0.0001:
-				global_position = origin + dir.normalized() * _drag_depth + _drag_offset
-	else:
-		for hand: int in [0, 1]:
-			if not (xr.has_method("can_claim_grip_press") and bool(xr.call("can_claim_grip_press", hand, self))):
-				continue
-			var hit: Dictionary = chrome.hit_grab_bar(xr, hand, self, false, 0.012, 0.038, 0.05)
-			if hit.is_empty():
-				continue
-			var claimed: bool = true
-			if xr.has_method("claim_grip"):
-				claimed = bool(xr.call("claim_grip", hand, self))
-			if not claimed:
-				continue
-			var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
-			var origin: Vector3 = global_position
-			if xr.has_method("get_aim_origin"):
-				origin = xr.call("get_aim_origin", hand) as Vector3
-			_drag_hand = hand
-			_drag_depth = maxf(origin.distance_to(hit_pos), 0.25)
-			_drag_offset = global_position - hit_pos
-			_dragging = true
-			break
-	var state: Dictionary = chrome.update_interaction(xr, self, _dragging, false)
-	if bool(state.get("close_requested", false)):
-		request_close()
+	_dragging = update_chrome_and_window_drag(xr, Callable(self, "request_close"))
+	_drag_hand = _win_drag_hand
 
 
 # --- 2D UI -------------------------------------------------------------------
@@ -286,34 +263,33 @@ func _make_label(text: String, font_size: int = 16, color: Color = TEXT_PRIMARY)
 func _build_ui(host: Control) -> void:
 	var backdrop := PanelContainer.new()
 	backdrop.name = "Backdrop"
-	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.06, 0.07, 0.09, 0.70), Color(1.0, 1.0, 1.0, 0.10), 28, 14))
+	backdrop.add_theme_stylebox_override("panel", _style_panel(Color(0.0902, 0.0745, 0.1137, 0.76), Color(0.9490, 0.9412, 0.9608, 0.14), 28, 14))
 	host.add_child(backdrop)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	_chrome_context = ContextChromeScript.new()
+	_chrome_context.name = "ContextChrome"
+	host.add_child(_chrome_context)
+	_chrome_context.call("setup", host, _bridge, 82.0)
+	_chrome_context.set("menu_provider", Callable(self, "_build_terminal_menu_items"))
+	_chrome_context.set("detail_provider", Callable(self, "_build_dwell_detail"))
+
 	var col := VBoxContainer.new()
 	col.name = "TerminalColumn"
-	col.add_theme_constant_override("separation", 10)
+	col.add_theme_constant_override("separation", 12)
 	backdrop.add_child(col)
 
 	var header := HBoxContainer.new()
 	header.name = "Header"
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 22)
 	col.add_child(header)
 
 	var title := _make_label("Terminal", 20, TEXT_PRIMARY)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
 
-	for cmd_v: Variant in QUICK_COMMANDS:
-		var cmd: String = String(cmd_v)
-		var chip := Button.new()
-		chip.name = "QuickChip_%s" % cmd.replace(" ", "_")
-		chip.text = cmd
-		chip.tooltip_text = "Ejecutar: %s" % cmd
-		chip.focus_mode = Control.FOCUS_NONE
-		chip.custom_minimum_size = Vector2(0, 44)
-		chip.add_theme_font_size_override("font_size", 14)
-		chip.pressed.connect(_on_quick_chip_pressed.bind(cmd))
-		header.add_child(chip)
+	_overflow_button = _chrome_context.call("make_overflow_button", "OverflowButton") as Button
+	header.add_child(_overflow_button)
 
 	_mono_font = SystemFont.new()
 	_mono_font.font_names = PackedStringArray(["Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
@@ -343,41 +319,80 @@ func _build_ui(host: Control) -> void:
 
 	var input_row := HBoxContainer.new()
 	input_row.name = "CommandRow"
-	input_row.add_theme_constant_override("separation", 8)
+	input_row.add_theme_constant_override("separation", 12)
 	col.add_child(input_row)
 
+	var input_normal := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.72), Color(0.9490, 0.9412, 0.9608, 0.14), 22, 14)
+	input_normal.content_margin_right = 82.0
+	var input_focus := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.82), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 22, 14)
+	input_focus.content_margin_right = 82.0
 	_command_input = LineEdit.new()
 	_command_input.name = "CommandInput"
 	_command_input.placeholder_text = "Comando… (Enter para ejecutar)"
 	_command_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_command_input.custom_minimum_size = Vector2(0, 52)
+	_command_input.custom_minimum_size = Vector2(0, 72)
 	_command_input.add_theme_font_override("font", _mono_font)
-	_command_input.add_theme_font_size_override("font_size", 17)
+	_command_input.add_theme_font_size_override("font_size", 18)
 	_command_input.add_theme_color_override("font_color", TEXT_PRIMARY)
 	_command_input.add_theme_color_override("font_placeholder_color", TEXT_MUTED)
-	_command_input.add_theme_stylebox_override("normal", _style_panel(Color(0.04, 0.05, 0.08, 0.68), Color(1.0, 1.0, 1.0, 0.16), 16, 12))
-	_command_input.add_theme_stylebox_override("focus", _style_panel(Color(0.04, 0.05, 0.08, 0.78), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 16, 12))
+	_command_input.add_theme_stylebox_override("normal", input_normal)
+	_command_input.add_theme_stylebox_override("focus", input_focus)
 	_command_input.text_submitted.connect(_on_command_submitted)
+	_command_input.text_changed.connect(_on_command_text_changed)
+	_command_input.focus_entered.connect(_on_command_focus_changed)
+	_command_input.focus_exited.connect(_on_command_focus_changed)
 	input_row.add_child(_command_input)
 
 	_dictate_button = Button.new()
 	_dictate_button.name = "DictateButton"
-	_dictate_button.text = "🎙️ Dictar"
+	_dictate_button.text = "🎙"
+	_dictate_button.tooltip_text = "Dictar comando"
 	_dictate_button.toggle_mode = true
-	_dictate_button.focus_mode = Control.FOCUS_NONE
-	_dictate_button.custom_minimum_size = Vector2(150, 52)
-	_dictate_button.add_theme_font_size_override("font_size", 16)
+	_dictate_button.focus_mode = Control.FOCUS_ALL
+	_dictate_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_dictate_button.add_theme_font_size_override("font_size", 24)
 	_dictate_button.toggled.connect(_on_dictate_toggled)
-	input_row.add_child(_dictate_button)
+	_command_input.add_child(_dictate_button)
+	_dictate_button.anchor_left = 1.0
+	_dictate_button.anchor_right = 1.0
+	_dictate_button.anchor_top = 0.0
+	_dictate_button.anchor_bottom = 1.0
+	_dictate_button.offset_left = -70.0
+	_dictate_button.offset_right = -3.0
+	_dictate_button.offset_top = 3.0
+	_dictate_button.offset_bottom = -3.0
+	VisionOSThemeScript.enforce_button_ergonomics(_dictate_button)
+	_chrome_context.call("style_icon_button", _dictate_button, false)
 
 	_run_button = Button.new()
 	_run_button.name = "RunButton"
 	_run_button.text = "Run"
+	_run_button.tooltip_text = "Ejecutar comando (Enter)"
 	_run_button.focus_mode = Control.FOCUS_NONE
-	_run_button.custom_minimum_size = Vector2(96, 52)
-	_run_button.add_theme_font_size_override("font_size", 17)
+	_run_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_run_button.custom_minimum_size = Vector2(128, 66)
+	_run_button.add_theme_font_size_override("font_size", 18)
+	_run_button.visible = false
 	_run_button.pressed.connect(_on_run_pressed)
-	input_row.add_child(_run_button)
+	_chrome_context.call("add_ornament_control", _run_button)
+	_chrome_context.call("style_icon_button", _run_button, true)
+
+	for cmd_v: Variant in QUICK_COMMANDS:
+		var cmd: String = String(cmd_v)
+		var chip := Button.new()
+		chip.name = "QuickChip_%s" % cmd.replace(" ", "_")
+		chip.text = cmd
+		chip.tooltip_text = "Ejecutar: %s" % cmd
+		chip.focus_mode = Control.FOCUS_NONE
+		chip.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		chip.custom_minimum_size = Vector2(0, 66)
+		chip.add_theme_font_size_override("font_size", 17)
+		chip.pressed.connect(_on_quick_chip_pressed.bind(cmd))
+		chip.focus_entered.connect(func() -> void: call_deferred("_update_context_controls"))
+		chip.focus_exited.connect(func() -> void: call_deferred("_update_context_controls"))
+		chip.visible = false
+		_chrome_context.call("add_ornament_control", chip)
+		_quick_chips.append(chip)
 
 
 # --- Public API --------------------------------------------------------------
@@ -408,10 +423,7 @@ func append_output(text: String, is_error: bool = false) -> void:
 	for line: String in text.split("\n"):
 		_output_lines.append(line)
 		var escaped: String = line.replace("[", "[lb]")
-		if is_error:
-			_output_bbcode.append("[color=#%s]%s[/color]" % [color, escaped])
-		else:
-			_output_bbcode.append("[color=#%s]%s[/color]" % [color, escaped])
+		_output_bbcode.append("[color=#%s]%s[/color]" % [color, escaped])
 	_render_output()
 	_scroll_to_bottom()
 
@@ -438,15 +450,20 @@ func submit_command(command: String) -> void:
 		return
 	_append_prompt_line(clean)
 	command_requested.emit(clean)
-	if _client != null and _client.has_method("run_shell") and not _session_id.is_empty():
-		_client.call("run_shell", _session_id, clean)
+	if _client != null and _client.has_method("run_shell"):
+		if _session_id.is_empty():
+			append_output("Sin sesión activa de OpenCode. Abrí un hilo nuevo para ejecutar comandos.", true)
+		else:
+			_client.call("run_shell", _session_id, clean)
+	else:
+		append_output("OpenCode offline: no hay cliente conectado. Iniciá el servidor o abrí un hilo.", true)
 
 
 func set_dictating(active: bool) -> void:
 	_dictating = active
 	if _dictate_button != null and is_instance_valid(_dictate_button):
 		_dictate_button.set_pressed_no_signal(active)
-		_dictate_button.text = "⏹ Detener" if active else "🎙️ Dictar"
+	_apply_dictate_button_visuals()
 
 
 func append_dictated_text(text: String, auto_send: bool = false) -> void:
@@ -462,6 +479,7 @@ func append_dictated_text(text: String, auto_send: bool = false) -> void:
 		else:
 			_command_input.text = current + clean
 		_command_input.caret_column = _command_input.text.length()
+		_update_context_controls()
 		if auto_send:
 			submit_command(_command_input.text)
 	elif auto_send:
@@ -482,7 +500,7 @@ func _render_output() -> void:
 	if _output_view == null:
 		return
 	if _output_bbcode.is_empty():
-		_output_view.text = "[color=#%s]Terminal lista. Usá los chips o escribí un comando.[/color]" % TEXT_MUTED.to_html(false)
+		_output_view.text = "[color=#%s]Terminal lista. Escribí un comando o abrí el menú ⋯.[/color]" % TEXT_MUTED.to_html(false)
 		return
 	_output_view.text = "\n".join(_output_bbcode)
 
@@ -514,9 +532,71 @@ func _on_quick_chip_pressed(command: String) -> void:
 	submit_command(command)
 
 
+func _build_terminal_menu_items() -> Array:
+	var items: Array = []
+	items.append({"header": "Comandos rápidos"})
+	for cmd_v: Variant in QUICK_COMMANDS:
+		var cmd: String = String(cmd_v)
+		items.append({
+			"text": cmd,
+			"callback": Callable(self, "_on_quick_chip_pressed").bind(cmd),
+		})
+	items.append({"header": "Acciones"})
+	items.append({
+		"text": "Limpiar salida",
+		"callback": Callable(self, "clear_output"),
+	})
+	items.append({
+		"text": "⏹ Detener dictado" if _dictating else "🎙 Dictar",
+		"callback": Callable(self, "_on_menu_dictate"),
+	})
+	return items
+
+
+func _on_menu_dictate() -> void:
+	var next: bool = not _dictating
+	if _dictate_button != null and is_instance_valid(_dictate_button):
+		_dictate_button.set_pressed_no_signal(next)
+	_on_dictate_toggled(next)
+
+
+func _on_command_text_changed(_new_text: String) -> void:
+	_update_context_controls()
+
+
+func _on_command_focus_changed() -> void:
+	# Focus moving input -> quick chip fires exit before enter; defer so the
+	# ornament is not collapsed mid-click (which used to swallow chip presses).
+	call_deferred("_update_context_controls")
+
+
+func _update_context_controls() -> void:
+	if _command_input == null or not is_instance_valid(_command_input):
+		return
+	if not is_inside_tree():
+		return
+	var has_text: bool = not _command_input.text.strip_edges().is_empty()
+	var focused: bool = _command_input.has_focus()
+	var chip_focused: bool = false
+	for chip: Button in _quick_chips:
+		if chip != null and is_instance_valid(chip) and chip.has_focus():
+			chip_focused = true
+			break
+	var controls_focused: bool = focused or chip_focused
+	if _run_button != null and is_instance_valid(_run_button):
+		_run_button.visible = has_text
+	for chip: Button in _quick_chips:
+		if chip != null and is_instance_valid(chip):
+			chip.visible = (not has_text) and controls_focused
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("set_forced_reveal", has_text or chip_focused)
+		_chrome_context.call("refresh_reveal")
+
+
 func _on_command_submitted(text: String) -> void:
 	if _command_input != null:
 		_command_input.text = ""
+	_update_context_controls()
 	submit_command(text)
 
 
@@ -524,11 +604,45 @@ func _on_run_pressed() -> void:
 	var text: String = _command_input.text if _command_input != null else ""
 	if _command_input != null:
 		_command_input.text = ""
+	_update_context_controls()
 	submit_command(text)
+
+
+func _apply_dictate_button_visuals() -> void:
+	if _dictate_button == null or not is_instance_valid(_dictate_button):
+		return
+	_dictate_button.text = "■" if _dictating else "🎙"
+	_dictate_button.tooltip_text = "Detener dictado" if _dictating else "Dictar comando"
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("style_icon_button", _dictate_button, _dictating)
 
 
 func _on_dictate_toggled(pressed: bool) -> void:
 	_dictating = pressed
-	if _dictate_button != null:
-		_dictate_button.text = "⏹ Detener" if pressed else "🎙️ Dictar"
+	_apply_dictate_button_visuals()
 	dictation_requested.emit()
+
+
+func _build_dwell_detail() -> Dictionary:
+	var lines: Array[String] = []
+	lines.append("Sesión: %s" % (_session_id if not _session_id.is_empty() else "local"))
+	lines.append("Líneas de salida: %d" % _output_lines.size())
+	lines.append("Dictado: %s" % ("activo" if _dictating else "en espera"))
+	return {"title": "Terminal", "lines": lines}
+
+
+func get_dwell_state() -> String:
+	return String(_chrome_context.call("get_dwell_state")) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"
+
+
+func is_detail_expanded() -> bool:
+	return bool(_chrome_context.call("is_detail_expanded")) if _chrome_context != null and is_instance_valid(_chrome_context) else false
+
+
+func set_detail_expanded(expanded: bool, reason: String = "api") -> void:
+	if _chrome_context != null and is_instance_valid(_chrome_context):
+		_chrome_context.call("set_detail_expanded", expanded, reason)
+
+
+func advance_dwell_for_test(delta: float, pointer_px: Vector2 = Vector2(-1.0, -1.0)) -> String:
+	return String(_chrome_context.call("advance_dwell_for_test", delta, pointer_px)) if _chrome_context != null and is_instance_valid(_chrome_context) else "rest"

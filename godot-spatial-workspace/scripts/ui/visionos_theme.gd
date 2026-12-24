@@ -1,16 +1,54 @@
 class_name VisionOSTheme extends RefCounted
 
+const PicoTokens = preload("res://scripts/ui/pico_ui_tokens.gd")
+
 const SKY := Color(0.80, 0.88, 0.97, 1.0)
 const LAVENDER := Color(0.82, 0.87, 0.95, 1.0)
-const MINT := Color(0.72, 0.88, 0.82, 1.0)
-const ACCENT := Color(0.78, 0.88, 1.0, 1.0)
-const GLASS_BASE := Color(0.11, 0.12, 0.15, 0.78)
-const TEXT_PRIMARY := Color(0.96, 0.97, 0.99, 1.0)
-const TEXT_SECONDARY := Color(0.70, 0.74, 0.80, 0.92)
-const TEXT_DISABLED := Color(0.96, 0.97, 0.99, 0.42)
-const BORDER_SPECULAR := Color(1.0, 1.0, 1.0, 0.20)
-const BORDER_SUBTLE := Color(1.0, 1.0, 1.0, 0.12)
+const MINT := Color(0.2902, 0.8706, 0.5020, 1.0)
+const ACCENT := Color(1.0, 0.1882, 0.2824, 1.0)
+
+# --- Aeri (ytm-rs) warm plum-obsidian MR design tokens ----------------------
+const BG_OBSIDIAN := Color(0.0471, 0.0392, 0.0549, 1.0) # #0C0A0E
+const BG_WELL := Color(0.0353, 0.0275, 0.0431, 1.0) # #09070B
+const SURFACE_BASE := Color(0.1098, 0.0941, 0.1255, 1.0) # #1C1820
+const SURFACE_MENU := Color(0.1490, 0.1333, 0.1647, 1.0) # #26222A
+const SURFACE_CARD := Color(0.0902, 0.0745, 0.1137, 1.0) # #17131D
+const TEXT_MUTED_AA := Color(0.6039, 0.5804, 0.6510, 1.0) # #9A94A6 (>= 4.5:1 on surface base)
+const SURFACE_SIDEBAR := Color(0.0, 0.0, 0.0, 0.32)
+const SURFACE_DRAWER := Color(0.0, 0.0, 0.0, 0.42)
+const GLASS_BASE := Color(0.0471, 0.0392, 0.0549, 0.88)
+const TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0) # #F2F0F5
+const TEXT_SECONDARY := Color(0.6980, 0.6745, 0.7294, 1.0) # #B2ACBA
+const TEXT_MUTED := Color(0.6039, 0.5804, 0.6510, 1.0) # #9A94A6 (AA on dark surfaces)
+const TEXT_ON_LIGHT := Color(0.0588, 0.0588, 0.0588, 1.0) # #0F0F0F
+const TEXT_DISABLED := Color(0.9490, 0.9412, 0.9608, 0.55)
+const ACCENT_PRIMARY := Color(1.0, 0.1882, 0.2824, 1.0) # #FF3048
+const ACCENT_HOVER := Color(1.0, 0.3020, 0.3804, 1.0) # #FF4D61
+const ACCENT_SOFT := Color(1.0, 0.1882, 0.2824, 0.18)
+const PRIMARY_PILL_BG := Color(0.9412, 0.9412, 0.9412, 1.0) # #F0F0F0
+const PRIMARY_PILL_HOVER := Color(0.9804, 0.9765, 0.9843, 1.0) # #FAF9FB (soft white, avoids #FFFFFF glare)
+const SEMANTIC_OK := Color(0.2902, 0.8706, 0.5020, 1.0) # #4ADE80
+const SEMANTIC_WARN := Color(1.0, 0.7020, 0.2784, 1.0) # #FFB347
+const SEMANTIC_ERROR := Color(1.0, 0.3608, 0.4235, 1.0) # #FF5C6C
+const SEMANTIC_LINK := Color(0.2431, 0.6510, 1.0, 1.0) # #3EA6FF
+const BORDER_SPECULAR := Color(0.9490, 0.9412, 0.9608, 0.14)
+const BORDER_SUBTLE := Color(0.9490, 0.9412, 0.9608, 0.08)
 const CONTENT_MARGIN := 8.0
+## Modal/overlay scrim for focused surfaces and Spotlight.
+const SCRIM_BG := Color(0.0353, 0.0275, 0.0431, 0.72)
+
+# --- Cross-platform spatial UI convergence (visionOS / PICO OS / Meta) ------
+## Meta Horizon OS: 14 px is the legibility floor; 18 px is comfortable reading.
+## PICO OS: 16 dmm minimum / 20 dmm recommended (~12.5 / 16 pt); visionOS default 17 pt.
+const TEXT_MIN_PX := 14
+const TEXT_READING_PX := 18
+## visionOS 60 pt buttons/targets, Meta 60 dp primary hand targets, PICO 56 dp floor.
+const SPATIAL_TARGET_MIN_PX := 60
+## Meta Horizon OS compact hit target floor (48 dp).
+const SPATIAL_TARGET_COMPACT_PX := 48
+## Meta asymmetric hover timing: react fast, release slower to avoid peripheral flicker.
+const HOVER_FADE_IN_SEC := 0.07
+const HOVER_FADE_OUT_SEC := 0.14
 
 # --- Ergonomic constants (T5 gaze targets + P2 readability) -----------------
 ## Minimum gaze/pinch target size: 3 degrees at 1.25 m of arm's-length UI.
@@ -21,6 +59,24 @@ const TARGET_SPACING_MIN_PX := 22
 const BODY_FONT_MID_PX := 18
 const BODY_FONT_WALL_25M_PX := 26
 const BODY_FONT_FAR_32M_PX := 34
+
+# --- PICO Design Token aliases (non-breaking, additive) -----------------------
+## PICO minimum font floor (12 sp) for legible text; VisionOSTheme keeps 18 px floor for body.
+const PICO_MIN_FONT_PX := 12
+## PICO hotspot target (56 dp) for primary interactive controls.
+const PICO_HOTSPOT_DP := 56
+## PICO motion feedback ceiling (< 300 ms).
+const PICO_MOTION_FEEDBACK_MS := 300
+## PICO transition range for large/framework elements (300–800 ms).
+const PICO_MOTION_TRANSITION_MIN_MS := 300
+const PICO_MOTION_TRANSITION_MAX_MS := 800
+## PICO toolbar elevation (16 dp).
+const PICO_TOOLBAR_ELEVATION_DP := 16
+## PICO augment margin from window edge (≤ 32 dp).
+const PICO_AUGMENT_MARGIN_DP := 32
+## PICO snack bottom margin (32 dp) and auto-dismiss (4 s).
+const PICO_SNACK_BOTTOM_DP := 32
+const PICO_SNACK_AUTO_DISMISS_MS := 4000
 
 ## Control class names that share the Button theme item namespace.
 const TOGGLE_TYPES: PackedStringArray = ["CheckBox", "CheckButton"]
@@ -34,6 +90,20 @@ static func recommended_font_px_for_distance(distance_m: float) -> int:
 	if distance_m <= 2.6:
 		return BODY_FONT_WALL_25M_PX
 	return BODY_FONT_FAR_32M_PX
+
+
+## PICO typography token by name (delegates to PicoUiTokens via preload so a
+## stale global class cache can never break theme loading).
+## token: "display_l" | "display_m" | "display_s" | "headline_l" | "headline_m" |
+##        "headline_s" | "title_l" | "title_m" | "title_s" | "label_l" | "label_m" |
+##        "body_l" | "body_m" | "body_s"
+static func pico_font_px(token: String) -> int:
+	return PicoTokens.pico_font_px(token)
+
+
+## Clamp a font size to the PICO minimum (12 px). Does not affect VisionOSTheme's 18 px body floor.
+static func clamp_font_px_pico(px: int) -> int:
+	return maxi(px, PICO_MIN_FONT_PX)
 
 
 ## Raises a button to the minimum gaze-target size and body font floor so it
@@ -66,7 +136,7 @@ static func make_platter_style(color: Color, radius: int = 22) -> StyleBoxFlat:
 	style.set_corner_detail(4)
 	return style
 
-static func make_glass_style(color: Color, alpha: float = 0.55, radius: int = 28) -> StyleBoxFlat:
+static func make_glass_style(color: Color, alpha: float = 0.86, radius: int = 28) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.set_bg_color(Color(color.r, color.g, color.b, alpha))
 	style.set_border_width_all(1)
@@ -228,45 +298,45 @@ static func make_button_theme(accent: Color) -> Theme:
 	var margin := Vector4(18.0, 14.0, 18.0, 14.0)
 	var pill_radius: int = 16
 
-	# Neutral visionOS frosted-glass pill states; keep accent available for
-	# callers that pass semantic colors without bleeding neon into the chrome.
-	var _accent_hint: Color = accent
+	# Aeri borderless translucent fill ladder (0.05..0.24, zero inner borders).
+	# Pressed/hover-pressed pick up the supplied accent as a 1 px feedback edge.
+	var accent_edge := Color(accent.r, accent.g, accent.b, 0.55)
 	var normal := _flat_style(
 		Color(1.0, 1.0, 1.0, 0.10),
-		Color(1.0, 1.0, 1.0, 0.16),
+		Color(0.0, 0.0, 0.0, 0.0),
 		pill_radius,
 		margin,
-		1
+		0
 	)
 	var hover := _flat_style(
-		Color(1.0, 1.0, 1.0, 0.20),
-		Color(1.0, 1.0, 1.0, 0.32),
+		Color(1.0, 1.0, 1.0, 0.18),
+		Color(0.0, 0.0, 0.0, 0.0),
 		pill_radius,
 		margin,
-		1
+		0
 	)
 	var pressed := _flat_style(
-		Color(1.0, 1.0, 1.0, 0.30),
-		Color(1.0, 1.0, 1.0, 0.40),
+		Color(1.0, 1.0, 1.0, 0.24),
+		accent_edge,
 		pill_radius,
 		margin,
 		1
 	)
 	var hover_pressed := _flat_style(
-		Color(1.0, 1.0, 1.0, 0.34),
-		Color(1.0, 1.0, 1.0, 0.44),
+		Color(1.0, 1.0, 1.0, 0.26),
+		accent_edge,
 		pill_radius,
 		margin,
 		1
 	)
 	var disabled := _flat_style(
 		Color(1.0, 1.0, 1.0, 0.05),
-		Color(1.0, 1.0, 1.0, 0.08),
+		Color(0.0, 0.0, 0.0, 0.0),
 		pill_radius,
 		margin,
-		1
+		0
 	)
-	var focus := _focus_ring(Color(0.88, 0.93, 1.0, 0.45), pill_radius)
+	var focus := make_focus_ring_style(TEXT_PRIMARY, pill_radius, 2, 3.0)
 
 	theme.set_stylebox("normal", "Button", normal)
 	theme.set_stylebox("hover", "Button", hover)
@@ -390,7 +460,7 @@ static func make_toggle_theme(accent: Color) -> Theme:
 		margin,
 		1
 	)
-	var focus := _focus_ring(Color(0.88, 0.93, 1.0, 0.45), 12)
+	var focus := make_focus_ring_style(TEXT_PRIMARY, 12, 2, 3.0)
 
 	# CheckBox icon set: rounded box with / without a check mark.
 	var box_unchecked := _check_texture(24, false, Color(1.0, 1.0, 1.0, 0.35), TEXT_PRIMARY)
@@ -457,3 +527,176 @@ static func make_toggle_theme(accent: Color) -> Theme:
 	theme.set_icon("radio_unchecked_disabled", "CheckBox", radio_off_disabled)
 
 	return theme
+
+
+# --- Aeri (ytm-rs) reusable stylebox helpers -------------------------------
+
+static func make_primary_pill_style(hover: bool = false, margin: Vector4 = Vector4(18.0, 10.0, 18.0, 10.0)) -> StyleBoxFlat:
+	return _flat_style(PRIMARY_PILL_HOVER if hover else PRIMARY_PILL_BG, Color(0, 0, 0, 0), 999, margin, 0)
+
+
+static func make_danger_pill_style(hover: bool = false, margin: Vector4 = Vector4(18.0, 10.0, 18.0, 10.0)) -> StyleBoxFlat:
+	return _flat_style(ACCENT_HOVER if hover else ACCENT_PRIMARY, Color(0, 0, 0, 0), 999, margin, 0)
+
+
+static func make_chip_style(selected: bool, margin: Vector4 = Vector4(12.0, 8.0, 12.0, 8.0)) -> StyleBoxFlat:
+	if selected:
+		return _flat_style(TEXT_PRIMARY, Color(0, 0, 0, 0), 10, margin, 0)
+	return _flat_style(Color(1.0, 1.0, 1.0, 0.09), Color(0, 0, 0, 0), 10, margin, 0)
+
+
+static func make_nav_row_style(active: bool, hovered: bool = false, margin: Vector4 = Vector4(12.0, 8.0, 12.0, 8.0)) -> StyleBoxFlat:
+	var bg := Color(1.0, 1.0, 1.0, 0.10 if active else (0.05 if hovered else 0.0))
+	var sb := _flat_style(bg, Color(0, 0, 0, 0), 11, margin, 0)
+	if active:
+		sb.border_width_left = 3
+		sb.border_color = ACCENT_PRIMARY
+	return sb
+
+
+static func make_input_style(focused: bool = false, margin: Vector4 = Vector4(16.0, 10.0, 16.0, 10.0)) -> StyleBoxFlat:
+	var bg := Color(1.0, 1.0, 1.0, 0.14 if focused else 0.09)
+	var border := Color(1.0, 1.0, 1.0, 0.25) if focused else Color(0, 0, 0, 0)
+	return _flat_style(bg, border, 999, margin, 1 if focused else 0)
+
+
+static func make_panel_surface_style(elevated: bool = false, radius: int = 14, margin: float = 10.0) -> StyleBoxFlat:
+	var bg := SURFACE_MENU if elevated else SURFACE_BASE
+	return _flat_style(bg, BORDER_SUBTLE, radius, Vector4(margin, margin, margin, margin), 1)
+
+
+static func make_well_style(radius: int = 10, margin: float = 10.0) -> StyleBoxFlat:
+	return _flat_style(BG_WELL, Color(0, 0, 0, 0), radius, Vector4(margin, margin, margin, margin), 0)
+
+
+# --- Unified UI kit (Aeri / Plum Obsidian presentation) ---------------------
+
+## High-visibility focus ring shared by panels, cards and project controls.
+static func make_focus_ring_style(
+	accent: Color = ACCENT_PRIMARY,
+	radius: int = 12,
+	width: int = 2,
+	expand: float = 3.0
+) -> StyleBoxFlat:
+	var ring := _flat_style(Color(0, 0, 0, 0), accent, radius, Vector4.ZERO, width)
+	ring.set_draw_center(false)
+	ring.set_border_width_all(width)
+	ring.set_expand_margin_all(expand)
+	# Dark outer halo keeps the light ring legible over bright passthrough/glass.
+	ring.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	ring.shadow_size = 3
+	return ring
+
+
+## One card/panel surface for every native surface (project panels, orb cards,
+## tool cards): plum surface + specular hairline, optional elevated state.
+static func make_unified_card_style(
+	elevated: bool = false,
+	radius: int = 24,
+	margin_h: float = 0.0,
+	margin_v: float = 0.0
+) -> StyleBoxFlat:
+	var base: Color = SURFACE_MENU if elevated else SURFACE_CARD
+	var bg := Color(base.r, base.g, base.b, 0.97)
+	return _flat_style(bg, BORDER_SPECULAR, radius, Vector4(margin_h, margin_v, margin_h, margin_v), 1)
+
+
+## Floating glass pill for ornaments, docks and system bars (visionOS glass /
+## PICO Cloud Crystal / Meta Horizon OS panel control bar). Keeps a specular
+## hairline and soft shadow so the chrome stays readable over passthrough.
+static func make_unified_glass_style(
+	elevated: bool = true,
+	radius: int = 999,
+	margin: Vector4 = Vector4(12.0, 8.0, 12.0, 8.0)
+) -> StyleBoxFlat:
+	var base: Color = SURFACE_MENU if elevated else SURFACE_CARD
+	var alpha: float = 0.90 if elevated else 0.94
+	var style := _flat_style(Color(base.r, base.g, base.b, alpha), BORDER_SPECULAR, radius, margin, 1)
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.28)
+	style.shadow_size = 10
+	style.set_anti_aliased(true)
+	style.set_corner_detail(8)
+	return style
+
+
+## Selected state with an accent indicator, paired with hover/pressed styles so
+## selection is never communicated by color alone (Meta / PICO / visionOS).
+static func make_selected_style(
+	accent: Color = ACCENT_PRIMARY,
+	radius: int = 12,
+	margin: Vector4 = Vector4(12.0, 8.0, 12.0, 8.0)
+) -> StyleBoxFlat:
+	var style := _flat_style(Color(accent.r, accent.g, accent.b, 0.16), Color(accent.r, accent.g, accent.b, 0.58), radius, margin, 1)
+	style.border_width_left = 3
+	return style
+
+
+## Modal/overlay scrim surface used behind Spotlight and focused dialogs.
+static func make_scrim_style(radius: int = 0) -> StyleBoxFlat:
+	return _flat_style(SCRIM_BG, Color(0.0, 0.0, 0.0, 0.0), radius, Vector4.ZERO, 0)
+
+
+## Applies the unified action hierarchy to any Button:
+##  - primary: light pill + dark ink (high contrast primary action)
+##  - secondary: translucent ghost pill
+##  - destructive: coral pill + dark ink (coral reserved for destruction)
+## All variants get a visible focus ring and consistent state colors.
+static func apply_unified_button_style(
+	btn: Button,
+	variant: String = "secondary",
+	font_size: int = 18,
+	radius: int = 999
+) -> void:
+	if btn == null:
+		return
+	var kind := variant.to_lower()
+	btn.focus_mode = Control.FOCUS_ALL
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.add_theme_font_size_override("font_size", maxi(font_size, PICO_MIN_FONT_PX))
+	var margin := Vector4(18.0, 10.0, 18.0, 10.0)
+	var normal_bg: Color
+	var hover_bg: Color
+	var pressed_bg: Color
+	var disabled_bg: Color
+	var fg: Color
+	var fg_disabled: Color = TEXT_DISABLED
+	match kind:
+		"primary":
+			normal_bg = PRIMARY_PILL_BG
+			hover_bg = PRIMARY_PILL_HOVER
+			pressed_bg = Color(0.82, 0.82, 0.83, 1.0)
+			disabled_bg = Color(1.0, 1.0, 1.0, 0.06)
+			fg = TEXT_ON_LIGHT
+		"destructive", "danger":
+			normal_bg = ACCENT_PRIMARY
+			hover_bg = ACCENT_HOVER
+			pressed_bg = Color(0.82, 0.13, 0.22, 1.0)
+			disabled_bg = Color(1.0, 1.0, 1.0, 0.05)
+			fg = TEXT_ON_LIGHT
+		_:
+			normal_bg = Color(1.0, 1.0, 1.0, 0.10)
+			hover_bg = Color(1.0, 1.0, 1.0, 0.18)
+			pressed_bg = Color(1.0, 1.0, 1.0, 0.24)
+			disabled_bg = Color(1.0, 1.0, 1.0, 0.04)
+			fg = TEXT_PRIMARY
+	btn.add_theme_color_override("font_color", fg)
+	btn.add_theme_color_override("font_hover_color", fg)
+	btn.add_theme_color_override("font_pressed_color", fg)
+	btn.add_theme_color_override("font_hover_pressed_color", fg)
+	btn.add_theme_color_override("font_focus_color", fg)
+	btn.add_theme_color_override("font_disabled_color", fg_disabled)
+	btn.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0))
+	for state_name in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+		var bg := normal_bg
+		if state_name == "hover":
+			bg = hover_bg
+		elif state_name == "pressed" or state_name == "hover_pressed":
+			bg = pressed_bg
+		elif state_name == "disabled":
+			bg = disabled_bg
+		var sb: StyleBoxFlat
+		if state_name == "focus":
+			sb = make_focus_ring_style(TEXT_PRIMARY, radius, 2, 3.0)
+		else:
+			sb = _flat_style(bg, Color(0, 0, 0, 0), radius, margin, 0)
+		btn.add_theme_stylebox_override(state_name, sb)

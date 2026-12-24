@@ -1,0 +1,23 @@
+{
+  "name": "spatial_mesh_and_hands",
+  "description": "Diagnose real PICO spatial mesh + hand tracking, force wireframe visibility, test synthetic move/close, and capture screenshots. Works on Desktop demo and PICO debug APK.",
+  "steps": [
+    { "name": "wait_ready", "wait_ms": 1200 },
+    { "name": "telemetry", "tool": "xr_test_telemetry", "args": {}, "expect": { "ok": true, "build_id": "2026-12-23-perf-hotpaths" } },
+    { "name": "hand_diagnostics", "tool": "xr_test_hand_diagnostics", "args": {}, "expect": { "ok": true } },
+    { "name": "mesh_status_before", "tool": "xr_test_mesh", "args": { "action": "status" }, "expect": { "ok": true } },
+    { "name": "mesh_wireframe", "tool": "xr_test_mesh", "args": { "action": "set_mode", "mode": 3 }, "expect": { "ok": true, "mesh.visual_mode_name": "wireframe" } },
+    { "name": "mesh_start", "tool": "xr_test_mesh", "args": { "action": "start", "duration_sec": 4 }, "expect": { "ok": true, "mesh.lod": 0 } },
+    { "name": "wait_scan", "wait_ms": 1500 },
+    { "name": "mesh_status_scanning", "tool": "xr_test_mesh", "args": { "action": "status" }, "expect": { "ok": true, "mesh.visual_mode_name": "wireframe" } },
+    { "name": "capture_mesh", "action": "capture", "out": "spatial_mesh_test.png", "args": { "width": 960, "height": 540 }, "expect": { "ok": true, "black": false } },
+    { "name": "mesh_freeze", "tool": "xr_test_mesh", "args": { "action": "freeze" }, "expect": { "ok": true } },
+    { "name": "mesh_status_frozen", "tool": "xr_test_mesh", "args": { "action": "status" }, "expect": { "ok": true, "mesh.visual_mode_name": "wireframe" } },
+    { "name": "open_spotlight", "tool": "xr_test_click_hand_menu", "args": { "hand": "right", "action": "spotlight" }, "expect": { "ok": true } },
+    { "name": "wait_spotlight", "wait_ms": 350 },
+    { "name": "move_spotlight", "tool": "xr_test_move_window", "args": { "target": "SpotlightWindow3D", "delta": [0.16, 0.05, 0.0] }, "expect": { "ok": true, "moved_m": { "min": 0.02 } } },
+    { "name": "close_spotlight", "tool": "xr_test_close_window", "args": { "target": "SpotlightWindow3D" }, "expect": { "ok": true, "closed": true } },
+    { "name": "hand_diagnostics_after", "tool": "xr_test_hand_diagnostics", "args": {}, "expect": { "ok": true } },
+    { "name": "clear_overrides", "tool": "xr_test_clear_overrides", "args": {}, "expect": { "ok": true } }
+  ]
+}

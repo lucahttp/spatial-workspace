@@ -305,9 +305,9 @@ func _build_grid(node: Dictionary, parent: Control) -> Control:
 func _build_card(node: Dictionary, parent: Control) -> Control:
 	var card: PanelContainer = PanelContainer.new()
 	var accent: Color = _accent_of(node)
-	var tint: Color = Color(0.11, 0.12, 0.15).lerp(accent, 0.05)
+	var tint: Color = VisionOSThemeScript.SURFACE_CARD.lerp(accent, 0.05)
 	var style: StyleBoxFlat = VisionOSThemeScript.make_glass_style(
-		tint, 0.78, 22)
+		tint, 0.92, 22)
 	card.add_theme_stylebox_override("panel", style)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(card)
@@ -440,9 +440,9 @@ func _build_badge(node: Dictionary, parent: Control) -> Control:
 func _build_stat(node: Dictionary, parent: Control) -> Control:
 	var accent: Color = _accent_of(node)
 	var card: PanelContainer = PanelContainer.new()
-	var tint: Color = Color(0.11, 0.12, 0.15).lerp(accent, 0.06)
+	var tint: Color = VisionOSThemeScript.SURFACE_CARD.lerp(accent, 0.06)
 	var style: StyleBoxFlat = VisionOSThemeScript.make_glass_style(
-		tint, 0.76, 20)
+		tint, 0.90, 20)
 	card.add_theme_stylebox_override("panel", style)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(card)
@@ -591,7 +591,7 @@ func _build_code_block(node: Dictionary, parent: Control) -> Control:
 	if not language.is_empty():
 		var tag: Label = Label.new()
 		tag.text = language.to_upper()
-		tag.add_theme_font_size_override("font_size", 10)
+		tag.add_theme_font_size_override("font_size", 12) # PICO minimum 12 sp
 		tag.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_SECONDARY)
 		inner.add_child(tag)
 
@@ -692,15 +692,16 @@ func _build_chip_group(node: Dictionary, parent: Control) -> Control:
 		var chip: Button = Button.new()
 		chip.text = option_text
 		chip.toggle_mode = true
-		chip.focus_mode = Control.FOCUS_NONE
+		chip.focus_mode = Control.FOCUS_ALL
 		chip.button_pressed = selected.has(option_text)
-		chip.custom_minimum_size = Vector2(0.0, 30.0)
+		chip.custom_minimum_size = Vector2(0.0, 44.0)
 		chip.add_theme_stylebox_override("normal", VisionOSThemeScript.make_glass_style(
-			Color(0.11, 0.12, 0.15), 0.70, 15))
+			VisionOSThemeScript.SURFACE_CARD, 0.90, 15))
 		chip.add_theme_stylebox_override("hover", VisionOSThemeScript.make_glass_style(
-			Color(0.16, 0.18, 0.22), 0.82, 15))
+			VisionOSThemeScript.SURFACE_MENU, 0.94, 15))
 		chip.add_theme_stylebox_override("pressed", VisionOSThemeScript.make_glass_style(
 			VisionOSThemeScript.ACCENT, 0.22, 15))
+		chip.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, 15, 2, 3.0))
 		chip.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_PRIMARY)
 		chip.add_theme_color_override("font_hover_color", VisionOSThemeScript.TEXT_PRIMARY)
 		chip.add_theme_color_override("font_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
@@ -1174,7 +1175,7 @@ func _color_from_string(name: String) -> Color:
 		"yellow":
 			return Color(0.88, 0.82, 0.58, 1.0)
 		"white":
-			return Color(0.95, 0.96, 0.98, 1.0)
+			return VisionOSThemeScript.TEXT_PRIMARY
 		"black":
 			return Color(0.07, 0.08, 0.10, 1.0)
 		_:

@@ -198,20 +198,43 @@ var min_hold_sec: float = DEFAULT_MIN_HOLD_SEC
 var release_sec: float = DEFAULT_RELEASE_SEC
 
 var _definitions: Array[XRHandBodyPoseDefinition] = []
-## Hysteresis per definition/hand: key = definition index * 2 + hand,
-## value = {"active": bool, "hold": float, "release": float}.
-var _state: Dictionary = {}
+## Per-definition/per-hand hysteresis stored in parallel arrays instead of a
+## Dictionary of dictionaries, so evaluate_all() does not allocate a state
+## Dictionary per definition every frame. Key = definition index * 2 + hand
+## (hand 0 = left, 1 = right). Each slot holds {active, hold, release}.
+var _state_active: Array[bool] = []
+var _state_hold: PackedFloat32Array = PackedFloat32Array()
+var _state_release: PackedFloat32Array = PackedFloat32Array()
+
+
+## Sizes the per-definition/per-hand hysteresis arrays to match the current
+## definition count (slots = definition_count * 2, one per hand). New slots
+## start inactive with zero hold/release timers.
+func _ensure_state_size() -> void:
+	var target: int = _definitions.size() * 2
+	# Grow slots as needed (new slots start inactive with zero timers).
+	while _state_active.size() < target:
+		_state_active.append(false)
+		_state_hold.append(0.0)
+		_state_release.append(0.0)
+	# Shrink when definitions were removed (keeps indices aligned).
+	_state_active.resize(target)
+	_state_hold.resize(target)
+	_state_release.resize(target)
 
 
 func add_definition(definition: XRHandBodyPoseDefinition) -> void:
 	if definition == null:
 		return
 	_definitions.append(definition)
+	_ensure_state_size()
 
 
 func clear_definitions() -> void:
 	_definitions.clear()
-	reset()
+	_state_active.clear()
+	_state_hold.clear()
+	_state_release.clear()
 
 
 func get_definitions() -> Array[XRHandBodyPoseDefinition]:
@@ -433,10 +456,9 @@ func evaluate_all(
 		)
 		var fulfilled: bool = bool(evaluation.get("fulfilled", false))
 		var key: int = index * 2 + hand
-		var state: Dictionary = _state.get(key, {})
-		var active: bool = bool(state.get("active", false))
-		var hold: float = float(state.get("hold", 0.0))
-		var release: float = float(state.get("release", 0.0))
+		var active: bool = _state_active[key]
+		var hold: float = _state_hold[key]
+		var release: float = _state_release[key]
 		var started: bool = false
 		var ended: bool = false
 
@@ -459,7 +481,9 @@ func evaluate_all(
 		else:
 			hold = 0.0
 
-		_state[key] = {"active": active, "hold": hold, "release": release}
+		_state_active[key] = active
+		_state_hold[key] = hold
+		_state_release[key] = release
 
 		var progress: float = 0.0
 		if active:
@@ -485,17 +509,21 @@ func evaluate_all(
 
 
 func reset() -> void:
-	_state.clear()
+	for i in range(_state_active.size()):
+		_state_active[i] = false
+		_state_hold[i] = 0.0
+		_state_release[i] = 0.0
 
 
-## Clears the temporal hysteresis of one hand only (keys are index * 2 + hand).
+## Clears the temporal hysteresis of one hand only (slots are index * 2 + hand).
 func reset_hand(hand: int) -> void:
 	if hand != HAND_LEFT and hand != HAND_RIGHT:
 		return
-	var keys: Array = _state.keys()
-	for key in keys:
-		if int(key) % 2 == hand:
-			_state.erase(key)
+	for index in range(_definitions.size()):
+		var key: int = index * 2 + hand
+		_state_active[key] = false
+		_state_hold[key] = 0.0
+		_state_release[key] = 0.0
 
 
 ## Scores one reading (optionally mirrored) against a definition.

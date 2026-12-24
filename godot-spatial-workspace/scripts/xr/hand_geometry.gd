@@ -219,3 +219,185 @@ static func compute_feature_geometry(joints: Array[Vector3], palm_span: float = 
 		"along_norm": along_norm,
 		"ortho_gap_m": ortho_gap_m,
 	}
+
+
+## Multi-segment index-finger pointing ray from 26 OpenXR hand joints.
+## Blends distal phalanx trajectory (proximal -> tip) with the full shaft
+## (metacarpal -> distal) and places the origin along the index shaft so the
+## visual laser beam tracks where the finger actually points with minimal parallax.
+static func compute_index_pointing_ray(joints: Array[Vector3]) -> Dictionary:
+	if joints.size() < JOINT_COUNT:
+		return {"valid": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+	var required: Array[int] = [
+		XRHandTracker.HAND_JOINT_WRIST,
+		XRHandTracker.HAND_JOINT_PALM,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP,
+	]
+	for idx in required:
+		if not joints[idx].is_finite():
+			return {"valid": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+	var p_meta: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL]
+	var p_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL]
+	var p_inter: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE]
+	var p_dist: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL]
+	var p_tip: Vector3 = joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP]
+	var distal_vec: Vector3 = p_tip - p_prox
+	var shaft_vec: Vector3 = p_dist - p_meta
+	var dir: Vector3 = Vector3.ZERO
+	if distal_vec.length() > 0.015 and shaft_vec.length() > 0.015:
+		var distal_dir: Vector3 = distal_vec.normalized()
+		var shaft_dir: Vector3 = shaft_vec.normalized()
+		var blended: Vector3 = distal_dir * 0.70 + shaft_dir * 0.30
+		if blended.length_squared() > 1e-6:
+			dir = blended.normalized()
+		else:
+			dir = distal_dir
+	elif distal_vec.length() > 0.020:
+		dir = distal_vec.normalized()
+	else:
+		return {"valid": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+	var origin: Vector3 = p_prox.lerp(p_inter, 0.55)
+	if not origin.is_finite() or not dir.is_finite():
+		return {"valid": false, "origin": Vector3.ZERO, "direction": Vector3.ZERO}
+	return {
+		"valid": true,
+		"origin": origin,
+		"direction": dir,
+		"knuckle": p_prox,
+	}
+
+
+## Chord/chain finger curl ratio (PICO emulator hand tracking style).
+## 0.0 = extended (chord == bone chain length), approaching 1.0 when folded.
+## Uses only segment lengths, so it is invariant to hand size and stable
+## under tracker self-occlusion of intermediate phalanges.
+static func compute_chord_chain_ratio(points: Array[Vector3]) -> float:
+	if points.size() < 2:
+		return 0.0
+	for p in points:
+		if not p.is_finite():
+			return 0.0
+	var chain_length: float = 0.0
+	for i in range(points.size() - 1):
+		chain_length += points[i].distance_to(points[i + 1])
+	if chain_length < 1e-5:
+		return 0.0
+	var chord: float = points[0].distance_to(points[points.size() - 1])
+	return clampf(1.0 - chord / chain_length, 0.0, 1.0)
+
+
+## Blends angular curl and chord/chain ratio into a single 0..1 metric.
+static func blend_hybrid_curl(angle_curl: float, chord_ratio: float, angle_weight: float = 0.65) -> float:
+	var a: float = angle_curl if is_finite(angle_curl) else 0.0
+	var c: float = chord_ratio if is_finite(chord_ratio) else 0.0
+	var w: float = angle_weight if is_finite(angle_weight) else 0.65
+	w = clampf(w, 0.0, 1.0)
+	return clampf(lerpf(clampf(c, 0.0, 1.0), clampf(a, 0.0, 1.0), w), 0.0, 1.0)
+
+
+## Hybrid angle + chord/chain curl for one finger (0..1).
+static func compute_hybrid_finger_curl(joints: Array[Vector3], proximal: int, intermediate: int, distal: int, tip: int, metacarpal: int = -1) -> float:
+	if joints.size() < JOINT_COUNT:
+		return 0.0
+	var angle_value: float = compute_finger_curl(joints, proximal, intermediate, distal, tip, metacarpal)
+	var points: Array[Vector3] = []
+	if metacarpal >= 0:
+		points = [joints[metacarpal], joints[proximal], joints[intermediate], joints[distal], joints[tip]]
+	else:
+		points = [joints[proximal], joints[intermediate], joints[distal], joints[tip]]
+	return blend_hybrid_curl(angle_value, compute_chord_chain_ratio(points), 0.65)
+
+
+## Hybrid angle + chord/chain curl for the thumb (0..1).
+static func compute_hybrid_thumb_curl(joints: Array[Vector3]) -> float:
+	if joints.size() < JOINT_COUNT:
+		return 0.0
+	var angle_value: float = compute_thumb_curl(joints)
+	var points: Array[Vector3] = [
+		joints[XRHandTracker.HAND_JOINT_THUMB_METACARPAL],
+		joints[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL],
+		joints[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL],
+		joints[XRHandTracker.HAND_JOINT_THUMB_TIP],
+	]
+	return blend_hybrid_curl(angle_value, compute_chord_chain_ratio(points), 0.70)
+
+
+## Per-finger hybrid curls (index/middle/ring/pinky/thumb) in 0..1.
+static func compute_finger_curls_hybrid(joints: Array[Vector3]) -> Dictionary:
+	return {
+		"index": compute_hybrid_finger_curl(
+			joints,
+			XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL,
+			XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE,
+			XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL,
+			XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP,
+			XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL
+		),
+		"middle": compute_hybrid_finger_curl(
+			joints,
+			XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL,
+			XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_INTERMEDIATE,
+			XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_DISTAL,
+			XRHandTracker.HAND_JOINT_MIDDLE_FINGER_TIP,
+			XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL
+		),
+		"ring": compute_hybrid_finger_curl(
+			joints,
+			XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_PROXIMAL,
+			XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_INTERMEDIATE,
+			XRHandTracker.HAND_JOINT_RING_FINGER_PHALANX_DISTAL,
+			XRHandTracker.HAND_JOINT_RING_FINGER_TIP,
+			XRHandTracker.HAND_JOINT_RING_FINGER_METACARPAL
+		),
+		"pinky": compute_hybrid_finger_curl(
+			joints,
+			XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL,
+			XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_INTERMEDIATE,
+			XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_DISTAL,
+			XRHandTracker.HAND_JOINT_PINKY_FINGER_TIP,
+			XRHandTracker.HAND_JOINT_PINKY_FINGER_METACARPAL
+		),
+		"thumb": compute_hybrid_thumb_curl(joints),
+	}
+
+
+## Stable bone basis using the palm normal and knuckle lateral axis as roll
+## references (avoids the 90-degree flips of a fixed world reference when a
+## finger bone points along +/-X or +/-Y). Columns: X lateral, Y bone, Z roll.
+static func stable_bone_basis(a: Vector3, b: Vector3, palm_normal: Vector3, lateral_hint: Vector3, prev_z: Vector3 = Vector3.ZERO) -> Basis:
+	var delta: Vector3 = b - a
+	if not delta.is_finite() or delta.length_squared() < 1e-10:
+		return Basis.IDENTITY
+	var y: Vector3 = delta.normalized()
+	var z: Vector3 = Vector3.ZERO
+	if palm_normal.is_finite() and palm_normal.length_squared() > 1e-8:
+		var n: Vector3 = palm_normal.normalized()
+		var n_proj: Vector3 = n - y * n.dot(y)
+		if n_proj.length_squared() > 0.0025:
+			z = n_proj.normalized()
+	if z == Vector3.ZERO and prev_z.is_finite() and prev_z.length_squared() > 1e-8:
+		# Prefer the previous roll reference near singularities so the frame
+		# rotates continuously instead of snapping to a different fallback.
+		var p_proj: Vector3 = prev_z - y * prev_z.dot(y)
+		if p_proj.length_squared() > 0.0025:
+			z = p_proj.normalized()
+	if z == Vector3.ZERO and lateral_hint.is_finite() and lateral_hint.length_squared() > 1e-8:
+		var l_proj: Vector3 = lateral_hint - y * lateral_hint.dot(y)
+		if l_proj.length_squared() > 0.0025:
+			z = l_proj.normalized()
+	if z == Vector3.ZERO:
+		var axis: Vector3 = Vector3.RIGHT if absf(y.dot(Vector3.RIGHT)) < 0.9 else Vector3.FORWARD
+		var fallback: Vector3 = y.cross(axis)
+		if fallback.length_squared() < 1e-8:
+			fallback = y.cross(Vector3.UP)
+		z = fallback.normalized()
+	var x: Vector3 = y.cross(z)
+	if x.length_squared() < 1e-8:
+		return Basis.IDENTITY
+	x = x.normalized()
+	z = x.cross(y).normalized()
+	return Basis(x, y, z)

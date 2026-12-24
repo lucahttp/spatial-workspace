@@ -14,6 +14,7 @@ const CATEGORY_SYSTEM := "Sistema"
 const CATEGORY_ADVANCED := "Avanzado"
 
 const APPS := [
+	{"id": "caba_locales", "title": "Proyecto CABA", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Workspace espacial · 48 barrios · 254 locales"},
 	{"id": "notes", "title": "Notas", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Notas espaciales"},
 	{"id": "web", "title": "Browser", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Navegador WebView real y PDF"},
 	{"id": "files", "title": "Archivos", "category": CATEGORY_PRODUCTIVITY, "kind": Kind.WINDOW, "description": "Explorador de archivos del proyecto", "dev": false},
@@ -26,7 +27,7 @@ const APPS := [
 	{"id": "agent_studio", "title": "Agente IA", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "OpenCode v2 con streaming y superficies", "dev": false},
 	{"id": "side_chat", "title": "Side Chat", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Chat contextual junto a una superficie", "dev": false},
 	{"id": "scan", "title": "Escanear", "category": CATEGORY_AI, "kind": Kind.SPACE_ACTION, "description": "Escanear y anclar el espacio"},
-	{"id": "sensors", "title": "Sensores", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Cámaras y NPU", "dev": true},
+	{"id": "sensors", "title": "Sensor Lab", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Cámaras, profundidad y tracking PICO", "dev": false},
 	{"id": "agents", "title": "Agentes", "category": CATEGORY_AI, "kind": Kind.WINDOW, "description": "Tareas y artefactos", "dev": true},
 	{"id": "settings", "title": "Ajustes", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Configuración"},
 	{"id": "spotlight", "title": "Spotlight", "category": CATEGORY_SYSTEM, "kind": Kind.WINDOW, "description": "Búsqueda rápida y comandos", "dev": false},

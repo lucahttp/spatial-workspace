@@ -110,10 +110,31 @@ func _process(delta: float) -> void:
 	var bare_hand_active := _xr_manager != null and _xr_manager.is_using_bare_hand(hand)
 	var controller_active := _xr_manager != null and _xr_manager.is_physical_controller_active(hand)
 	var valid_aim := _xr_manager != null and _xr_manager.has_method("has_valid_aim") and bool(_xr_manager.call("has_valid_aim", hand))
-	# Bare hands only show the pointer after the pointing gesture arms it.
+	# Bare hands only show the full pointer after the pointing gesture arms it;
+	# unarmed bare hands with valid aim still get a soft dot over interactive
+	# chrome, map surfaces, or when pinch-ready over UI.
 	var pointer_armed := true
 	if _xr_manager != null and bare_hand_active and _xr_manager.has_method("is_hand_pointer_armed"):
 		pointer_armed = bool(_xr_manager.call("is_hand_pointer_armed", hand))
+	var soft_grab_preview := false
+	if bare_hand_active and valid_aim and not pointer_armed:
+		var in_rest_p: bool = _xr_manager.has_method("is_hand_in_rest_zone") and bool(_xr_manager.call("is_hand_in_rest_zone", hand))
+		var occluded_p: bool = _xr_manager.has_method("is_hand_occluded_by_other") and bool(_xr_manager.call("is_hand_occluded_by_other", hand))
+		if not in_rest_p and not occluded_p:
+			var preview_origin: Vector3 = _xr_manager.get_aim_origin(hand)
+			var preview_dir: Vector3 = _xr_manager.get_aim_direction(hand)
+			var cam_p := get_viewport().get_camera_3d()
+			var dist_ok := cam_p == null or preview_origin.distance_to(cam_p.global_position) <= 1.35
+			if dist_ok and preview_origin.is_finite() and preview_dir.is_finite() and preview_dir.length_squared() > 0.0001 and get_world_3d() != null:
+				var pq := PhysicsRayQueryParameters3D.create(preview_origin, preview_origin + preview_dir.normalized() * 6.0, 0x0002)
+				pq.collide_with_areas = true
+				pq.collide_with_bodies = false
+				var phit: Dictionary = get_world_3d().direct_space_state.intersect_ray(pq)
+				var pcol: Object = phit.get("collider", null)
+				var preview_readiness: float = maxf(_xr_manager.get_hand_pre_pinch_factor(hand), _xr_manager.get_hand_pinch_strength(hand))
+				if pcol != null and (_is_soft_hover_collider(pcol) or preview_readiness > 0.22):
+					soft_grab_preview = true
+					pointer_armed = true
 	if (not controller_active and not bare_hand_active) or not valid_aim or not pointer_armed:
 		visible = false
 		if _body != null:
@@ -156,7 +177,9 @@ func _process(delta: float) -> void:
 
 	var origin: Vector3 = _xr_manager.get_aim_origin(hand)
 	var forward: Vector3 = _xr_manager.get_aim_direction(hand)
-	if not origin.is_finite() or not forward.is_finite() or origin.length_squared() <= 1e-6 or forward.length_squared() <= 0.0001:
+	var active_cam := get_viewport().get_camera_3d()
+	var origin_ok := origin.is_finite() and origin.length_squared() > 1e-6 and (not bare_hand_active or active_cam == null or origin.distance_to(active_cam.global_position) <= 1.35)
+	if not origin_ok or not forward.is_finite() or forward.length_squared() <= 0.0001:
 		if _beam != null:
 			_beam.visible = false
 		if _reticle != null:
@@ -164,6 +187,8 @@ func _process(delta: float) -> void:
 		_xr_manager.set_hovered_collider_node(hand, null, Vector3.ZERO, Vector3.UP)
 		return
 	forward = forward.normalized()
+	if soft_grab_preview:
+		show_ray = false
 
 	if _reticle != null:
 		_reticle.visible = show_reticle
@@ -221,7 +246,8 @@ func _process(delta: float) -> void:
 		_reticle_material.albedo_color = Color(0.84, 0.93, 1.0, 0.96)
 	elif hit_ui:
 		_beam_material.albedo_color = Color(beam_color.r, beam_color.g, beam_color.b, minf(beam_color.a * 1.6, 0.55))
-		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, 0.95)
+		var soft_alpha: float = lerpf(0.45, 0.78, pinch_readiness)
+		_reticle_material.albedo_color = Color(reticle_color.r, reticle_color.g, reticle_color.b, soft_alpha if soft_grab_preview else 0.95)
 	elif pose_name == "palm_up":
 		_beam_material.albedo_color = Color(0.82, 0.86, 0.94, 0.24)
 		_reticle_material.albedo_color = Color(0.90, 0.94, 1.0, 0.78)
@@ -266,6 +292,28 @@ func _process(delta: float) -> void:
 	var reticle_scale := clampf(hit_distance * 0.8, 0.5, 2.5)
 	reticle_scale *= lerpf(1.0, 0.83, pinch_readiness)
 	_reticle.scale = Vector3.ONE * reticle_scale
+
+
+static func _is_soft_hover_collider(col: Object) -> bool:
+	if not (col is Node):
+		return false
+	var n: Node = col as Node
+	var cname: String = String(n.name)
+	if cname in ["GrabBarCollider", "CloseOrbCollider", "TiltOrbCollider", "PearlCollider", "VolumeGrabArea", "OrbCollider"] or cname.begins_with("CornerArea"):
+		return true
+	var curr: Node = n.get_parent()
+	var hops: int = 0
+	while curr != null and hops < 3:
+		if curr.has_meta("project_item_type") and String(curr.get_meta("project_item_type")).strip_edges().to_lower() == "map":
+			return true
+		if curr.has_method("handle_map_gesture") or curr.has_signal("diorama_requested"):
+			return true
+		var bridge: Node = curr.get_node_or_null("Bridge")
+		if bridge != null and bridge.has_method("_is_map_target_available") and bool(bridge.call("_is_map_target_available")):
+			return true
+		curr = curr.get_parent()
+		hops += 1
+	return false
 
 
 static func _basis_along_y(up_axis: Vector3) -> Basis:

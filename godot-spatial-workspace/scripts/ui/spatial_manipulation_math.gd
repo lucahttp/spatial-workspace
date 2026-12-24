@@ -205,3 +205,93 @@ static func step_pd_spring_velocity(
 	var detached: bool = current_pos.distance_to(target_pos) > tether_max_m \
 		or next_pos.distance_to(target_pos) > tether_max_m
 	return {"velocity": next_vel, "next_pos": next_pos, "detached": detached}
+
+
+## Removes the normal component of a displacement-derived velocity so only the
+## tangential sliding motion of a poking finger drives object spin.
+static func compute_tangential_velocity(delta_pos: Vector3, dt: float, normal: Vector3) -> Vector3:
+	var safe_dt: float = clampf(dt, 0.001, 0.1)
+	if not delta_pos.is_finite():
+		return Vector3.ZERO
+	var v: Vector3 = delta_pos / safe_dt
+	if normal.is_finite() and normal.length_squared() > 1e-8:
+		var n: Vector3 = normal.normalized()
+		v -= n * v.dot(n)
+	return v
+
+
+## Scale-linked gain: larger objects get slightly higher angular gain so a
+## finger swipe feels similar across small dioramas and big volumes.
+static func scale_linked_gain(uniform_scale: float, reference_scale: float = 1.0, min_gain: float = 0.5, max_gain: float = 2.0) -> float:
+	var s: float = maxf(absf(uniform_scale), 0.01)
+	var ref_s: float = maxf(absf(reference_scale), 0.01)
+	return clampf(sqrt(s / ref_s), minf(min_gain, max_gain), maxf(min_gain, max_gain))
+
+
+## Angular velocity impulse from a tangential finger push ("momentum poke"):
+## omega = gain * (r x v_t) / max(|r|^2, r_min^2), clamped to max_speed.
+static func compute_poke_angular_velocity(
+	contact_offset: Vector3,
+	tangential_velocity: Vector3,
+	object_radius: float,
+	reference_radius: float = 0.18,
+	max_speed: float = 6.0
+) -> Vector3:
+	if not contact_offset.is_finite() or not tangential_velocity.is_finite():
+		return Vector3.ZERO
+	if tangential_velocity.length_squared() < 1e-8:
+		return Vector3.ZERO
+	var gain: float = scale_linked_gain(object_radius, reference_radius)
+	var denom: float = maxf(contact_offset.length_squared(), 0.0009)
+	var omega: Vector3 = contact_offset.cross(tangential_velocity) * (gain / denom)
+	var speed: float = omega.length()
+	var cap: float = maxf(max_speed, 0.0)
+	if speed > cap and speed > 1e-8:
+		omega = omega * (cap / speed)
+	return omega
+
+
+## Exponential damping step with a stop threshold to settle inertia cleanly.
+static func step_angular_momentum(omega: Vector3, dt: float, damping: float = 2.0, min_speed: float = 0.05) -> Vector3:
+	if not omega.is_finite():
+		return Vector3.ZERO
+	var safe_dt: float = clampf(dt, 0.0, 0.1)
+	var factor: float = exp(-maxf(damping, 0.0) * safe_dt)
+	var next_omega: Vector3 = omega * factor
+	if next_omega.length() < maxf(min_speed, 0.0):
+		return Vector3.ZERO
+	return next_omega
+
+
+## Smoothly accumulates the target angular velocity while the finger is in
+## contact with the object (PICO momentum poke: inject on release, not while
+## dragging). tau_sec ~70 ms keeps direction changes responsive but stable.
+static func accumulate_poke_angular_velocity(current_accum: Vector3, target_omega: Vector3, dt: float, tau_sec: float = 0.07) -> Vector3:
+	if not current_accum.is_finite() or not target_omega.is_finite():
+		return Vector3.ZERO
+	var safe_dt: float = clampf(dt, 0.0, 0.1)
+	var alpha: float = 1.0 - exp(-safe_dt / maxf(tau_sec, 0.001))
+	return current_accum.lerp(target_omega, clampf(alpha, 0.0, 1.0))
+
+
+## Converts the accumulated poke spin into the released angular velocity:
+## clamped to max_speed and settled to zero below min_speed.
+static func finalize_poke_release(accum_omega: Vector3, max_speed: float = 6.0, min_speed: float = 0.05) -> Vector3:
+	if not accum_omega.is_finite():
+		return Vector3.ZERO
+	var speed: float = accum_omega.length()
+	if speed < maxf(min_speed, 0.0):
+		return Vector3.ZERO
+	var out: Vector3 = accum_omega
+	var cap: float = maxf(max_speed, 0.0)
+	if speed > cap and speed > 1e-8:
+		out = out * (cap / speed)
+	return out
+
+
+## True when a fresh finger touch should act as a brake on an already spinning
+## object instead of starting a new flick.
+static func poke_contact_should_brake(existing_speed: float, tangent_speed: float, spin_threshold: float = 0.15, slow_touch_max: float = 0.16) -> bool:
+	if not is_finite(existing_speed) or not is_finite(tangent_speed):
+		return false
+	return existing_speed > spin_threshold and tangent_speed < slow_touch_max
