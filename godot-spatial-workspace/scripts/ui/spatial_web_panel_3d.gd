@@ -942,13 +942,18 @@ func _apply_runtime_vertical_flip() -> void:
 	_comp_layer.set(prop_name, should_flip)
 
 
+func set_culling_suspended(suspended: bool) -> void:
+	super.set_culling_suspended(suspended)
+	_sync_comp_layer_visibility_and_rect()
+
+
 func _sync_comp_layer_visibility_and_rect() -> void:
 	if _comp_layer == null or not is_instance_valid(_comp_layer):
 		return
 	var menu_open: bool = _overflow_menu != null and _overflow_menu.is_open()
 	var dwell_overlay_open: bool = is_detail_expanded() and not _uses_inpage_dwell()
 	var mode_allowed: bool = _content_mode == ContentMode.URL or _content_mode == ContentMode.HTML or _content_mode == ContentMode.VIDEO
-	var should_show: bool = visible and _native_attached and mode_allowed and (not menu_open) and (not _url_editing) and (not dwell_overlay_open)
+	var should_show: bool = visible and _native_attached and mode_allowed and (not menu_open) and (not _url_editing) and (not dwell_overlay_open) and (not _culling_suspended)
 	_comp_layer.visible = should_show
 	var q_size := Vector2(panel_size.x * 0.94, panel_size.y * 0.64)
 	var q_pos := Vector3(0.0, -panel_size.y * 0.02, 0.006)

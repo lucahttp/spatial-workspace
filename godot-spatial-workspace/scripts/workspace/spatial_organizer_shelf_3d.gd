@@ -602,6 +602,38 @@ var _shelf_viewport_shown: bool = false
 var _shelf_viewport_active: bool = false
 var _shelf_viewport_idle_timer: float = 0.0
 var _shelf_viewport_mode_applied: int = -1
+var _culling_suspended: bool = false
+
+
+## Suspends/restores the shelf SubViewport without changing colliders, drag
+## state or logical visibility. Driven by SpatialVisibilityCuller.
+func set_culling_suspended(suspended: bool) -> void:
+	if _culling_suspended == suspended:
+		return
+	_culling_suspended = suspended
+	_sync_viewport_rendering(0.0)
+
+
+func is_culling_suspended() -> bool:
+	return _culling_suspended
+
+
+func is_culling_exempt() -> bool:
+	if _dragging or _drop_hover_active or _panel_hovered or _focus_inside:
+		return true
+	if _hover_dwell != null and (
+		_hover_dwell.is_hovering()
+		or _hover_dwell.is_brief_hover_active()
+		or _hover_dwell.is_detail_expanded()
+	):
+		return true
+	return false
+
+
+func get_culling_local_aabb() -> AABB:
+	var w: float = maxf(panel_size.x, 0.1)
+	var h: float = maxf(panel_size.y, 0.1)
+	return AABB(Vector3(-w * 0.5, -h * 0.5, -0.08), Vector3(w, h, 0.16))
 
 
 ## True while the shelf UI can change on its own or under the pointer: hover,
@@ -637,7 +669,7 @@ func _sync_viewport_rendering(delta: float = 0.0) -> void:
 	if _viewport == null or not is_instance_valid(_viewport):
 		return
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
-	if not vis:
+	if not vis or _culling_suspended:
 		_shelf_viewport_shown = false
 		_shelf_viewport_active = false
 		_shelf_viewport_idle_timer = 0.0
@@ -662,6 +694,8 @@ func _sync_viewport_rendering(delta: float = 0.0) -> void:
 
 ## Re-renders the shelf once after a UI state change while idle.
 func _request_viewport_redraw() -> void:
+	if _culling_suspended:
+		return
 	if _viewport == null or not is_instance_valid(_viewport):
 		return
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible

@@ -96,6 +96,15 @@ Inspirado en los lanzadores rápidos de PICO OS, las quick actions de Meta Horiz
 - **Invocación del menú de palma (fix 24 dic):** el perfil `hand_interaction_ext` se estaba pasando como `controller_active` a `PalmInvocationPolicy`, bloqueando el menú con manos desnudas en PICO. Ahora solo un controlador físico bloquea; el hold usa `palm_menu_hold_sec` (0,24 s) y se acepta palma abierta hacia la cara o hacia arriba (`palm_up`). Tests: `pico_palm_policy_test` 86 checks y unit 373.
 - **Error de malla/cámara en Sensor Lab (fix 24 dic, noche):** `xrQuerySenseDataCompleteBD failed (XR_ERROR_RUNTIME_FAILURE)` ocurría al detener/congelar el proveedor con un futuro de consulta aún pendiente; la extensión nativa ahora cancela los futuros del proveedor antes de `xrStopSenseDataProviderBD`, descarta completions obsoletos y reintenta/limpia el error. En Sensor Lab, cambiar de prueba limpia el footer (el "No se pudo iniciar cámara" era residual del test RGB por defecto) y muestra el motivo real del fallo de cámara. APK recompilado e instalado a las 20:09 (hora del visor).
 
+## 3.5 Culling de visibilidad por grupos (25 dic)
+
+Inspirado en el video de Alt Video sobre optimizar para PCs de gama baja:
+
+- **`SpatialVisibilityCuller`** (`scripts/workspace/spatial_visibility_culler.gd`): refresco ~8 Hz (`0.12 s`), hold de salida `0.35 s`, margen de frustum `0.28 m`, AABB local propio o por escaneo de `VisualInstance3D`, grupo `spatial_cull_target`. Sin cámara/frustum no toca nada; nunca modifica `visible`, colliders ni transforms.
+- **Paneles/Web/Shelf:** `SpatialPanel3D` suspende su `SubViewport` (`UPDATE_DISABLED`) sin ocultar el nodo; `is_culling_exempt()` mantiene vivos hover/drag/resize/segunda mano; `SpatialWebPanel3D` además oculta su `CompositionLayerQuad` nativo; `SpatialOrganizerShelf3D` (Bandeja) hace lo propio con su viewport y queda exento con drag/hover/foco/dwell.
+- **Integración:** `Workspace._setup_visibility_culler()` taggea paneles built-in, `SensorLabPanel3D`, ayuda y `ProjectWorkspace._register_item_node()` taggea paneles/volúmenes/galería del proyecto. **F4** activa/desactiva el overlay debug (frustum amarillo + wireframes verdes activos / rojos pausados). El `BUILD_ID` `2026-12-23-perf-hotpaths` se conserva para el test de performance.
+- **Test nuevo:** `performance_visibility_culling_test.gd` (27 checks). Detalle en [`docs/PICO-CULLING-VISIBILIDAD-2026-12-25.md`](PICO-CULLING-VISIBILIDAD-2026-12-25.md).
+
 ## 4. Verificación
 
 Ejecutado con `Godot_v4.7.2-stable_win64_console.exe --headless --xr-mode off --path godot-spatial-workspace`:
@@ -116,10 +125,11 @@ Ejecutado con `Godot_v4.7.2-stable_win64_console.exe --headless --xr-mode off --
 | `unit_tests_suite.gd` | **OK (373 checks)** — incluye Terminal offline, WebPanel compacto, Spotlight `follow_focus`, accesos Sensor Lab y fix de menú de palma |
 | `demo_smoke_test.gd` | **OK** — incluye botón Sensor Lab, apertura desde palma izquierda y protección contra instanciación lazy |
 | `performance_viewport_policy_test.gd` | **OK (55 checks)** |
+| `performance_visibility_culling_test.gd` | **OK (27 checks)** — frustum, histéresis, SubViewport/CompositionLayer, exención drag, overlay F4 y Bandeja |
 
 ## 5. Estado y próximos pasos
 
-- Los cambios de código quedan **sin commit** en `feat/pico-sensor-lab-3d-bench` (junto al trabajo previo de la rama).
+- Los cambios de código de esta ronda se publican en `feat/pico-sensor-lab-3d-bench` (encima de `abb6c90`, que ya está en `origin`).
 - **APK recompilado e instalado el 24 dic ~16:22 (hora del visor)** en el PICO 4 Ultra (`PA92Y0QGL7030038G`), incluyendo el fix del menú de palma y los accesos a Sensor Lab. La validación del gesto en visor queda pendiente de que el usuario lo pruebe puesto (el visor estaba off-head al instalar).
 - Próximo paso recomendado: probar en visor el gesto de palma (0,24 s) y el botón Sensor Lab, validar contraste y foco en PT claro/oscuro/ocupado, y continuar con los puntos parciales del handoff: escala tipográfica 20–28 px en tool windows, estados busy/error/empty, render bajo demanda y Snack/Coach.
 

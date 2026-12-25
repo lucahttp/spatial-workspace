@@ -148,6 +148,9 @@ var _viewport_shown_cached: bool = false
 var _viewport_active_cached: bool = false
 var _viewport_idle_timer: float = 0.0
 var _continuous_panel_render: bool = false
+## Set by SpatialVisibilityCuller while the panel is outside the camera frustum
+## (or otherwise culled). Colliders and logical visibility stay untouched.
+var _culling_suspended: bool = false
 # Cached node references: `get_node_or_null(viewport_path)` used to run every
 # frame per panel. Null means "not resolved yet"; a freed node is detected with
 # is_instance_valid() so the lookup is retried exactly once after it dies.
@@ -357,6 +360,13 @@ func _refresh_viewport_update_mode(delta: float, force_apply: bool) -> void:
 			_viewport_idle_timer = 0.0
 			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
 		return
+	if _culling_suspended:
+		if force_apply or _viewport_shown_cached or _viewport_active_cached:
+			_viewport_shown_cached = false
+			_viewport_active_cached = false
+			_viewport_idle_timer = 0.0
+			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
+		return
 	var active: bool = _panel_needs_active_render()
 	if force_apply or not _viewport_shown_cached or active != _viewport_active_cached:
 		_viewport_shown_cached = true
@@ -415,9 +425,45 @@ func set_continuous_panel_render(enabled: bool) -> void:
 	_sync_viewport_update_mode()
 
 
+## Suspends/restores SubViewport rendering without changing colliders or
+## logical `visible`. Called by SpatialVisibilityCuller at ~8 Hz.
+func set_culling_suspended(suspended: bool) -> void:
+	if _culling_suspended == suspended:
+		return
+	_culling_suspended = suspended
+	if suspended:
+		var vp := _get_panel_viewport()
+		if vp != null:
+			_viewport_shown_cached = false
+			_viewport_active_cached = false
+			_viewport_idle_timer = 0.0
+			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
+	else:
+		_sync_viewport_update_mode()
+
+
+func is_culling_suspended() -> bool:
+	return _culling_suspended
+
+
+## Hovered, focused or dragging panels stay live even during a culling pass.
+func is_culling_exempt() -> bool:
+	return _dragging or _resizing_corner or _second_hand >= 0 \
+		or _panel_hovered or not _hovered_buttons.is_empty()
+
+
+## Local-space bounds used by SpatialVisibilityCuller (metres).
+func get_culling_local_aabb() -> AABB:
+	var w: float = maxf(panel_size.x, 0.1)
+	var h: float = maxf(panel_size.y, 0.1)
+	return AABB(Vector3(-w * 0.5, -h * 0.5, -0.07), Vector3(w, h, 0.14))
+
+
 ## Forces one fresh render of the panel texture (useful after content changes
 ## while the panel is visible and idle).
 func request_panel_redraw() -> void:
+	if _culling_suspended:
+		return
 	if not is_inside_tree() or not is_visible_in_tree():
 		return
 	var vp := _get_panel_viewport()

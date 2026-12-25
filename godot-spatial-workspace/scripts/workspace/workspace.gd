@@ -24,6 +24,7 @@ const McpSpatialAppsRegistryScript := preload("res://scripts/ai/mcp_spatial_apps
 const SpatialSettingsManagerScript := preload("res://scripts/xr/spatial_settings_manager.gd")
 
 const SpatialSceneRegistryScript := preload("res://scripts/workspace/spatial_scene_registry.gd")
+const SpatialVisibilityCullerScript := preload("res://scripts/workspace/spatial_visibility_culler.gd")
 const SpatialObjectControllerScript := preload("res://scripts/workspace/spatial_object_controller.gd")
 const SpatialVolume3DScript := preload("res://scripts/ui/spatial_volume_3d.gd")
 const RuntimeMeshLoaderScript := preload("res://scripts/ui/runtime_mesh_loader.gd")
@@ -138,6 +139,7 @@ var _pointer_sample_accum: float = POINTER_SAMPLE_INTERVAL
 var _cached_xr_camera: XRCamera3D = null
 
 var _generative_host: Node3D = null
+var _visibility_culler: Node3D = null
 var _scene_registry: SpatialSceneRegistryScript = null
 var _object_controller: SpatialObjectControllerScript = null
 var _quick_look: SpatialQuickLookScript = null
@@ -321,6 +323,7 @@ func _ready() -> void:
 	_setup_orchestrator_services()
 	_init_spatial_ai_engines()
 	_setup_desktop_shell()
+	_setup_visibility_culler()
 
 	_demo_tour_timer = Timer.new()
 	_demo_tour_timer.name = "DemoTourTimer"
@@ -404,6 +407,7 @@ func _build_help_window() -> void:
 	_help_window = PANEL_SCENE.instantiate() as Node3D
 	if _help_window == null:
 		return
+	_tag_visibility_target(_help_window)
 	_help_window.name = "HelpWindow"
 	_help_window.visible = false
 	if _help_window.get("panel_size") != null:
@@ -2117,6 +2121,46 @@ func _unhandled_input(event: InputEvent) -> void:
 					toggle_spotlight()
 			KEY_F6:
 				toggle_sensor_lab()
+			KEY_F4:
+				_toggle_visibility_culling_debug()
+
+
+func _setup_visibility_culler() -> void:
+	if _visibility_culler != null and is_instance_valid(_visibility_culler):
+		return
+	var culler := SpatialVisibilityCullerScript.new() as Node3D
+	if culler == null:
+		return
+	culler.name = "SpatialVisibilityCuller"
+	add_child(culler)
+	_visibility_culler = culler
+	if culler.has_method("set_camera_provider"):
+		culler.call("set_camera_provider", Callable(self, "_active_spatial_camera"))
+	for node in [_studio, _preview, _transcript, _spatial_lab, _orchestrator_hub, _help_window]:
+		_tag_visibility_target(node as Node)
+
+
+## Adds a render-heavy panel/shelf to the visibility culler's target group.
+func _tag_visibility_target(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if not node.has_method("set_culling_suspended"):
+		return
+	if not node.is_in_group("spatial_cull_target"):
+		node.add_to_group("spatial_cull_target")
+
+
+func get_visibility_culler() -> Node3D:
+	_setup_visibility_culler()
+	return _visibility_culler
+
+
+func _toggle_visibility_culling_debug() -> void:
+	_setup_visibility_culler()
+	if _visibility_culler == null:
+		return
+	var enabled: bool = bool(_visibility_culler.call("toggle_debug_overlay"))
+	_status("Culling visual: %s — %s" % ["ON" if enabled else "OFF", String(_visibility_culler.call("get_debug_summary"))])
 
 
 func _connect_palm_menu() -> void:
@@ -2164,6 +2208,7 @@ func _ensure_sensor_lab_panel() -> Node3D:
 	if panel == null:
 		return null
 	panel.name = "SensorLabPanel3D"
+	_tag_visibility_target(panel)
 	var origin := _find_xr_origin()
 	if origin != null:
 		origin.add_child(panel)

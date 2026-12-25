@@ -903,6 +903,8 @@ func _apply_item_transform(node: Node3D, item: Dictionary) -> void:
 
 
 func _register_item_node(item_id: String, item: Dictionary, panel: Node3D) -> void:
+	if panel != null and is_instance_valid(panel) and not panel.is_in_group("spatial_cull_target"):
+		panel.add_to_group("spatial_cull_target")
 	var reg: Variant = _ws.get("_scene_registry") if _ws != null else null
 	if reg == null or not reg.has_method("register_object"):
 		return
