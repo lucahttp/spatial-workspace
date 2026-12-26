@@ -745,7 +745,7 @@ func _on_overlay_draw() -> void:
 			var props: Dictionary = pv as Dictionary
 			var anchor: Vector2 = _to_screen(f, float(props.get("centroid_lon", _lon)), float(props.get("centroid_lat", _lat)))
 			if anchor.x > -1000.0:
-				var label_text: String = "%s · %d/100" % [String(props.get("name", _selected_key)), int(props.get("score", 0))]
+				var label_text: String = "%s: %d/100" % [String(props.get("name", _selected_key)), int(props.get("score", 0))]
 				var tsize: Vector2 = font.get_string_size(label_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 				var box := Rect2(anchor - Vector2(tsize.x * 0.5 + 7.0, 10.0), tsize + Vector2(14.0, 8.0))
 				_overlay.draw_rect(box, Color(0.03, 0.07, 0.14, 0.86))
@@ -774,7 +774,7 @@ func _on_overlay_draw() -> void:
 			_overlay.draw_circle(px, r, col)
 			_overlay.draw_arc(px, r + 2.0, 0.0, TAU, 20, Color(1, 1, 1, 0.85), 1.2, true)
 			if is_hot and font != null:
-				var pin_text: String = "CdP 3756 · $1.9M"
+				var pin_text: String = "CdP 3756, $1.9M"
 				var tsize2: Vector2 = font.get_string_size(pin_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
 				var box2 := Rect2(px + Vector2(12.0, -9.0), tsize2 + Vector2(10.0, 6.0))
 				_overlay.draw_rect(box2, Color(0.05, 0.09, 0.16, 0.88))

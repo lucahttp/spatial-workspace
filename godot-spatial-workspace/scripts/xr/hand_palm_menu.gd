@@ -47,17 +47,17 @@ const DEFAULT_ACTIONS: Array[String] = ["sensor_lab", "mic_mute", "agent_studio"
 const ACTION_LABELS := {
 	"menu": "Menú",
 	"spotlight": "Spotlight",
-	"mic_mute": "Mic IA",
-	"agent_studio": "Agente",
+	"mic_mute": "Micrófono",
+	"agent_studio": "Agente IA",
 	"desktop": "Escritorio",
 	"recenter": "Recentrar",
-	"spawn_note": "+ Nota",
+	"spawn_note": "Nueva nota",
 	"toggle_mr": "MR/VR",
 	"sensor_lab": "Sensor Lab",
 	"sensors": "Sensor Lab",
 	# Legacy action ids kept for existing configurations.
 	"voice": "Voz",
-	"reset_layout": "Reset",
+	"reset_layout": "Restablecer",
 	"settings": "Ajustes",
 }
 
@@ -392,7 +392,7 @@ func rebuild_from_actions(actions: Array) -> void:
 
 func _label_for_action(action_id: String) -> String:
 	if action_id == "mic_mute":
-		return "Mic Off" if _mic_muted else "Mic IA"
+		return "Micrófono Off" if _mic_muted else "Micrófono"
 	var label_var: Variant = ACTION_LABELS.get(action_id, null)
 	if label_var is String:
 		return String(label_var)

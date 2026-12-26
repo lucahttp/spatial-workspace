@@ -248,21 +248,17 @@ func _navigate_to(url: String, record_history := true, play_audio := true) -> vo
 	if _url_edit != null:
 		_url_edit.text = url
 
+	if _lock_icon != null:
+		_lock_icon.visible = false
 	if url.begins_with("https://"):
-		if _lock_icon != null:
-			_lock_icon.text = "●"
 		if _live_badge != null:
 			_live_badge.text = "Web"
 	elif url.contains("localhost:5173"):
-		if _lock_icon != null:
-			_lock_icon.text = "●"
 		if _live_badge != null:
-			_live_badge.text = "Local :5173"
+			_live_badge.text = "Local"
 	else:
-		if _lock_icon != null:
-			_lock_icon.text = "●"
 		if _live_badge != null:
-			_live_badge.text = "VFS"
+			_live_badge.text = "Archivo"
 
 	_update_content_for_url(url)
 	_log_console("[color=#94a3b8][nav][/color] %s" % url)
@@ -295,7 +291,7 @@ func _update_content_for_url(url: String) -> void:
 		if _title != null:
 			_title.text = "Resumen Espacial"
 		if _summary != null:
-			_summary.text = "FPS %d · %d ventanas abiertas · %d objetos 3D.\nElegí una tarjeta en la Galería o abrí Sensores desde la palma derecha." % [fps, open_wins, scene_objs]
+			_summary.text = "FPS %d. %d ventanas abiertas. %d objetos 3D.\nElegí una tarjeta en la Bandeja o abrí Sensor Lab desde la palma izquierda." % [fps, open_wins, scene_objs]
 		if _progress != null:
 			_progress.value = 100
 	elif url.contains("wolvic"):
@@ -451,7 +447,7 @@ func display_provider_preview(
 	if _hmr_status != null:
 		_hmr_status.text = "%s" % provider_name
 	if _status != null:
-		_status.text = "%s · listo" % provider_name
+		_status.text = "%s, listo" % provider_name
 	if _progress != null:
 		_progress.value = 100
 
@@ -488,7 +484,7 @@ func set_provider_files(files_map: Dictionary, provider_name: String = "") -> vo
 			_vfs_file_list.select(0)
 			_on_vfs_file_selected(0)
 	if not provider_name.is_empty() and _hmr_status != null:
-		_hmr_status.text = "%s · %d archivos" % [provider_name, _vfs_files.size()]
+		_hmr_status.text = "%s, %d archivos" % [provider_name, _vfs_files.size()]
 
 
 func get_last_provider_preview() -> Dictionary:

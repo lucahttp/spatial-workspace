@@ -40,9 +40,9 @@ const TEST_ORDER: Array[String] = [
 ]
 
 const TEST_LABELS := {
-	"cam_left": "RGB Izq",
-	"stereo": "Estéreo L+R",
-	"cam_right": "RGB Der",
+	"cam_left": "RGB izquierda",
+	"stereo": "Estéreo",
+	"cam_right": "RGB derecha",
 	"depth": "Profundidad",
 	"hands": "Manos",
 	"body": "Cuerpo",
@@ -53,9 +53,9 @@ const TEST_LABELS := {
 }
 
 const TEST_TITLES := {
-	"cam_left": "Cámara RGB · Izq",
-	"stereo": "Cámara estéreo · L+R",
-	"cam_right": "Cámara RGB · Der",
+	"cam_left": "Cámara RGB izquierda",
+	"stereo": "Cámara estéreo",
+	"cam_right": "Cámara RGB derecha",
 	"depth": "Profundidad",
 	"hands": "Manos",
 	"body": "Cuerpo",
@@ -339,7 +339,7 @@ func _build_header() -> Control:
 	title_col.add_child(title)
 	var subtitle := Label.new()
 	subtitle.text = "PICO 4 Ultra"
-	subtitle.add_theme_font_size_override("font_size", 13)
+	subtitle.add_theme_font_size_override("font_size", 14)
 	subtitle.add_theme_color_override("font_color", COLOR_MUTED)
 	title_col.add_child(subtitle)
 	header.add_child(title_col)
@@ -369,8 +369,8 @@ func _build_body() -> Control:
 	list_margin.add_child(list_col)
 
 	var list_title := Label.new()
-	list_title.text = "PRUEBAS"
-	list_title.add_theme_font_size_override("font_size", 13)
+	list_title.text = "Pruebas"
+	list_title.add_theme_font_size_override("font_size", 14)
 	list_title.add_theme_color_override("font_color", COLOR_MUTED)
 	list_col.add_child(list_title)
 
@@ -416,7 +416,7 @@ func _build_body() -> Control:
 	right.add_child(title_row)
 
 	_title_lbl = Label.new()
-	_title_lbl.text = "Cámara RGB · Izq"
+	_title_lbl.text = "Cámara RGB izquierda"
 	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_title_lbl.clip_text = true
@@ -425,7 +425,7 @@ func _build_body() -> Control:
 	title_row.add_child(_title_lbl)
 
 	_availability_lbl = Label.new()
-	_availability_lbl.text = "● Lista"
+	_availability_lbl.text = "Lista"
 	_availability_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_availability_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_availability_lbl.add_theme_font_size_override("font_size", 14)
@@ -1139,7 +1139,7 @@ func _update_stereo_preview() -> void:
 			var rimg := rimg_v as Image
 			rtxt = "R %dx%d" % [rimg.get_width(), rimg.get_height()]
 		var demo_txt := " (demo)" if _ai_mgr != null and bool(_ai_mgr.call("is_demo_mode")) else ""
-		_preview_badge.text = "Estéreo%s · %s | %s" % [demo_txt, ltxt, rtxt]
+		_preview_badge.text = "Estéreo%s: izquierda %s, derecha %s" % [demo_txt, ltxt, rtxt]
 	else:
 		_preview_rect.visible = false
 		_preview_rect_right.visible = false
@@ -1158,8 +1158,8 @@ func _exposure_label(mean: float) -> String:
 func _refresh_stereo_test() -> void:
 	_refresh_camera_inventory(false)
 	if _ai_mgr == null or not is_instance_valid(_ai_mgr):
-		_set_availability("○ Sin sesión XR", COLOR_OFF)
-		_set_placeholder("Estéreo L+R\nSin sesión XR")
+		_set_availability("Sin sesión XR", COLOR_OFF)
+		_set_placeholder("Estéreo\nSin sesión XR")
 		_set_metrics("Sin gestor on-device")
 		_set_actions("Iniciar", true, "", false, true)
 		return
@@ -1198,11 +1198,11 @@ func _refresh_stereo_test() -> void:
 			r_pending = r_pending or not r_cap
 
 	if demo:
-		_set_availability("● Demo", COLOR_DEMO)
+		_set_availability("Demo", COLOR_DEMO)
 	elif supported:
-		_set_availability("● Estéreo L+R", COLOR_OK)
+		_set_availability("Estéreo", COLOR_OK)
 	else:
-		_set_availability("○ No soportado", COLOR_OFF)
+		_set_availability("No soportado", COLOR_OFF)
 
 	var l_state := "ON" if l_cap else ("…" if l_pending else "OFF")
 	var r_state := "ON" if r_cap else ("…" if r_pending else "OFF")
@@ -1225,12 +1225,12 @@ func _refresh_stereo_test() -> void:
 	if bool(_stereo_metrics.get("left_q_valid", false)):
 		var lb := float(_stereo_metrics.get("left_brightness", 0.0))
 		var ls := float(_stereo_metrics.get("left_sharpness", 0.0))
-		l_qual = "L: brillo %.0f (%s) · nitidez %s" % [lb, _exposure_label(lb), _sharpness_label(ls)]
+		l_qual = "L: brillo %.0f (%s), nitidez %s" % [lb, _exposure_label(lb), _sharpness_label(ls)]
 	var r_qual := "R: —"
 	if bool(_stereo_metrics.get("right_q_valid", false)):
 		var rb := float(_stereo_metrics.get("right_brightness", 0.0))
 		var rs := float(_stereo_metrics.get("right_sharpness", 0.0))
-		r_qual = "R: brillo %.0f (%s) · nitidez %s" % [rb, _exposure_label(rb), _sharpness_label(rs)]
+		r_qual = "R: brillo %.0f (%s), nitidez %s" % [rb, _exposure_label(rb), _sharpness_label(rs)]
 
 	var verdict := "detenido"
 	if l_cap and r_cap and l_frames > 0 and r_frames > 0:
@@ -1238,29 +1238,29 @@ func _refresh_stereo_test() -> void:
 			verdict = "demo"
 		elif lfps > 3.0 and rfps > 3.0:
 			if delta_ms >= 0.0 and delta_ms <= 100.0:
-				verdict = "L+R estable"
+				verdict = "Estéreo estable"
 			elif delta_ms >= 0.0:
-				verdict = "L+R estable (Δ alto)"
+				verdict = "Estéreo estable (diferencia alta)"
 			else:
-				verdict = "L+R estable"
+				verdict = "Estéreo estable"
 		else:
 			verdict = "flujo lento"
 	elif l_cap and not r_cap:
-		verdict = "sólo L activa"
+		verdict = "sólo izquierda activa"
 	elif r_cap and not l_cap:
-		verdict = "sólo R activa"
+		verdict = "sólo derecha activa"
 	elif l_cap or r_cap:
 		verdict = "abriendo…"
 	elif l_pending or r_pending:
 		verdict = "abriendo…"
 
-	var metrics := "Res: %s / %s · FPS: %s / %s\n" % [l_target, r_target, lfps_txt, rfps_txt]
-	metrics += "L: %s · R: %s · Frames: %d / %d · Δ: %s\n" % [l_state, r_state, l_frames, r_frames, delta_txt]
+	var metrics := "Res: %s / %s, FPS: %s / %s\n" % [l_target, r_target, lfps_txt, rfps_txt]
+	metrics += "L: %s, R: %s, Frames: %d / %d, Δ: %s\n" % [l_state, r_state, l_frames, r_frames, delta_txt]
 	metrics += l_qual + "\n" + r_qual + "\n"
 	var l_err := String(left_diag.get("last_error", ""))
 	var r_err := String(right_diag.get("last_error", ""))
 	if not l_err.is_empty() or not r_err.is_empty():
-		metrics += "Error L: %s · R: %s\n" % [l_err if not l_err.is_empty() else "—", r_err if not r_err.is_empty() else "—"]
+		metrics += "Error L: %s, R: %s\n" % [l_err if not l_err.is_empty() else "—", r_err if not r_err.is_empty() else "—"]
 	metrics += "Estado: %s" % verdict
 	_set_metrics(metrics)
 
@@ -1270,11 +1270,11 @@ func _refresh_stereo_test() -> void:
 	var has_r: bool = rimg_v is Image
 	if not has_l and not has_r:
 		if demo:
-			_set_placeholder("Estéreo L+R (demo)\nEsperando frames…")
+			_set_placeholder("Estéreo (demo)\nEsperando frames…")
 		elif not l_cap and not r_cap and not l_pending and not r_pending:
-			_set_placeholder("Estéreo L+R\nDetenida")
+			_set_placeholder("Estéreo\nDetenida")
 		else:
-			_set_placeholder("Estéreo L+R\nEsperando frames…")
+			_set_placeholder("Estéreo\nEsperando frames…")
 	var running := l_cap or r_cap or l_pending or r_pending or _stereo_owned or _stereo_request_pending
 	_set_actions(
 		"Detener" if running else "Iniciar",
@@ -1464,7 +1464,7 @@ func _on_keyframe_captured(frame: Dictionary) -> void:
 		var principal: Vector2 = principal_v
 		var fov: Vector2 = fov_v
 		if focal.x > 0.0 or focal.y > 0.0:
-			_cam_intrinsics_txt = "fx=%.1f fy=%.1f | cx=%.1f cy=%.1f | fov=%.3f×%.3f" % [focal.x, focal.y, principal.x, principal.y, fov.x, fov.y]
+			_cam_intrinsics_txt = "fx=%.1f fy=%.1f, cx=%.1f cy=%.1f, fov=%.3f×%.3f" % [focal.x, focal.y, principal.x, principal.y, fov.x, fov.y]
 	var extr_v: Variant = frame.get("extrinsics", null)
 	if extr_v is Transform3D:
 		var xf: Transform3D = extr_v
@@ -1481,7 +1481,7 @@ func _on_keyframe_captured(frame: Dictionary) -> void:
 
 	var pos_txt := "Izq" if _selected == "cam_left" else "Der"
 	var demo_txt := " (demo)" if _ai_mgr != null and bool(_ai_mgr.call("is_demo_mode")) else ""
-	_set_preview_image(img, "RGB %s%s · %dx%d" % [pos_txt, demo_txt, img.get_width(), img.get_height()])
+	_set_preview_image(img, "RGB %s%s, %dx%d" % [pos_txt, demo_txt, img.get_width(), img.get_height()])
 
 
 func _compute_image_quality(img: Image) -> Dictionary:
@@ -1535,7 +1535,7 @@ func _refresh_camera_test() -> void:
 	var pos_name := "Izq" if _selected == "cam_left" else "Der"
 	_refresh_camera_inventory(false)
 	if _ai_mgr == null or not is_instance_valid(_ai_mgr):
-		_set_availability("○ Sin sesión XR", COLOR_OFF)
+		_set_availability("Sin sesión XR", COLOR_OFF)
 		_set_placeholder("Cámara RGB %s\nSin sesión XR" % pos_name)
 		_set_metrics("Sin gestor on-device")
 		_set_actions("Iniciar", true, "", false, true)
@@ -1545,11 +1545,11 @@ func _refresh_camera_test() -> void:
 	var supported := bool(_ai_mgr.call("is_camera_supported"))
 	var capturing := _is_camera_running()
 	if demo:
-		_set_availability("● Demo", COLOR_DEMO)
+		_set_availability("Demo", COLOR_DEMO)
 	elif supported:
-		_set_availability("● Activa" if capturing else "● Lista", COLOR_OK)
+		_set_availability("Activa" if capturing else "Lista", COLOR_OK)
 	else:
-		_set_availability("○ No soportado", COLOR_OFF)
+		_set_availability("No soportado", COLOR_OFF)
 
 	var diag: Dictionary = {}
 	if _cam_ext != null:
@@ -1591,11 +1591,11 @@ func _refresh_camera_test() -> void:
 		else:
 			quality_txt = "estable"
 
-	var metrics := "Res: %s · FPS: %s\n" % [target_txt, preview_fps]
+	var metrics := "Res: %s, FPS: %s\n" % [target_txt, preview_fps]
 	if _cam_quality_valid:
-		metrics += "Frames: %d · Brillo: %.0f (%s) · Nitidez: %s\n" % [_cam_frame_count, _cam_brightness, exposure, sharp_lbl]
+		metrics += "Frames: %d, Brillo: %.0f (%s), Nitidez: %s\n" % [_cam_frame_count, _cam_brightness, exposure, sharp_lbl]
 	else:
-		metrics += "Frames: %d · Calidad: —\n" % _cam_frame_count
+		metrics += "Frames: %d, Calidad: —\n" % _cam_frame_count
 	if not last_error.is_empty():
 		metrics += "Error: %s\n" % last_error
 	metrics += "Estado: %s" % quality_txt
@@ -1713,7 +1713,7 @@ func _on_depth_map_ready(image: Image, stats: Dictionary) -> void:
 	_depth_latest_image = image
 	_depth_stats = stats.duplicate(true)
 	var demo_txt := " (demo)" if _ai_mgr != null and bool(_ai_mgr.call("is_demo_mode")) else ""
-	_set_preview_image(image, "Depth IA%s · %.2f m" % [demo_txt, float(stats.get("center", 0.0))])
+	_set_preview_image(image, "Depth IA%s, %.2f m" % [demo_txt, float(stats.get("center", 0.0))])
 
 
 func _on_npu_state_changed(active_mode: String, running: bool) -> void:
@@ -1730,7 +1730,7 @@ func _refresh_depth_test() -> void:
 	_ensure_runtime()
 	_refresh_depth_models(false)
 	if _ai_mgr == null or not is_instance_valid(_ai_mgr):
-		_set_availability("○ Sin sesión XR", COLOR_OFF)
+		_set_availability("Sin sesión XR", COLOR_OFF)
 		_set_placeholder("Profundidad\nSin sesión XR")
 		_set_metrics("Sin gestor on-device")
 		_set_actions("", false, "", false)
@@ -1741,13 +1741,13 @@ func _refresh_depth_test() -> void:
 	var npu_depth_on := mode == "depth"
 	var securemr := bool(_ai_mgr.call("is_secure_mr_supported"))
 	if npu_depth_on:
-		_set_availability("● Depth IA", COLOR_OK)
+		_set_availability("Depth IA", COLOR_OK)
 	else:
-		_set_availability("○ iToF no directo", COLOR_WARN)
+		_set_availability("iToF no directo", COLOR_WARN)
 
 	var map_txt := "Sin mapa"
 	if not _depth_stats.is_empty():
-		map_txt = "%.2f m · min %.2f · max %.2f" % [
+		map_txt = "%.2f m, min %.2f, max %.2f" % [
 			float(_depth_stats.get("center", 0.0)),
 			float(_depth_stats.get("min", 0.0)),
 			float(_depth_stats.get("max", 0.0)),
@@ -1765,7 +1765,7 @@ func _refresh_depth_test() -> void:
 		if npu_depth_on:
 			_set_placeholder("Depth IA%s\nEsperando mapa…" % (" (demo)" if demo else ""))
 		else:
-			_set_placeholder("Profundidad\niToF no directo · usar Depth IA")
+			_set_placeholder("Profundidad\nUsar Depth IA")
 	_set_actions(
 		"Detener" if npu_depth_on else "Iniciar",
 		true,
@@ -1798,7 +1798,7 @@ func _hand_source_text(source: int) -> String:
 func _refresh_hands_test() -> void:
 	_ensure_runtime()
 	var session_active := _xr_mgr != null and bool(_xr_mgr.call("is_session_active"))
-	_set_availability("● OpenXR" if session_active else "○ Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
+	_set_availability("OpenXR" if session_active else "Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
 	var l_active := false
 	var r_active := false
 	var l_desc := "sin datos"
@@ -1835,7 +1835,7 @@ func _describe_hand(hand: int, hand_name: String, active: bool) -> String:
 	var src := -1
 	if _xr_mgr.has_method("hand_tracking_source"):
 		src = int(_xr_mgr.call("hand_tracking_source", hand_name))
-	return "%s · %s · pinza %.2f · %s" % [
+	return "%s, %s, pinza %.2f, %s" % [
 		_hand_source_text(src),
 		pose,
 		pinch,
@@ -1952,8 +1952,8 @@ func _on_body_canvas_draw() -> void:
 func _refresh_body_test() -> void:
 	_ensure_runtime()
 	if _body_ext == null:
-		_set_availability("○ No disponible", COLOR_OFF)
-		_set_placeholder("Cuerpo\nSin extensión de body tracking")
+		_set_availability("No disponible", COLOR_OFF)
+		_set_placeholder("Cuerpo\nSeguimiento corporal no disponible")
 		_set_metrics("Error: sin extensión")
 		_set_actions("", false, "", false)
 		return
@@ -1979,24 +1979,24 @@ func _refresh_body_test() -> void:
 				valid_now += 1
 
 	if not supported:
-		_set_availability("○ No disponible", COLOR_OFF)
+		_set_availability("No disponible", COLOR_OFF)
 	elif not tracker_created:
-		_set_availability("○ Sin tracker", COLOR_WARN)
+		_set_availability("Sin tracker", COLOR_WARN)
 	elif live and valid_now > 0:
-		_set_availability("● %d/24 joints" % valid_now, COLOR_OK)
+		_set_availability("%d/24 joints" % valid_now, COLOR_OK)
 	elif live:
-		_set_availability("○ 0/24", COLOR_WARN)
+		_set_availability("0/24", COLOR_WARN)
 	else:
-		_set_availability("● Esperando datos", COLOR_WARN)
+		_set_availability("Esperando datos", COLOR_WARN)
 
 	if not supported:
 		_set_placeholder("Cuerpo\nSin extensión de body tracking")
 	elif not tracker_created:
 		var detail := err if not err.is_empty() else "—"
-		_set_placeholder("Cuerpo\nSin tracker · %s" % detail)
+		_set_placeholder("Cuerpo\nSin seguimiento. %s" % detail)
 	elif not live or _body_joints.is_empty() or valid_now == 0:
 		if live and valid_now == 0:
-			_set_placeholder("Cuerpo\nTracker activo · 0/24")
+			_set_placeholder("Cuerpo\nSeguimiento activo, 0 de 24 articulaciones")
 		else:
 			_set_placeholder("Cuerpo\nEsperando datos…")
 	else:
@@ -2008,7 +2008,7 @@ func _refresh_body_test() -> void:
 			_preview_placeholder.visible = false
 		if _preview_badge != null:
 			_preview_badge.visible = true
-			_preview_badge.text = "Cuerpo · %d/24%s" % [valid_now, " · completo" if _body_all_tracked else ""]
+			_preview_badge.text = "Cuerpo, %d/24%s" % [valid_now, ", completo" if _body_all_tracked else ""]
 		if _body_canvas != null:
 			_body_canvas.visible = true
 			_body_canvas.queue_redraw()
@@ -2025,8 +2025,8 @@ func _refresh_body_test() -> void:
 	elif live:
 		verdict = "0/24"
 	var age_txt := ("%d ms" % age_ms) if live else "—"
-	var metrics := "Joints: %d/24 · Frames: %d\n" % [valid_now, frames_updated]
-	metrics += "Edad: %s · Streaming: %s\n" % [age_txt, "sí" if streaming_on else "no"]
+	var metrics := "Joints: %d/24, Frames: %d\n" % [valid_now, frames_updated]
+	metrics += "Edad: %s, Streaming: %s\n" % [age_txt, "sí" if streaming_on else "no"]
 	if not err.is_empty():
 		metrics += "Error: %s\n" % err
 	metrics += "Estado: %s" % verdict
@@ -2039,7 +2039,7 @@ func _refresh_body_test() -> void:
 func _refresh_pose_test() -> void:
 	_ensure_runtime()
 	var session_active := _xr_mgr != null and bool(_xr_mgr.call("is_session_active"))
-	_set_availability("● OpenXR 6DoF" if session_active else "○ Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
+	_set_availability("OpenXR 6DoF" if session_active else "Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
 	var cam := get_viewport().get_camera_3d()
 	var head_pos := Vector3.ZERO
 	var head_basis := Basis.IDENTITY
@@ -2069,13 +2069,13 @@ func _refresh_pose_test() -> void:
 				runtime_txt = "OpenXR"
 			elif ri == 2:
 				runtime_txt = "RealityKit"
-	_set_placeholder("Pose 6DoF\nCabeza: %.2f, %.2f, %.2f m\nVelocidad: %.2f m/s\nMandos: I %s · D %s" % [
+	_set_placeholder("Pose 6DoF\nCabeza: %.2f, %.2f, %.2f m\nVelocidad: %.2f m/s\nMandos: I %s, D %s" % [
 		head_pos.x, head_pos.y, head_pos.z, _pose_speed,
 		"ON" if l_ctrl else "OFF", "ON" if r_ctrl else "OFF",
 	])
-	var metrics := "Runtime: %s · FPS: %d\n" % [runtime_txt, int(Engine.get_frames_per_second())]
+	var metrics := "Runtime: %s, FPS: %d\n" % [runtime_txt, int(Engine.get_frames_per_second())]
 	metrics += "Yaw/Pitch/Roll: %.1f° / %.1f° / %.1f°\n" % [rad_to_deg(euler.y), rad_to_deg(euler.x), rad_to_deg(euler.z)]
-	metrics += "Velocidad: %.2f m/s · Mandos: %s/%s\n" % [_pose_speed, "sí" if l_ctrl else "no", "sí" if r_ctrl else "no"]
+	metrics += "Velocidad: %.2f m/s, Mandos: %s/%s\n" % [_pose_speed, "sí" if l_ctrl else "no", "sí" if r_ctrl else "no"]
 	metrics += "Estado: %s" % ("6DoF activo" if session_active else "sin tracking")
 	_set_metrics(metrics)
 	_set_actions("", false, "", false)
@@ -2086,7 +2086,7 @@ func _refresh_pose_test() -> void:
 func _refresh_mesh_test() -> void:
 	_ensure_runtime()
 	if _mesh_mgr == null or not is_instance_valid(_mesh_mgr):
-		_set_availability("○ Sin entorno espacial", COLOR_OFF)
+		_set_availability("Sin entorno espacial", COLOR_OFF)
 		_set_placeholder("Malla espacial\nSin gestor de malla")
 		_set_metrics("Estado: sin gestor")
 		_set_actions("Iniciar", true, "", false, true)
@@ -2111,11 +2111,11 @@ func _refresh_mesh_test() -> void:
 	if _mesh_mgr.has_method("get_lod"):
 		lod = int(_mesh_mgr.call("get_lod"))
 	if demo:
-		_set_availability("● Demo", COLOR_DEMO)
+		_set_availability("Demo", COLOR_DEMO)
 	elif supported:
-		_set_availability("● Disponible", COLOR_OK)
+		_set_availability("Disponible", COLOR_OK)
 	else:
-		_set_availability("○ No soportado", COLOR_OFF)
+		_set_availability("No soportado", COLOR_OFF)
 
 	var ext_diag: Dictionary = {}
 	var ext_v: Variant = stats.get("extension", {})
@@ -2125,7 +2125,7 @@ func _refresh_mesh_test() -> void:
 	var ext_err := String(ext_diag.get("last_error", ""))
 	var mode_label := String(stats.get("visual_mode_name", "occlusion"))
 
-	_set_placeholder("Malla espacial\nEstado: %s\nCobertura: %.0f%%\nBloques: %d · Triángulos: %d" % [
+	_set_placeholder("Malla espacial\nEstado: %s\nCobertura: %.0f%%\nBloques: %d, Triángulos: %d" % [
 		scan_state, coverage * 100.0, blocks, tris,
 	])
 	var verdict := "sin bloques"
@@ -2137,10 +2137,10 @@ func _refresh_mesh_test() -> void:
 		verdict = "escaneando"
 	elif not supported:
 		verdict = "no soportada"
-	var metrics := "Cobertura: %.0f%% · LOD: %d · Bloques: %d\n" % [coverage * 100.0, lod, blocks]
-	metrics += "Vértices: %d · Triángulos: %d\n" % [verts, tris]
-	metrics += "Modo: %s · Provider: %d\n" % [mode_label, int(stats.get("provider_state", -1))]
-	metrics += "Ext: %s · sesión: %s\n" % [
+	var metrics := "Cobertura: %.0f%%, LOD: %d, Bloques: %d\n" % [coverage * 100.0, lod, blocks]
+	metrics += "Vértices: %d, Triángulos: %d\n" % [verts, tris]
+	metrics += "Modo: %s, Provider: %d\n" % [mode_label, int(stats.get("provider_state", -1))]
+	metrics += "Ext: %s, sesión: %s\n" % [
 		"OK" if ext_ok else ("demo" if demo else "no"),
 		"lista" if bool(ext_diag.get("session_ready", false)) else "no",
 	]
@@ -2151,10 +2151,10 @@ func _refresh_mesh_test() -> void:
 		if provider_state != 1 and blocks > 0 and (scan_state == "frozen" or scan_state == "partial"):
 			# A stopped provider with a cached snapshot is a usable offline
 			# mesh; don't surface a stale live-query error as a hard failure.
-			metrics += "Consulta en vivo pausada · usando snapshot\n"
+			metrics += "Consulta en vivo pausada, usando snapshot\n"
 		else:
 			metrics += "Error: %s\n" % ext_err
-	metrics += "Tiempos: %.1f / %.1f / %.1f ms · %s" % [mesh_ms, coll_ms, peak_ms, verdict]
+	metrics += "Tiempos: %.1f / %.1f / %.1f ms, %s" % [mesh_ms, coll_ms, peak_ms, verdict]
 	_set_metrics(metrics)
 
 	var primary_text := "Escanear"
@@ -2178,7 +2178,7 @@ func _refresh_mesh_test() -> void:
 func _refresh_planes_test() -> void:
 	_ensure_runtime()
 	var session_active := _xr_mgr != null and bool(_xr_mgr.call("is_session_active"))
-	_set_availability("● Room Understanding" if session_active else "○ Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
+	_set_availability("Room Understanding" if session_active else "Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
 	var diag: Dictionary = {}
 	if _spatial_env != null and is_instance_valid(_spatial_env) and _spatial_env.has_method("get_scan_diagnostics"):
 		var dv: Variant = _spatial_env.call("get_scan_diagnostics")
@@ -2193,10 +2193,10 @@ func _refresh_planes_test() -> void:
 		var pv: Variant = _spatial_env.call("probe_anchor_extensions")
 		if pv is Dictionary:
 			probe = pv as Dictionary
-	_set_placeholder("Planos y escena\nPlanos: %d · Superficies: %d\nBloques: %d · Tracks: %d" % [planes, surfaces, blocks, tracks])
-	var metrics := "Planos: %d · Superficies: %d\n" % [planes, surfaces]
-	metrics += "Bloques: %d · Tracks: %d\n" % [blocks, tracks]
-	metrics += "Ext: scene=%s · plane=%s · anchor=%s\n" % [
+	_set_placeholder("Planos y escena\nPlanos: %d, Superficies: %d\nBloques: %d, Tracks: %d" % [planes, surfaces, blocks, tracks])
+	var metrics := "Planos: %d, Superficies: %d\n" % [planes, surfaces]
+	metrics += "Bloques: %d, Tracks: %d\n" % [blocks, tracks]
+	metrics += "Ext: scene=%s, plane=%s, anchor=%s\n" % [
 		"sí" if bool(probe.get("xr_bd_spatial_scene", false)) else "no",
 		"sí" if bool(probe.get("xr_bd_spatial_plane", false)) else "no",
 		"sí" if bool(probe.get("xr_bd_spatial_anchor", false)) or bool(probe.get("xr_ext_spatial_anchor", false)) else "no",
@@ -2212,7 +2212,7 @@ func _refresh_planes_test() -> void:
 func _refresh_anchors_test() -> void:
 	_ensure_runtime()
 	var session_active := _xr_mgr != null and bool(_xr_mgr.call("is_session_active"))
-	_set_availability("● Anclas" if session_active else "○ Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
+	_set_availability("Anclas" if session_active else "Sin sesión XR", COLOR_OK if session_active else COLOR_OFF)
 	var tracker_count := XRServer.get_trackers(XRServer.TRACKER_ANCHOR).size()
 	var persisted := 0
 	var probe: Dictionary = {}
@@ -2225,9 +2225,9 @@ func _refresh_anchors_test() -> void:
 			var pv: Variant = _spatial_env.call("probe_anchor_extensions")
 			if pv is Dictionary:
 				probe = pv as Dictionary
-	_set_placeholder("Anclas\nTrackers: %d · Persistentes: %d" % [tracker_count, persisted])
-	var metrics := "Trackers: %d · Persistentes: %d\n" % [tracker_count, persisted]
-	metrics += "Ext: EXT=%s · BD=%s\n" % [
+	_set_placeholder("Anclas\nTrackers: %d, Persistentes: %d" % [tracker_count, persisted])
+	var metrics := "Trackers: %d, Persistentes: %d\n" % [tracker_count, persisted]
+	metrics += "Ext: EXT=%s, BD=%s\n" % [
 		"sí" if bool(probe.get("xr_ext_spatial_anchor", false)) else "no",
 		"sí" if bool(probe.get("xr_bd_spatial_anchor", false)) else "no",
 	]
@@ -2303,7 +2303,7 @@ func _on_primary_pressed() -> void:
 					if int(_mesh_mgr.call("get_visual_mode")) == 0:
 						_mesh_mgr.call("set_visual_mode", 3)
 					_mesh_mgr.call("start_quick_scan", 10.0)
-					_set_footer("Escaneando · mirá alrededor")
+					_set_footer("Escaneando, mirá alrededor")
 		"planes":
 			if _mesh_mgr == null or not is_instance_valid(_mesh_mgr):
 				_set_footer("Sin gestor de malla", COLOR_WARN)

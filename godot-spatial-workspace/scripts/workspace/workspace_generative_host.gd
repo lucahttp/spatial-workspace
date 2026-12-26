@@ -529,7 +529,7 @@ func compile_openscad_part(ws: Node, scad_code: String, title: String = "OpenSCA
 				vol.set_meta("scad_code", scad_code)
 				ws._status("OpenSCAD: %s" % resolved_title)
 			else:
-				ws._status("3D procedural activo (%s · sidecar offline)" % resolved_title)
+				ws._status("Modelo 3D procedural activo: %s" % resolved_title)
 		)
 
 	_apply_settings_to_generative_node(ws, vol)
@@ -959,7 +959,7 @@ func _on_spatial_ui_edit_requested(ws: Node, part_id: String, _prior_spec: Dicti
 
 func _on_spatial_volume_callout_clicked(ws: Node, part_id: String, callout_id: String, payload: Dictionary) -> void:
 	var lbl: String = str(payload.get("label", callout_id))
-	ws._show_settings_toast("%s · %s" % [part_id, lbl])
+	ws._show_settings_toast("%s: %s" % [part_id, lbl])
 
 
 func _on_spatial_volume_sub_action(ws: Node, part_id: String, action: Dictionary) -> void:

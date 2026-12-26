@@ -115,7 +115,7 @@ func _build() -> void:
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
 	body.add_child(header)
-	_title_label = UiStyle.make_label(String(_config.get("title", "Mapa CABA · 48 barrios")), 17, UiStyle.COL_TEXT)
+	_title_label = UiStyle.make_label(String(_config.get("title", "Mapa CABA")), 17, UiStyle.COL_TEXT)
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_title_label)
@@ -343,7 +343,7 @@ func _sync_from_selection() -> void:
 	var sn: int = int(b.get("sn", 0))
 	var fill: Color = ProjectDataScript.score_color(float(sn))
 	if _score_chip != null:
-		_score_chip.text = "%s · %d/100" % [String(b.get("n", _selected_key)), sn]
+		_score_chip.text = "%s: %d/100" % [String(b.get("n", _selected_key)), sn]
 	if _score_panel != null:
 		var style := StyleBoxFlat.new()
 		style.bg_color = Color(fill.r, fill.g, fill.b, 0.32)
@@ -362,7 +362,7 @@ func _sync_from_selection() -> void:
 			_map.call("set_selected", _selected_key)
 	if _info_line != null:
 		var alt: Dictionary = ProjectDataScript.model_for_barrio(_data, b)
-		_info_line.text = "Alquiler %s   ·   %d locales   ·   Mejor alt.: %s (%d)" % [
+		_info_line.text = "Alquiler %s   %d locales   Mejor alternativa: %s (%d)" % [
 			String(b.get("alq", "—")),
 			int(b.get("cnt", 0)),
 			String(alt.get("short", "—")),
@@ -371,7 +371,7 @@ func _sync_from_selection() -> void:
 	if _polos_line != null:
 		_polos_line.text = "Micro-polos: %s" % String(b.get("polos", "—"))
 	if _dwell_pill_label != null:
-		_dwell_pill_label.text = "%s · %d/100 · %s · %d locales" % [
+		_dwell_pill_label.text = "%s: %d/100, %s, %d locales" % [
 			String(b.get("n", _selected_key)),
 			sn,
 			String(b.get("alq", "—")),

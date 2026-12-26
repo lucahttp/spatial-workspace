@@ -76,7 +76,7 @@ var _hover_id := ""
 var _show_advanced := false
 var _panel_width: float = 0.78
 var _panel_height: float = 0.44
-var _space_status_text: String = "Shared MR"
+var _space_status_text: String = "Realidad mixta"
 
 # Drag / bimanual state (mirrors SpatialVolume3D GrabBar ergonomics)
 var _dragging := false
@@ -271,7 +271,7 @@ func _rebuild_tiles() -> void:
 	var adv_pos := Vector3(_panel_width * 0.5 - PAD_X - adv_w * 0.5, header_y, TILE_D * 0.5 + 0.002)
 	_create_tile_box(
 		ADVANCED_TOGGLE_ID,
-		"Avanzado ●" if _show_advanced else "Avanzado",
+		"Avanzado",
 		"",
 		TILE_ADV_ON_COLOR if _show_advanced else TILE_ADV_OFF_COLOR,
 		adv_pos,
@@ -304,7 +304,10 @@ func _rebuild_tiles() -> void:
 			base_color = TILE_SPACE_COLOR
 		if is_open:
 			base_color = TILE_OPEN_COLOR
-		var sub_text: String = ("%s · Abierto" % kind) if is_open else kind
+		var open_label := "abierto"
+		if kind == "Ventana":
+			open_label = "abierta"
+		var sub_text: String = ("%s %s" % [kind, open_label]) if is_open else kind
 		_create_tile_box(
 			entry_id,
 			String(entry.get("title", entry_id)),

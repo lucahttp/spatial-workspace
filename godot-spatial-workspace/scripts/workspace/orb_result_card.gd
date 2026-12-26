@@ -193,7 +193,7 @@ func show_result(result: Dictionary) -> void:
 	if not kind.is_empty():
 		subtitle_parts.append(kind.capitalize())
 	if _subtitle_lbl != null:
-		_subtitle_lbl.text = " · ".join(subtitle_parts)
+		_subtitle_lbl.text = ", ".join(subtitle_parts)
 
 	var has_part_id: bool = result.has("part_id") and not String(result.get("part_id", "")).is_empty()
 	if _anchor_btn != null:

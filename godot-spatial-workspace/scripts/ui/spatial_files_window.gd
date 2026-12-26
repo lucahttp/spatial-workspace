@@ -351,7 +351,7 @@ func _build_ui(host: Control) -> void:
 	_rows_box.add_theme_constant_override("separation", 22)
 	scroll.add_child(_rows_box)
 
-	_empty_label = _make_label("Sin archivos. Conectá OpenCode en :4096 o abrí el menú ⋯ para actualizar.", 15, TEXT_MUTED)
+	_empty_label = _make_label("Sin archivos. Conectá OpenCode o abrí el menú ⋯ para actualizar.", 15, TEXT_MUTED)
 	_empty_label.name = "EmptyState"
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rows_box.add_child(_empty_label)
@@ -415,7 +415,7 @@ func refresh() -> void:
 		_entries.clear()
 		_refresh_rows()
 		if _empty_label != null:
-			_empty_label.text = "OpenCode offline: no se pudo listar %s" % (_current_directory if not _current_directory.is_empty() else "el proyecto")
+			_empty_label.text = "OpenCode sin conexión: no se pudo listar %s" % (_current_directory if not _current_directory.is_empty() else "el proyecto")
 
 
 ## Navigates to a relative/absolute directory under the workspace location.
@@ -498,7 +498,7 @@ func _normalize_dir(path: String) -> String:
 
 func _refresh_header() -> void:
 	if _breadcrumb_label != null:
-		var crumbs: PackedStringArray = PackedStringArray(["🏠 Raíz"])
+		var crumbs: PackedStringArray = PackedStringArray(["Raíz"])
 		if not _current_directory.is_empty():
 			for seg: String in _current_directory.split("/", false):
 				crumbs.append(seg)
@@ -534,7 +534,7 @@ func _refresh_rows() -> void:
 	if _rows.is_empty():
 		var empty_text: String = "Sin resultados para “%s”." % _filter_text if not filter.is_empty() else "Carpeta vacía o sin conexión con OpenCode."
 		if _client == null and filter.is_empty():
-			empty_text = "OpenCode offline: no se pudo listar %s" % (_current_directory if not _current_directory.is_empty() else "el proyecto")
+			empty_text = "OpenCode sin conexión: no se pudo listar %s" % (_current_directory if not _current_directory.is_empty() else "el proyecto")
 		_empty_label = _make_label(empty_text, 15, TEXT_MUTED)
 		_empty_label.name = "EmptyState"
 		_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -563,7 +563,7 @@ func _make_row_button(row: Dictionary) -> Button:
 	btn.set_meta("path", clean_path)
 	btn.set_meta("entry_type", entry_type)
 	btn.set_meta("long_press_consumed", false)
-	btn.text = "%s  %s%s" % ["📁" if is_dir else "📄", display_name, "/" if is_dir else ""]
+	btn.text = "%s%s" % [display_name, "/" if is_dir else ""]
 	btn.tooltip_text = "%s\nMantené presionado para más opciones" % clean_path
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	btn.clip_text = true

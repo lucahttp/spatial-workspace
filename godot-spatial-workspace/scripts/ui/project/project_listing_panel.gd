@@ -176,7 +176,7 @@ func _update_photo() -> void:
 			_photo_placeholder.visible = true
 	if _photo_counter != null:
 		if _photos.size() > 1:
-			_photo_counter.text = "Foto %d/%d · click" % [_photo_index + 1, _photos.size()]
+			_photo_counter.text = "Foto %d de %d" % [_photo_index + 1, _photos.size()]
 		else:
 			_photo_counter.text = ""
 

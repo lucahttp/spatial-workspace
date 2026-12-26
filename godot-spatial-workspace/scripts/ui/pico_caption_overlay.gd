@@ -76,8 +76,6 @@ func _build_ui() -> void:
 	style.content_margin_right = 20.0
 	style.content_margin_top = 14.0
 	style.content_margin_bottom = 14.0
-	style.border_width_left = 4
-	style.border_color = _ACCENT
 	style.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
 	style.shadow_size = 8
 	_panel.add_theme_stylebox_override("panel", style)

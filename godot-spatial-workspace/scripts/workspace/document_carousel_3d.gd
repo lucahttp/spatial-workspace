@@ -60,26 +60,26 @@ const DEFAULT_CARDS := [
 	{
 		"id": "sensores-pico",
 		"title": "Sensores PICO 4 Ultra",
-		"badge": "HARDWARE",
-		"summary": "Cámaras RGB estéreo L+R, tracking de 26 joints por mano, cuerpo 24 joints y malla XR_BD_spatial_mesh.",
+		"badge": "Sensores",
+		"summary": "Cámaras RGB, seguimiento de manos y cuerpo, y malla espacial.",
 	},
 	{
 		"id": "guia-gestos",
 		"title": "Guía de Gestos XR",
-		"badge": "GESTOS",
-		"summary": "Barra inferior para mover ventanas y orbe. Dos manos para escalar/rotar. Manos bajas en reposo silencian microgestos.",
+		"badge": "Gestos",
+		"summary": "Barra inferior para mover ventanas y el orbe. Dos manos para escalar y rotar. Las manos en reposo pausan los gestos.",
 	},
 	{
 		"id": "mapa-entorno",
 		"title": "Mapa 3D del Entorno",
-		"badge": "ENTORNO",
-		"summary": "Escaneo rápido de la habitación, oclusión MR, exportación PLY y anclaje magnético a paredes y mesas.",
+		"badge": "Entorno",
+		"summary": "Escaneo de la habitación, oclusión en realidad mixta, exportación PLY y anclaje a paredes y mesas.",
 	},
 	{
 		"id": "arquitectura-espacial",
 		"title": "Arquitectura Espacial",
-		"badge": "SISTEMA",
-		"summary": "GPT Live por voz, Revolver 429 con tope diario, artefactos MCP movibles y registro 3D unificado.",
+		"badge": "Sistema",
+		"summary": "Asistente de voz, proveedores con respaldo automático, artefactos movibles y registro 3D unificado.",
 	},
 ]
 

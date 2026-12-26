@@ -817,7 +817,7 @@ func _on_gallery_card_selected(card_id: String, _title: String, _badge: String, 
 					_ws.call("_status", "Enfocado: %s" % String((rec_v as Dictionary).get("title", clean_id)))
 				return
 	if _ws != null and _ws.has_method("_status"):
-		_ws.call("_status", "Galería · pestaña sin superficie: %s" % item_id)
+		_ws.call("_status", "Galería: pestaña sin superficie %s" % item_id)
 
 
 func _on_shelf_stow_requested(item_id: String) -> void:
@@ -1257,7 +1257,7 @@ func stow_surface(target_id: String, node_override: Node3D = null, actor: String
 		var ck: String = String(card_info.get("kind", "")).strip_edges().to_lower()
 		if not ck.is_empty():
 			kind = ck
-	var badge: String = String(card_info.get("badge", kind.to_upper()))
+	var badge: String = String(card_info.get("badge", kind.capitalize()))
 	var summary: String = String(card_info.get("summary", ""))
 	var saved_pos: Vector3 = node.position
 	var saved_rot: Vector3 = node.rotation_degrees
@@ -1437,7 +1437,7 @@ func sync_organizer_shelf() -> void:
 			vis = (node_v as Node3D).visible
 		var title: String = String(card.get("title", item.get("title", iid)))
 		var kind: String = String(card.get("kind", meta.get("kind", itype))).strip_edges().to_lower()
-		var badge: String = String(card.get("badge", meta.get("badge", itype.to_upper())))
+		var badge: String = String(card.get("badge", meta.get("badge", itype.capitalize())))
 		var summary: String = String(card.get("summary", meta.get("summary", "")))
 		var project_entry: Dictionary = {
 			"id": iid,
@@ -1464,7 +1464,7 @@ func sync_organizer_shelf() -> void:
 			"id": skey,
 			"title": String(smeta.get("title", skey)),
 			"kind": skind,
-			"badge": String(smeta.get("badge", skind.to_upper())),
+			"badge": String(smeta.get("badge", skind.capitalize())),
 			"summary": String(smeta.get("summary", "")),
 			"stowed": true,
 			"visible": false,
@@ -1502,7 +1502,7 @@ func sync_organizer_shelf() -> void:
 					"id": oid,
 					"title": String(ent.get("title", oid)),
 					"kind": okay_kind,
-					"badge": okay_kind.to_upper(),
+					"badge": okay_kind.capitalize(),
 					"summary": "",
 					"stowed": stowed2,
 					"visible": vis2 and not stowed2,
@@ -2488,7 +2488,7 @@ func _apply_selection_local(local_id: String, source: String) -> void:
 	if _ws != null and _ws.has_method("_status"):
 		var label: String = "Local: %s" % _selection_local
 		if _selection_local == "cdp-3756":
-			label = "Local: Ciudad de la Paz 3756 · $1.9M/mes · Website/Chat vinculados"
+			label = "Local: Ciudad de la Paz 3756, $1.9M/mes, con web y chat vinculados"
 		_ws.call("_status", label)
 
 
@@ -2747,7 +2747,7 @@ func _pulse_orb() -> void:
 		return
 	var orb: Variant = _ws.get("_orb")
 	if orb is Node3D and is_instance_valid(orb) and _ws.has_method("_status"):
-		_ws.call("_status", "Orbe: proyecto %s · %s" % [get_project_title(), String(_project.get("subtitle", ""))])
+		_ws.call("_status", "Orbe: proyecto %s, %s" % [get_project_title(), String(_project.get("subtitle", ""))])
 
 
 func _sync_idea_session_state() -> void:
@@ -2785,7 +2785,7 @@ func _on_idea_lock_changed(node_id: String) -> void:
 		_idea_map.call("set_highlighted_target", "")
 	context_changed.emit(get_context_snapshot())
 	if _ws != null and _ws.has_method("_status") and not targets.is_empty():
-		_ws.call("_status", "Idea Map · %s -> %d superficie(s)" % [node_id, targets.size()])
+		_ws.call("_status", "Mapa de ideas: %s, %d superficie(s)" % [node_id, targets.size()])
 
 
 func sync_layout_from_scene() -> void:
@@ -2957,7 +2957,7 @@ func get_spotlight_items() -> Array[Dictionary]:
 		"action_kind": "project_open",
 		"payload": {"project_id": _project_id},
 		"keywords": "proyecto project caba locales 48 barrios cantina all day",
-		"badge": "PROYECTO",
+		"badge": "Proyecto",
 		"hint": "Abrir",
 	})
 	for iid_v in _items_by_id.keys():
@@ -2969,12 +2969,12 @@ func get_spotlight_items() -> Array[Dictionary]:
 		out.append({
 			"id": "project_item:%s:%s" % [_project_id, iid],
 			"title": String(item.get("title", iid)),
-			"subtitle": "Proyecto CABA Locales · %s" % itype,
+			"subtitle": "Proyecto CABA, %s" % itype,
 			"group": "windows",
 			"action_kind": "project_focus_item",
 			"payload": {"project_id": _project_id, "item_id": iid},
 			"keywords": "proyecto item %s %s %s" % [iid, itype, String(item.get("title", ""))],
-			"badge": "PROYECTO",
+			"badge": "Proyecto",
 			"hint": "Enfocar",
 		})
 	var ranked: Array = DataScript.sort_barrios_by_score(_data)
@@ -2991,13 +2991,13 @@ func get_spotlight_items() -> Array[Dictionary]:
 		added += 1
 		out.append({
 			"id": "project_barrio:%s:%s" % [_project_id, key],
-			"title": "Barrio · %s" % String(b.get("n", key)),
-			"subtitle": "%d/100 · %d locales · alquiler %s" % [int(b.get("sn", 0)), int(b.get("cnt", 0)), String(b.get("alq", ""))],
+			"title": String(b.get("n", key)),
+			"subtitle": "%d/100, %d locales, alquiler %s" % [int(b.get("sn", 0)), int(b.get("cnt", 0)), String(b.get("alq", ""))],
 			"group": "actions",
 			"action_kind": "project_select_barrio",
 			"payload": {"project_id": _project_id, "barrio_key": key},
 			"keywords": "barrio %s %s proyecto caba score" % [String(b.get("n", key)), String(b.get("lbl", ""))],
-			"badge": "BARRIO",
+			"badge": "Barrio",
 			"hint": "Seleccionar",
 		})
 	return out

@@ -352,7 +352,7 @@ func _build_audio_playback(content: Control, column: VBoxContainer, player: Audi
 			player.stream_paused = false
 		sync_fn.call()
 	_set_preview_overflow_actions(content, [
-		{"id": "stop_audio", "label": "■ Detener", "callback": stop_audio_cb},
+		{"id": "stop_audio", "label": "Detener", "callback": stop_audio_cb},
 	])
 
 
@@ -1160,7 +1160,7 @@ func _make_preview_theme() -> Theme:
 
 
 func _concise_header_text(raw: String) -> String:
-	var text := raw.strip_edges().replace("\r", " ").replace("\n", " · ")
+	var text := raw.strip_edges().replace("\r", " ").replace("\n", ", ")
 	while text.contains("  "):
 		text = text.replace("  ", " ")
 	if text.length() > 64:

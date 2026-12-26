@@ -222,7 +222,7 @@ func _on_detail_expanded_changed(expanded: bool, reason: String) -> void:
 	if _dwell_detail_title != null:
 		_dwell_detail_title.text = _current_place
 	if _dwell_detail_body != null:
-		_dwell_detail_body.text = "[color=#b2acba]%.4f, %.4f · zoom %.1f · pitch %.0f° · estilo %s[/color]" % [
+		_dwell_detail_body.text = "[color=#b2acba]%.4f, %.4f, zoom %.1f, pitch %.0f°, estilo %s[/color]" % [
 			_current_lat, _current_lon, _current_zoom, _current_pitch, _current_style
 		]
 	_set_dwell_card_visible(expanded)
@@ -434,7 +434,7 @@ mapCanvas.addEventListener("wheel", (ev) => {
 
 function updateHud(label) {
   const c = map.getCenter();
-  hud.textContent = (label ? label + " · " : "") + c.lat.toFixed(4) + ", " + c.lng.toFixed(4) + " · z" + map.getZoom().toFixed(1) + " · " + Math.round(map.getPitch()) + "°";
+  hud.textContent = (label ? label + ", " : "") + c.lat.toFixed(4) + ", " + c.lng.toFixed(4) + ", z" + map.getZoom().toFixed(1) + ", " + Math.round(map.getPitch()) + "°";
 }
 map.on("load", () => updateHud("MapLibre 3D"));
 map.on("moveend", () => updateHud(""));

@@ -54,10 +54,10 @@ const POKE_COOLDOWN_MS := 220
 const OPPOSITE_HAND := 0
 
 const ACTOR_PREFIXES := {
-	"hand": "✋ Mano",
-	"voice": "🎙️ Voz",
-	"opencode_mcp": "🤖 OpenCode",
-	"system": "⚙ Sistema",
+	"hand": "Mano",
+	"voice": "Voz",
+	"opencode_mcp": "OpenCode",
+	"system": "Sistema",
 }
 
 const TINT_BASE_BG := Color(1.0, 1.0, 1.0, 0.10)
@@ -203,21 +203,21 @@ func _build_menu_nodes() -> void:
 	launch_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	outer_col.add_child(launch_row)
 
-	_menu_btn = _make_header_button("⊞ Apps", BUTTON_FONT_PX)
+	_menu_btn = _make_header_button("Apps", BUTTON_FONT_PX)
 	_menu_btn.name = "AppsMenuButton"
 	_menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_menu_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_menu_btn.pressed.connect(_on_menu_pressed)
 	launch_row.add_child(_menu_btn)
 
-	_spotlight_btn = _make_header_button("🔍 Spotlight", BUTTON_FONT_PX)
+	_spotlight_btn = _make_header_button("Spotlight", BUTTON_FONT_PX)
 	_spotlight_btn.name = "SpotlightButton"
 	_spotlight_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_spotlight_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_spotlight_btn.pressed.connect(_on_spotlight_pressed)
 	launch_row.add_child(_spotlight_btn)
 
-	_sensor_btn = _make_header_button("🔬 Sensor Lab", BUTTON_FONT_PX)
+	_sensor_btn = _make_header_button("Sensor Lab", BUTTON_FONT_PX)
 	_sensor_btn.name = "SensorLabButton"
 	_sensor_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sensor_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -251,7 +251,7 @@ func _build_menu_nodes() -> void:
 	_apply_button_tint(_redo_btn, REDO_BG, REDO_BORDER)
 	header.add_child(_redo_btn)
 
-	_pin_btn = _make_header_button("Pin", 16)
+	_pin_btn = _make_header_button("Fijar", 16)
 	_pin_btn.name = "PinButton"
 	_pin_btn.custom_minimum_size = Vector2(84.0, 0.0)
 	_pin_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
@@ -581,7 +581,7 @@ func _actor_prefix(actor: String) -> String:
 	var prefix_var: Variant = ACTOR_PREFIXES.get(actor, null)
 	if prefix_var is String:
 		return String(prefix_var)
-	return "⚙ Sistema"
+	return "Sistema"
 
 
 func _truncate_action(text: String, max_chars: int = 40) -> String:
@@ -627,7 +627,7 @@ func _on_close_pressed() -> void:
 func _refresh_pin_button() -> void:
 	if _pin_btn == null:
 		return
-	_pin_btn.text = "Fijo" if _pinned else "Pin"
+	_pin_btn.text = "Fijado" if _pinned else "Fijar"
 	if _pinned:
 		_apply_button_tint(_pin_btn, UNDO_BG, UNDO_BORDER, Color(1, 1, 1, 1), true)
 	else:

@@ -151,9 +151,9 @@ func _ready() -> void:
 
 	var prov_txt: String = _model_manager.get_provider_name() if _model_manager != null and _model_manager.has_method("get_provider_name") else "GPT-Live"
 	set_transcript([
-		"Asistente listo · Proveedor: %s" % prov_txt,
+		"Asistente listo. Proveedor: %s" % prov_txt,
 		"Barra inferior: mover ventanas y orbe desde lejos o cerca",
-		"Dos manos: escalar y rotar · se congela si se superponen",
+		"Dos manos: escalar y rotar. Se congela si se superponen.",
 		"Palma izq/der: menús rápidos y Sensores PICO 4 Ultra",
 	])
 
@@ -588,7 +588,7 @@ func _refresh_all_ui() -> void:
 
 	# Header badge
 	if _model_badge != null:
-		_model_badge.text = "● %s · %s" % [prov_name.to_upper(), active_model.to_upper()]
+		_model_badge.text = "%s, %s" % [prov_name, active_model]
 
 	# Selector bar
 	if _provider_cycle_btn != null:
@@ -683,7 +683,7 @@ func _on_models_request_completed(result: int, response_code: int, _headers: Pac
 			append_log("Modelos: %d" % fetched.size())
 	else:
 		if _test_result_label != null and _model_manager.current_provider != _model_manager.Provider.MOCK_LOCAL:
-			_test_result_label.text = "Sin conexión · caché local"
+			_test_result_label.text = "Sin conexión. Caché local."
 
 
 func _on_show_key_pressed() -> void:
@@ -995,7 +995,7 @@ func _setup_xr_settings_ui() -> void:
 		row.add_theme_constant_override("separation", 6)
 
 		var lbl := Label.new()
-		lbl.text = "%s · %s" % [str(spec.get("category", "XR")), str(spec.get("label_es", s_key))]
+		lbl.text = "%s: %s" % [str(spec.get("category", "XR")), str(spec.get("label_es", s_key))]
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lbl.add_theme_font_size_override("font_size", 14)
 		row.add_child(lbl)
@@ -1128,7 +1128,7 @@ func _refresh_live_json_ui() -> void:
 	var adaptive_d: Dictionary = doc.get("adaptive_model", {})
 	var hist_arr: Array = adaptive_d.get("history", [])
 	if _live_json_meta_label != null and is_instance_valid(_live_json_meta_label):
-		_live_json_meta_label.text = "%s · %s · %d cambios" % [
+		_live_json_meta_label.text = "%s, %s (%d cambios)" % [
 			profile_name,
 			updated_by,
 			hist_arr.size(),
@@ -1264,7 +1264,7 @@ func submit_transcribed_text(text: String) -> void:
 	var cleaned: String = text.strip_edges()
 	_finish_stt_status()
 	if cleaned.is_empty():
-		_on_message_logged("STT", "Transcripción vacía · no se pudo entender el audio", "#94a3b8")
+		_on_message_logged("STT", "Transcripción vacía, no se pudo entender el audio", "#94a3b8")
 		return
 	_submit_or_send_text(cleaned)
 

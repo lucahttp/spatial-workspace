@@ -1,6 +1,6 @@
 class_name SpatialOrganizerShelf3D
 extends "res://scripts/ui/spatial_volume_root.gd"
-## VisionOS Obsidian-Glass organizer shelf ("Bandeja · Organizador espacial").
+## VisionOS Obsidian-Glass organizer shelf ("Bandeja").
 ##
 ## A 3D volume rendered from a 680x360 SubViewport (2D GUI through
 ## SpatialViewportBridge) that lists project windows/volumes/notes as compact
@@ -60,7 +60,6 @@ const ACCENT := Color(1.0, 0.1882, 0.2824, 1.0)              # #FF3048
 const ACCENT_HOVER := Color(1.0, 0.3020, 0.3804, 1.0)        # #FF4D61
 const ACTIVE_CHIP_TINT := Color(0.2275, 0.0863, 0.1255, 1.0) # #3A1620
 const ACCENT_TEXT := Color(1.0, 0.5412, 0.5961, 1.0)         # #FF8A98
-const OK_GREEN := Color(0.2902, 0.8706, 0.5020, 1.0)         # #4ADE80
 const TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0)     # #F2F0F5
 const TEXT_SECONDARY := Color(0.6980, 0.6745, 0.7294, 1.0)   # #B2ACBA
 const TEXT_MUTED := Color(0.6039, 0.5804, 0.6510, 1.0)       # #9A94A6 (TEXT_MUTED_AA)
@@ -400,7 +399,7 @@ func set_drop_hover_target(title: String, active: bool) -> void:
 			if clean_title.is_empty():
 				_drop_banner_label.text = "Soltá para guardar"
 			else:
-				_drop_banner_label.text = "Soltá para guardar · %s" % clean_title
+				_drop_banner_label.text = "Soltá para guardar: %s" % clean_title
 		else:
 			_drop_banner_label.text = ""
 	_sync_viewport_rendering()
@@ -749,7 +748,7 @@ func _build_ui() -> void:
 	header.custom_minimum_size = Vector2(0.0, 30.0)
 	main_col.add_child(header)
 
-	_title_label = _make_label("Bandeja · Organizador espacial", 18, TEXT_PRIMARY)
+	_title_label = _make_label("Bandeja", 18, TEXT_PRIMARY)
 	_title_label.name = "HeaderTitle"
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -767,7 +766,7 @@ func _build_ui() -> void:
 	)
 	header.add_child(_count_pill)
 
-	_count_label = _make_label("0 guardadas · 0 activas", 12, TEXT_SECONDARY)
+	_count_label = _make_label("0 guardadas, 0 activas", 14, TEXT_SECONDARY)
 	_count_label.name = "CountLabel"
 	_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_count_pill.add_child(_count_label)
@@ -874,7 +873,7 @@ func _build_ui() -> void:
 	detail_row.add_theme_constant_override("separation", 8)
 	_detail_strip.add_child(detail_row)
 
-	var dwell_tag := _make_label("DETALLE", 12, ACCENT_TEXT)
+	var dwell_tag := _make_label("Detalle", 14, TEXT_SECONDARY)
 	dwell_tag.name = "DwellTag"
 	dwell_tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	detail_row.add_child(dwell_tag)
@@ -1020,7 +1019,7 @@ func _refresh_header() -> void:
 	if _count_label == null or not is_instance_valid(_count_label):
 		return
 	var counts: Dictionary = _counts()
-	_count_label.text = "%d guardadas · %d activas" % [
+	_count_label.text = "%d guardadas, %d activas" % [
 		int(counts.get("stowed", 0)),
 		int(counts.get("active", 0)),
 	]
@@ -1030,7 +1029,7 @@ func _refresh_dwell_detail() -> void:
 	if _detail_label == null or not is_instance_valid(_detail_label):
 		return
 	var counts: Dictionary = _counts()
-	_detail_label.text = "%d ítems · %d guardadas · %d activas" % [
+	_detail_label.text = "%d ítems, %d guardadas, %d activas" % [
 		_entries.size(),
 		int(counts.get("stowed", 0)),
 		int(counts.get("active", 0)),
@@ -1181,12 +1180,9 @@ func _build_card(entry: Dictionary) -> Button:
 	kind_pill.name = "KindBadge"
 	kind_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	kind_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	kind_pill.add_theme_stylebox_override(
-		"panel",
-		_flat_style(Color(1.0, 1.0, 1.0, 0.07), SPECULAR_BORDER, 8, Vector4(7.0, 2.0, 7.0, 2.0), 0)
-	)
+	kind_pill.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	top_row.add_child(kind_pill)
-	var kind_lbl := _make_label(_kind_badge_text(kind), 12, TEXT_SECONDARY)
+	var kind_lbl := _make_label(_kind_badge_text(kind), 14, TEXT_MUTED)
 	kind_lbl.name = "KindBadgeLabel"
 	kind_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	kind_pill.add_child(kind_lbl)
@@ -1209,20 +1205,26 @@ func _build_card(entry: Dictionary) -> Button:
 	col.add_child(title_lbl)
 
 	# Summary (fills remaining card height, clipped/ellipsized).
-	var summary_text: String = summary
-	if summary_text.strip_edges().is_empty():
-		summary_text = "Sin detalle adicional."
-	var summary_lbl := _make_label(summary_text, 12, TEXT_SECONDARY)
-	summary_lbl.name = "CardSummary"
-	summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	summary_lbl.max_lines_visible = 2
-	summary_lbl.clip_text = true
-	summary_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	summary_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	summary_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	summary_lbl.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	summary_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_child(summary_lbl)
+	var summary_text: String = summary.strip_edges()
+	if summary_text.is_empty():
+		var summary_spacer := Control.new()
+		summary_spacer.name = "CardSummarySpacer"
+		summary_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		summary_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		summary_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		col.add_child(summary_spacer)
+	else:
+		var summary_lbl := _make_label(summary_text, 14, TEXT_SECONDARY)
+		summary_lbl.name = "CardSummary"
+		summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		summary_lbl.max_lines_visible = 2
+		summary_lbl.clip_text = true
+		summary_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		summary_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		summary_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		summary_lbl.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		summary_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		col.add_child(summary_lbl)
 
 	# Bottom row: compact action pill button.
 	var bottom_row := HBoxContainer.new()
@@ -1231,19 +1233,16 @@ func _build_card(entry: Dictionary) -> Button:
 	bottom_row.add_theme_constant_override("separation", 4)
 	col.add_child(bottom_row)
 
-	var status_lbl: Label = null
+	# Status text is reserved for the exception (stowed); active/closed cards
+	# rely on the title and the explicit action button.
 	if stowed:
-		status_lbl = _make_label("Guardada", 14, ACCENT_TEXT)
-	elif is_open:
-		status_lbl = _make_label("Activa", 14, OK_GREEN)
-	else:
-		status_lbl = _make_label("Cerrada", 14, TEXT_MUTED)
-	status_lbl.name = "StatusLabel"
-	status_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	status_lbl.clip_text = true
-	status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	status_lbl.tooltip_text = status_lbl.text
-	bottom_row.add_child(status_lbl)
+		var status_lbl := _make_label("Guardada", 14, ACCENT_TEXT)
+		status_lbl.name = "StatusLabel"
+		status_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		status_lbl.clip_text = true
+		status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		status_lbl.tooltip_text = status_lbl.text
+		bottom_row.add_child(status_lbl)
 
 	var bottom_spacer := Control.new()
 	bottom_spacer.name = "BottomSpacer"
@@ -1253,14 +1252,14 @@ func _build_card(entry: Dictionary) -> Button:
 
 	var action_btn := Button.new()
 	action_btn.name = "ActionButton"
-	action_btn.text = "⤴" if stowed else "⤓"
+	action_btn.text = "Sacar" if stowed else "Guardar"
 	action_btn.tooltip_text = "Sacar a escena" if stowed else "Guardar en bandeja"
 	action_btn.focus_mode = Control.FOCUS_ALL
 	action_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	action_btn.custom_minimum_size = Vector2(48.0, 48.0)
 	action_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	action_btn.size_flags_vertical = Control.SIZE_SHRINK_END
-	action_btn.add_theme_font_size_override("font_size", 16)
+	action_btn.add_theme_font_size_override("font_size", 14)
 	_style_action_button(action_btn, stowed)
 	action_btn.pressed.connect(_on_card_action_pressed.bind(id))
 	bottom_row.add_child(action_btn)
@@ -1275,10 +1274,10 @@ func _style_action_button(btn: Button, stowed: bool) -> void:
 	var pressed_bg: Color = Color(0.34, 0.13, 0.18, 1.0)
 	var normal_font: Color = ACCENT_TEXT if stowed else TEXT_PRIMARY
 	var hover_font: Color = ACCENT_HOVER if stowed else ACCENT_TEXT
-	btn.add_theme_stylebox_override("normal", _flat_style(normal_bg, normal_border, 12, Vector4(8.0, 2.0, 8.0, 2.0), 1))
-	btn.add_theme_stylebox_override("hover", _flat_style(hover_bg, ACCENT_HOVER, 12, Vector4(8.0, 2.0, 8.0, 2.0), 1))
-	btn.add_theme_stylebox_override("pressed", _flat_style(pressed_bg, ACCENT_HOVER, 12, Vector4(8.0, 2.0, 8.0, 2.0), 1))
-	btn.add_theme_stylebox_override("hover_pressed", _flat_style(pressed_bg, ACCENT_HOVER, 12, Vector4(8.0, 2.0, 8.0, 2.0), 1))
+	btn.add_theme_stylebox_override("normal", _flat_style(normal_bg, normal_border, 12, Vector4(5.0, 2.0, 5.0, 2.0), 1))
+	btn.add_theme_stylebox_override("hover", _flat_style(hover_bg, ACCENT_HOVER, 12, Vector4(5.0, 2.0, 5.0, 2.0), 1))
+	btn.add_theme_stylebox_override("pressed", _flat_style(pressed_bg, ACCENT_HOVER, 12, Vector4(5.0, 2.0, 5.0, 2.0), 1))
+	btn.add_theme_stylebox_override("hover_pressed", _flat_style(pressed_bg, ACCENT_HOVER, 12, Vector4(5.0, 2.0, 5.0, 2.0), 1))
 	btn.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(TEXT_PRIMARY, 12, 2, 3.0))
 	btn.add_theme_color_override("font_color", normal_font)
 	btn.add_theme_color_override("font_hover_color", hover_font)
@@ -1727,21 +1726,21 @@ func _normalize_kind(kind: String) -> String:
 func _kind_badge_text(kind: String) -> String:
 	match kind:
 		"web":
-			return "WEB"
+			return "Web"
 		"pdf":
 			return "PDF"
 		"map":
-			return "MAPA"
+			return "Mapa"
 		"dynui":
-			return "DYNUI"
+			return "Señales"
 		"chat":
-			return "CHAT"
+			return "Chat"
 		"volume":
-			return "VOL 3D"
+			return "Volumen 3D"
 		"note":
-			return "NOTA"
+			return "Nota"
 		_:
-			return "WIN"
+			return "Ventana"
 
 
 func _normalize_entry(raw: Dictionary, existing: Dictionary = {}) -> Dictionary:

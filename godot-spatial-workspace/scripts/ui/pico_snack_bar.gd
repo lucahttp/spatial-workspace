@@ -147,8 +147,9 @@ func _apply_severity_style() -> void:
 	style.content_margin_right = 16.0
 	style.content_margin_top = 12.0
 	style.content_margin_bottom = 12.0
-	style.border_width_left = 4
-	style.border_color = _severity_color()
+	var sev: Color = _severity_color()
+	style.border_color = Color(sev.r, sev.g, sev.b, 0.55)
+	style.set_border_width_all(1)
 	style.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
 	style.shadow_size = 8
 	_panel.add_theme_stylebox_override("panel", style)

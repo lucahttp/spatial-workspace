@@ -323,9 +323,9 @@ func _build_ui(host: Control) -> void:
 	col.add_child(input_row)
 
 	var input_normal := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.72), Color(0.9490, 0.9412, 0.9608, 0.14), 22, 14)
-	input_normal.content_margin_right = 82.0
+	input_normal.content_margin_right = 116.0
 	var input_focus := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.82), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 22, 14)
-	input_focus.content_margin_right = 82.0
+	input_focus.content_margin_right = 116.0
 	_command_input = LineEdit.new()
 	_command_input.name = "CommandInput"
 	_command_input.placeholder_text = "Comando… (Enter para ejecutar)"
@@ -345,19 +345,19 @@ func _build_ui(host: Control) -> void:
 
 	_dictate_button = Button.new()
 	_dictate_button.name = "DictateButton"
-	_dictate_button.text = "🎙"
+	_dictate_button.text = "Dictar"
 	_dictate_button.tooltip_text = "Dictar comando"
 	_dictate_button.toggle_mode = true
 	_dictate_button.focus_mode = Control.FOCUS_ALL
 	_dictate_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_dictate_button.add_theme_font_size_override("font_size", 24)
+	_dictate_button.add_theme_font_size_override("font_size", 17)
 	_dictate_button.toggled.connect(_on_dictate_toggled)
 	_command_input.add_child(_dictate_button)
 	_dictate_button.anchor_left = 1.0
 	_dictate_button.anchor_right = 1.0
 	_dictate_button.anchor_top = 0.0
 	_dictate_button.anchor_bottom = 1.0
-	_dictate_button.offset_left = -70.0
+	_dictate_button.offset_left = -106.0
 	_dictate_button.offset_right = -3.0
 	_dictate_button.offset_top = 3.0
 	_dictate_button.offset_bottom = -3.0
@@ -366,7 +366,7 @@ func _build_ui(host: Control) -> void:
 
 	_run_button = Button.new()
 	_run_button.name = "RunButton"
-	_run_button.text = "Run"
+	_run_button.text = "Ejecutar"
 	_run_button.tooltip_text = "Ejecutar comando (Enter)"
 	_run_button.focus_mode = Control.FOCUS_NONE
 	_run_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -456,7 +456,7 @@ func submit_command(command: String) -> void:
 		else:
 			_client.call("run_shell", _session_id, clean)
 	else:
-		append_output("OpenCode offline: no hay cliente conectado. Iniciá el servidor o abrí un hilo.", true)
+		append_output("OpenCode sin conexión: no hay cliente conectado. Iniciá el servidor o abrí un hilo.", true)
 
 
 func set_dictating(active: bool) -> void:
@@ -525,7 +525,7 @@ func _on_shell_result(session_id: String, output: String, ok: bool) -> void:
 	if not output.is_empty():
 		append_output(output, not ok)
 	elif not ok:
-		append_output("⚠️ El comando falló o no devolvió salida.", true)
+		append_output("El comando falló o no devolvió salida.", true)
 
 
 func _on_quick_chip_pressed(command: String) -> void:
@@ -547,7 +547,7 @@ func _build_terminal_menu_items() -> Array:
 		"callback": Callable(self, "clear_output"),
 	})
 	items.append({
-		"text": "⏹ Detener dictado" if _dictating else "🎙 Dictar",
+		"text": "Detener dictado" if _dictating else "Dictar",
 		"callback": Callable(self, "_on_menu_dictate"),
 	})
 	return items
@@ -611,7 +611,7 @@ func _on_run_pressed() -> void:
 func _apply_dictate_button_visuals() -> void:
 	if _dictate_button == null or not is_instance_valid(_dictate_button):
 		return
-	_dictate_button.text = "■" if _dictating else "🎙"
+	_dictate_button.text = "Detener" if _dictating else "Dictar"
 	_dictate_button.tooltip_text = "Detener dictado" if _dictating else "Dictar comando"
 	if _chrome_context != null and is_instance_valid(_chrome_context):
 		_chrome_context.call("style_icon_button", _dictate_button, _dictating)

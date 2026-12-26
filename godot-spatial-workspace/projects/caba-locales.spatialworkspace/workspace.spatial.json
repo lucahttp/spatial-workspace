@@ -165,7 +165,7 @@
     {
       "id": "gallery_tabs",
       "type": "gallery",
-      "title": "Bandeja · Organizador espacial",
+      "title": "Bandeja",
       "transform": {
         "pos": [-0.68, 1.88, -1.16],
         "rot": [0.0, 18.0, 0.0],
@@ -180,35 +180,35 @@
             "id": "map_main",
             "title": "Mapa CABA",
             "kind": "map",
-            "badge": "MAPA · 48 BARRIOS",
-            "summary": "Mapa navegable MapLibre"
+            "badge": "48 barrios",
+            "summary": "Mapa de CABA"
           },
           {
             "id": "dynui_insights",
-            "title": "DynUI",
+            "title": "Señales",
             "kind": "dynui",
-            "badge": "SEÑALES",
-            "summary": "Historial y comparador web"
+            "badge": "Señales",
+            "summary": "Historial y comparador de barrios"
           },
           {
             "id": "listing_cdp",
-            "title": "Website",
+            "title": "Ficha web",
             "kind": "web",
-            "badge": "INMOBILIARIA",
-            "summary": "Ficha web CdP 3756"
+            "badge": "Inmobiliaria",
+            "summary": "Local en Ciudad de la Paz 3756"
           },
           {
             "id": "chat_inmo",
-            "title": "Web Chat",
+            "title": "Chat web",
             "kind": "chat",
-            "badge": "CONSULTAS",
-            "summary": "Chat con inmobiliaria"
+            "badge": "Consultas",
+            "summary": "Chat con la inmobiliaria"
           },
           {
             "id": "doc_hab",
             "title": "PDF",
             "kind": "pdf",
-            "badge": "HABILITACIÓN",
+            "badge": "Habilitación",
             "summary": "Habilitación y planos"
           }
         ]

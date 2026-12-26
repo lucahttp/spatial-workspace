@@ -105,6 +105,10 @@ Inspirado en el video de Alt Video sobre optimizar para PCs de gama baja:
 - **Integración:** `Workspace._setup_visibility_culler()` taggea paneles built-in, `SensorLabPanel3D`, ayuda y `ProjectWorkspace._register_item_node()` taggea paneles/volúmenes/galería del proyecto. **F4** activa/desactiva el overlay debug (frustum amarillo + wireframes verdes activos / rojos pausados). El `BUILD_ID` `2026-12-23-perf-hotpaths` se conserva para el test de performance.
 - **Test nuevo:** `performance_visibility_culling_test.gd` (27 checks). Detalle en [`docs/PICO-CULLING-VISIBILIDAD-2026-12-25.md`](PICO-CULLING-VISIBILIDAD-2026-12-25.md).
 
+## 3.6 Deslop UI (26 dic)
+
+Tras el post de Addy Osmani *"How to unslop your UI"* (reglas de Gokhan Egri y Grant Evans, skill `deslop-ui`), se hizo una pasada de limpieza en toda la UI nativa: copy literal en español (fuera jerga como `DynUI`, `SafetyGate`, `WebView`, puertos `:4096`/`:4130`), sin emojis ni puntos de estado decorativos, sin separadores `·` en textos visibles, badges solo para excepciones, títulos en Title Case (`Bandeja`, `Detalle`, `Pruebas`, `Navegador`), botones de acción explícitos (`Dictar`/`Detener`, `Guardar`/`Sacar`, `Ejecutar`) y sin bordes izquierdos de color en caption/snack. Se conserva el indicador de selección de 3 px del proyecto. Nueva suite guardrail `ui_deslop_test.gd` (560 checks). Detalle en [`docs/UI-DESLOP-2026-12-26.md`](UI-DESLOP-2026-12-26.md).
+
 ## 4. Verificación
 
 Ejecutado con `Godot_v4.7.2-stable_win64_console.exe --headless --xr-mode off --path godot-spatial-workspace`:

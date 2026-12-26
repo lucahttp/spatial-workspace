@@ -118,9 +118,9 @@ func _seed_startup_log() -> void:
 	var xr_node := get_tree().get_first_node_in_group("xr_manager") if get_tree() != null else null
 	if xr_node != null and xr_node.has_method("is_passthrough_enabled"):
 		mode_str = "MR Passthrough" if bool(xr_node.call("is_passthrough_enabled")) else "VR"
-	_append_log("Runtime: %s · Godot %s" % [mode_str, Engine.get_version_info().get("string", "4.7")])
+	_append_log("Runtime: %s, Godot %s" % [mode_str, Engine.get_version_info().get("string", "4.7")])
 	_append_log("Tracking: guard de reposo + arbitraje de superposición activo")
-	_append_log("Herramientas: Escaneo rápido · Sensores · PLY · NPU")
+	_append_log("Herramientas: Escaneo rápido, Sensores, PLY, NPU")
 
 
 func _init_capabilities() -> void:
@@ -252,21 +252,21 @@ func _refresh_diagnostics() -> void:
 		var ext_diag: Dictionary = stats.get("extension", {})
 		var m_err := String(ext_diag.get("last_error", ""))
 		var mode_name := String(stats.get("visual_mode_name", "occlusion"))
-		mesh_summary = "Mesh: %s · %s · %d bloques · %d tris" % [
+		mesh_summary = "Mesh: %s, %s, %d bloques, %d tris" % [
 			("ON" if active else ("listo" if m_sup else "no soportado")),
 			mode_name,
 			blocks,
 			tris,
 		]
 		if bool(stats.get("snapshot_restored", false)):
-			mesh_summary += " · snapshot"
+			mesh_summary += ", snapshot"
 		if not m_err.is_empty():
 			mesh_summary += " (%s)" % m_err
 		var mesh_ms := float(stats.get("last_mesh_ms", 0.0))
 		var collision_ms := float(stats.get("last_collision_ms", 0.0))
 		var coverage := float(stats.get("coverage_ratio", 0.0))
 		var planes := int(scan_diag.get("planes", 0))
-		mesh_summary += "\n%.1fms · %.1fms · %d%% · %d planos" % [
+		mesh_summary += "\n%.1fms, %.1fms, %d%%, %d planos" % [
 			mesh_ms,
 			collision_ms,
 			roundi(coverage * 100.0),
@@ -281,9 +281,9 @@ func _refresh_diagnostics() -> void:
 		else:
 			_btn_mesh_toggle.text = "Escanear"
 	if not mesh_ai_included:
-		mesh_summary += "\nTracks: %d · %s" % [tracks_count, ai_tier]
+		mesh_summary += "\nTracks: %d, %s" % [tracks_count, ai_tier]
 
-	var ai_summary := "Cámara: -- · NPU: -- · Modelos: 0"
+	var ai_summary := "Cámara: --, NPU: --, Modelos: 0"
 	if _ai_mgr != null:
 		var ad: Dictionary = _ai_mgr.call("get_diagnostics")
 		var cam_sup := bool(ad.get("camera_supported", false))
@@ -298,7 +298,7 @@ func _refresh_diagnostics() -> void:
 
 		var cam_txt := "ON (%df)" % cam_frames if cam_on else ("listo" if cam_sup else "no")
 		var npu_txt := "%s (%dx)" % [npu_mode.to_upper(), smr_exec] if not npu_mode.is_empty() else ("listo" if smr_sup else "no")
-		ai_summary = "Cámara: %s · NPU: %s · Modelos: %d" % [cam_txt, npu_txt, models.size()]
+		ai_summary = "Cámara: %s, NPU: %s, Modelos: %d" % [cam_txt, npu_txt, models.size()]
 		_btn_camera_toggle.text = "Cámara off" if cam_on else "Cámara"
 
 	var diag_header: String = "FPS %d" % int(Engine.get_frames_per_second())
@@ -309,12 +309,12 @@ func _refresh_diagnostics() -> void:
 		var p_r: String = String(xr_mgr.call("get_hand_pose_name", 1)) if xr_mgr.has_method("get_hand_pose_name") else "-"
 		var flags := ""
 		if xr_mgr.has_method("is_hands_overlapping") and bool(xr_mgr.call("is_hands_overlapping")):
-			flags += " · Superpuestas"
+			flags += ", Superpuestas"
 		var r_l: bool = xr_mgr.has_method("is_hand_in_rest_zone") and bool(xr_mgr.call("is_hand_in_rest_zone", 0))
 		var r_r: bool = xr_mgr.has_method("is_hand_in_rest_zone") and bool(xr_mgr.call("is_hand_in_rest_zone", 1))
 		if r_l or r_r:
-			flags += " · Reposo"
-		diag_header += " · %s | I:%s D:%s%s" % ["MR" if is_mr else "VR", p_l, p_r, flags]
+			flags += ", Reposo"
+		diag_header += ", %s, I:%s D:%s%s" % ["MR" if is_mr else "VR", p_l, p_r, flags]
 
 	var diag_text: String = diag_header + "\n" + mesh_summary + "\n" + ai_summary
 	if _diag_label.text != diag_text:
@@ -326,7 +326,7 @@ func _refresh_diagnostics() -> void:
 		var blk := int(st.get("active_blocks", 0))
 		var pl := int(scan_diag.get("planes", 0))
 		var cam_lbl := "ON" if (_ai_mgr != null and bool(((_ai_mgr.call("get_diagnostics") as Dictionary).get("camera", {}) as Dictionary).get("capturing", false))) else "off"
-		_set_status("Bloques %d · Cobertura %d%% · Superficies %d · Cám %s" % [blk, cov, pl, cam_lbl])
+		_set_status("Bloques %d, Cobertura %d%%, Superficies %d, Cám %s" % [blk, cov, pl, cam_lbl])
 
 
 func _set_mesh_visual_mode(mode_int: int, label_name: String) -> void:
@@ -431,7 +431,7 @@ func _on_export_ply_pressed() -> void:
 		var bytes := int(res.get("bytes", 0))
 		var blocks := int(res.get("blocks", 0))
 		_mark_capability("PLY")
-		_append_log("PLY: %d bloques · %d bytes\n%s" % [blocks, bytes, path])
+		_append_log("PLY: %d bloques, %d bytes\n%s" % [blocks, bytes, path])
 		_set_status("PLY exportado")
 	else:
 		var err := String(res.get("error", "Error"))

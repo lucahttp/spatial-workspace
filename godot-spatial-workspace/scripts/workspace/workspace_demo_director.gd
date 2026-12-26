@@ -83,33 +83,33 @@ func _on_orchestrator_showcase_tick(ws: Node) -> void:
 				ws._provider_revolver.set_budget_cap(1.00, true)
 			if env != null and env.has_method("enable_demo_mode"):
 				env.call("enable_demo_mode", true)
-			ws._status("Showcase 1/7 · Revolver + Room Twin")
+			ws._status("Showcase 1/7: Revolver + Room Twin")
 		1:
 			ws.trigger_voice_demo_command("Hey Buddy, simula un limite 429 en el free revolver")
-			ws._status("Showcase 2/7 · Failover 429")
+			ws._status("Showcase 2/7: Failover 429")
 		2:
 			if ws._agent_bridge != null:
 				ws._agent_bridge.dispatch_expert_task("opencode", "spatial_coder", "Optimizar SpatialPanel3D & OpenXR shaders", ws._provider_revolver)
-			ws._status("Showcase 3/7 · OpenCode -> PR Board")
+			ws._status("Showcase 3/7: OpenCode -> PR Board")
 		3:
 			if ws._agent_bridge != null:
 				ws._agent_bridge.dispatch_expert_task("t3code", "mcp_researcher", "Mapear MCP Apps y Spatial Artifacts 3D", ws._provider_revolver)
-			ws._status("Showcase 4/7 · T3Code -> Mapa + Carrusel")
+			ws._status("Showcase 4/7: T3Code -> Mapa + Carrusel")
 		4:
 			if ws._agent_bridge != null:
 				ws._agent_bridge.dispatch_expert_task("orca", "scene_architect", "Construir Room Twin 3D con SpatialLM", ws._provider_revolver)
 			ws.spawn_spatial_note("MCP Spatial Artifact + Nota 3D activos", Color("#e0f2fe"))
-			ws._status("Showcase 5/7 · Orca -> Room Twin + Nota")
+			ws._status("Showcase 5/7: Orca -> Room Twin + Nota")
 		5:
 			if ws._agent_bridge != null:
 				ws._agent_bridge.dispatch_expert_task("orca", "cost_analyst", "Verificar ahorro Free Tier & Budget Cap", ws._provider_revolver)
-			ws._status("Showcase 6/7 · Auditoría de costos")
+			ws._status("Showcase 6/7: Auditoría de costos")
 		6:
 			ws._showcase_running = false
 			if ws._showcase_timer != null:
 				ws._showcase_timer.stop()
 			if ws._mcp_registry != null:
-				ws._status("Showcase 7/7 · %d artifacts 3D" % ws._mcp_registry.get_artifacts_count())
+				ws._status("Showcase 7/7: %d artifacts 3D" % ws._mcp_registry.get_artifacts_count())
 			else:
 				ws._status("Showcase 7/7 completado")
 			return
@@ -135,21 +135,21 @@ func _tour_step_demo_mode(ws: Node) -> void:
 				var mgr := env.call("get_pico_mesh_manager") as Node3D
 				if mgr != null and mgr.has_method("set_demo_mode"):
 					mgr.call("set_demo_mode", true)
-	ws._status("Demo 1/8 · Modo demo")
+	ws._status("Demo 1/8: Modo demo")
 
 
 ## Step 2: asks the environment for a refined room layout (SpatialLM).
 func _tour_step_refinement(ws: Node) -> void:
 	var env: Variant = ws._find_spatial_environment()
 	if env == null:
-		ws._status("Demo 2/8 · Sin entorno")
+		ws._status("Demo 2/8: Sin entorno")
 		return
 	if env.has_method("trigger_demo_room_refinement"):
 		env.call("trigger_demo_room_refinement")
 		_tour_mark_capability(ws, "Layout")
-		ws._status("Demo 2/8 · Layout refinado")
+		ws._status("Demo 2/8: Layout refinado")
 		return
-	ws._status("Demo 2/8 · Refinado no disponible")
+	ws._status("Demo 2/8: Refinado no disponible")
 
 
 ## Steps 3, 4 and 8: switches the layout visual mode and mirrors it in the panel.
@@ -163,45 +163,45 @@ func _tour_step_layout_mode(ws: Node, mode: int) -> void:
 	var label := "Oclusión MR"
 	if mode >= 0 and mode < names.size():
 		label = names[mode]
-	ws._status("Demo · Layout: %s" % label)
+	ws._status("Demo: Layout: %s" % label)
 
 
 ## Step 5: runs the NIM VLM analysis of the current view.
 func _tour_step_nim(ws: Node) -> void:
 	var env: Variant = ws._find_spatial_environment()
 	if env == null:
-		ws._status("Demo 5/8 · No disponible")
+		ws._status("Demo 5/8: No disponible")
 		return
 	if env.has_method("trigger_demo_nim_analysis"):
 		env.call("trigger_demo_nim_analysis")
 		_tour_mark_capability(ws, "NIM")
-		ws._status("Demo 5/8 · NIM VLM")
+		ws._status("Demo 5/8: NIM VLM")
 		return
-	ws._status("Demo 5/8 · No disponible")
+	ws._status("Demo 5/8: No disponible")
 
 
 ## Step 6: exports the local room mesh as PLY.
 func _tour_step_ply(ws: Node) -> void:
 	var env: Variant = ws._find_spatial_environment()
 	if env == null or not env.has_method("export_local_room_ply"):
-		ws._status("Demo 6/8 · PLY no disponible")
+		ws._status("Demo 6/8: PLY no disponible")
 		return
 	var result: Dictionary = env.call("export_local_room_ply", "room_scan.ply")
 	if bool(result.get("ok", false)):
 		_tour_mark_capability(ws, "PLY")
-		ws._status("Demo 6/8 · PLY (%d bytes)" % int(result.get("bytes", 0)))
+		ws._status("Demo 6/8: PLY (%d bytes)" % int(result.get("bytes", 0)))
 	else:
-		ws._status("Demo 6/8 · PLY: %s" % String(result.get("error", "sin mesh local")))
+		ws._status("Demo 6/8: PLY: %s" % String(result.get("error", "sin mesh local")))
 
 
 ## Step 7: anchors a spatial note in the room.
 func _tour_step_note(ws: Node) -> void:
 	var note: Variant = ws.spawn_spatial_note()
 	if note == null:
-		ws._status("Demo 7/8 · Sin nota")
+		ws._status("Demo 7/8: Sin nota")
 		return
 	_tour_mark_capability(ws, "Nota3D")
-	ws._status("Demo 7/8 · Nota anclada")
+	ws._status("Demo 7/8: Nota anclada")
 
 
 ## Applies a layout visual mode on the environment or on the layout builder.

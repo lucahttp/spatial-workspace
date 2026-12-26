@@ -178,9 +178,9 @@ func _set_file(file_name: String) -> void:
 			var target_id: String = button.tooltip_text if not button.tooltip_text.is_empty() else button.text
 			button.set_pressed_no_signal(target_id == file_name)
 	var tag: String = " [Solo lectura]" if not _editor.editable else ""
-	_status.text = "%s · %d líneas%s" % [file_name.get_file(), combined.split("\n").size(), tag]
+	_status.text = "%s, %d líneas%s" % [file_name.get_file(), combined.split("\n").size(), tag]
 	if not _editor.editable:
-		_status.text = "%s · solo lectura" % file_name.get_file()
+		_status.text = "%s, solo lectura" % file_name.get_file()
 
 
 func _on_view_pressed(view: String) -> void:
@@ -274,7 +274,7 @@ func set_remote_files(files: Array, provider_label: String = "") -> void:
 	if _breadcrumbs != null:
 		_breadcrumbs.text = "%s > %d archivos" % [_active_provider, _explorer_list.item_count]
 	if _status != null:
-		_status.text = "%s · %d archivos" % [_active_provider, _explorer_list.item_count]
+		_status.text = "%s, %d archivos" % [_active_provider, _explorer_list.item_count]
 	_set_view("explorer")
 
 

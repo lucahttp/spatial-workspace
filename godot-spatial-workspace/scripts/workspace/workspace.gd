@@ -435,7 +435,7 @@ func _build_help_window() -> void:
 	var body := Label.new()
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_theme_font_size_override("font_size", 15)
-	body.text = "Manos\n• Señalá con el índice (resto cerrado) para activar el puntero.\n• Pinchá pulgar-índice para hacer click.\n• Agarrá una ventana desde su barra inferior para moverla.\n• Dos manos: escalá y rotá.\n\nControles PICO\n• Trigger: click · Grip: mover · A / X: voz\n\nMenú\n• Abrí apps, enfocá ventanas abiertas o volvé a Mostrar escritorio."
+	body.text = "Manos\nSeñalá con el índice, con el resto de los dedos cerrado, para activar el puntero.\nPinchá pulgar e índice para hacer clic.\nAgarrá una ventana desde su barra inferior para moverla.\nCon dos manos, escalá y rotá.\n\nControles PICO\nTrigger: hacer clic. Grip: mover. A o X: voz.\n\nMenú\nAbrí apps, enfocá ventanas abiertas o volvé a Mostrar escritorio."
 	col.add_child(body)
 
 
@@ -636,7 +636,7 @@ func _refresh_launcher_entries() -> void:
 	var entries: Array = AppRegistryScript.get_launcher_entries(show_adv)
 	var is_shared: bool = _space == null or _space.is_shared_space()
 	if _launcher.has_method("set_space_mode_label"):
-		_launcher.call("set_space_mode_label", "Shared MR" if is_shared else "Full VR")
+		_launcher.call("set_space_mode_label", "Realidad mixta" if is_shared else "Realidad virtual")
 	var sig_parts: Array[String] = []
 	for entry_v in entries:
 		var entry: Dictionary = entry_v as Dictionary
@@ -1278,7 +1278,7 @@ func _tick_pending_proposal() -> void:
 
 
 func _on_model_configured(provider_name: String, model_name: String, voice_id: String) -> void:
-	_status("Live: %s/%s · voz %s" % [provider_name, model_name, voice_id])
+	_status("Live: %s/%s, voz %s" % [provider_name, model_name, voice_id])
 	if _orb != null:
 		SpatialAudioScript.play_chime(get_tree(), _orb.global_position)
 
@@ -2160,7 +2160,7 @@ func _toggle_visibility_culling_debug() -> void:
 	if _visibility_culler == null:
 		return
 	var enabled: bool = bool(_visibility_culler.call("toggle_debug_overlay"))
-	_status("Culling visual: %s — %s" % ["ON" if enabled else "OFF", String(_visibility_culler.call("get_debug_summary"))])
+	_status("Culling visual %s. %s" % ["activado" if enabled else "desactivado", String(_visibility_culler.call("get_debug_summary"))])
 
 
 func _connect_palm_menu() -> void:
@@ -2644,7 +2644,7 @@ func freeze_room_scan() -> Dictionary:
 	if _space != null:
 		var space_res: Dictionary = _space.freeze_scan()
 		if bool(space_res.get("ok", false)):
-			_status("Escaneo congelado: %s · %.0f%%" % [String(space_res.get("scan_state", "")), float(space_res.get("coverage_ratio", 0.0)) * 100.0])
+			_status("Escaneo congelado: %s, %.0f%%" % [String(space_res.get("scan_state", "")), float(space_res.get("coverage_ratio", 0.0)) * 100.0])
 		_launcher_signature = ""
 		return space_res
 	var mesh: Node3D = _get_pico_mesh_manager()
@@ -2661,7 +2661,7 @@ func freeze_room_scan() -> Dictionary:
 			coverage = float(cov_raw)
 	var frozen_ok: bool = scan_state != "degraded"
 	if frozen_ok:
-		_status("Escaneo congelado: %s · %.0f%%" % [scan_state, coverage * 100.0])
+		_status("Escaneo congelado: %s, %.0f%%" % [scan_state, coverage * 100.0])
 	return {"ok": frozen_ok, "scan_state": scan_state, "coverage_ratio": coverage}
 
 
@@ -3133,7 +3133,7 @@ func open_project(project_id: String = "caba-locales") -> Dictionary:
 	var res: Dictionary = res_v if res_v is Dictionary else {"ok": false, "error": "project_host_failed"}
 	if bool(res.get("ok", false)):
 		_project_workspace.visible = true
-		_status("Proyecto: %s · %s" % [String(res.get("title", project_id)), String(res.get("selection", ""))])
+		_status("Proyecto: %s, %s" % [String(res.get("title", project_id)), String(res.get("selection", ""))])
 		_launcher_signature = ""
 		_refresh_launcher_entries()
 	else:
@@ -3324,10 +3324,10 @@ func get_context_title() -> String:
 	var base: String = String(_project_workspace.call("get_project_title"))
 	var ctx: String = get_context_text()
 	if not ctx.is_empty():
-		base += " · " + ctx
+		base += ", " + ctx
 	var focused: String = String(_session.focused_item_id) if _session != null else ""
 	if not focused.is_empty():
-		base += " · foco: " + focused
+		base += ", foco: " + focused
 	return base
 
 
@@ -3803,7 +3803,7 @@ func _on_provider_preview_received(payload: Dictionary) -> void:
 func _on_bridge_task_completed_for_viewers(task: Dictionary) -> void:
 	var studio_2d := _find_code_studio_panel()
 	if studio_2d != null and studio_2d.has_method("append_provider_log"):
-		studio_2d.call("append_provider_log", "[%s] %s · %s" % [
+		studio_2d.call("append_provider_log", "[%s] %s, %s" % [
 			String(task.get("backend_name", "Agent")),
 			String(task.get("role", "")),
 			String(task.get("stage", "OK")),
@@ -4018,7 +4018,7 @@ func _ensure_gesture_lab_window() -> Node3D:
 	var desc := Label.new()
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.add_theme_font_size_override("font_size", 14)
-	desc.text = "Catálogo de 8 poses manuales + poses corporales integradas al escritorio.\n• Victoria → Voz · Pulgar arriba → Confirmar · Pulgar abajo → Deshacer\n• Stop → Pausa · Mano arriba → Menú"
+	desc.text = "Ocho poses manuales y poses corporales integradas al escritorio.\nVictoria: Voz. Pulgar arriba: Confirmar. Pulgar abajo: Deshacer.\nStop: Pausa. Mano arriba: Menú."
 	col.add_child(desc)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)

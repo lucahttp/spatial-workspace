@@ -185,7 +185,7 @@ static func _polygon_contains_lonlat(rings: Array, pt: Vector2) -> bool:
 
 static func make_source_node(pin: Dictionary) -> Dictionary:
 	## Create an Idea Map source node dict linking to this pin.
-	## {id: "n_" + pin.id, label: ..., subtitle: "Pin · <barrio/precio>", color, targets: [pin.id]}
+	## {id: "n_" + pin.id, label: ..., subtitle: "Pin, <barrio/precio>", color, targets: [pin.id]}
 	var pid: String = String(pin.get("id", ""))
 	var barrio: String = String(pin.get("barrio_key", "")).strip_edges()
 	var price: int = int(pin.get("price", 0))
@@ -197,7 +197,7 @@ static func make_source_node(pin: Dictionary) -> Dictionary:
 	var node: Dictionary = {
 		"id": "n_%s" % pid,
 		"label": String(pin.get("label", pid)),
-		"subtitle": " · ".join(subtitle_parts),
+		"subtitle": ", ".join(subtitle_parts),
 		"color": pin.get("color", Color(0.98, 0.75, 0.14, 1.0)),
 		"targets": [pid] if not pid.is_empty() else [],
 	}
@@ -233,4 +233,4 @@ static func format_pin_summary(pin: Dictionary) -> String:
 		parts.append(barrio.capitalize())
 	if price > 0:
 		parts.append("$%d" % price)
-	return " · ".join(parts)
+	return ", ".join(parts)

@@ -390,7 +390,7 @@ func _on_gpt_live_user_transcript(ws: Node, text: String, transcript_panel: Node
 			if bool(sp_res.get("ok", false)):
 				var sp_summary: String = str(sp_res.get("summary", ""))
 				if transcript_panel != null and transcript_panel.has_method("append_log") and not sp_summary.is_empty():
-					transcript_panel.call("append_log", "🪄 " + sp_summary)
+					transcript_panel.call("append_log", "Resumen: " + sp_summary)
 				if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 					var sp_client: Variant = transcript_panel.call("get_gpt_live_client")
 					if sp_client != null and sp_client.has_method("get_protocol_mode_name") and str(sp_client.call("get_protocol_mode_name")) == "live_sessions":
@@ -404,7 +404,7 @@ func _on_gpt_live_user_transcript(ws: Node, text: String, transcript_panel: Node
 		"result": res,
 	}
 	if transcript_panel != null and transcript_panel.has_method("append_log"):
-		transcript_panel.call("append_log", "🎛️ " + summary)
+		transcript_panel.call("append_log", "Ajustes: " + summary)
 	if transcript_panel != null and transcript_panel.has_method("get_gpt_live_client"):
 		var client: Variant = transcript_panel.call("get_gpt_live_client")
 		if client != null and client.has_method("get_protocol_mode_name") and str(client.call("get_protocol_mode_name")) == "live_sessions":

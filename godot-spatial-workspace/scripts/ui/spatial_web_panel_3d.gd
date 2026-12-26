@@ -516,7 +516,7 @@ func _build_dwell_detail_card(host: Control, btn_theme: Theme) -> void:
 	col.add_child(hdr)
 
 	var badge := Label.new()
-	badge.text = "DETALLE"
+	badge.text = "Detalle"
 	badge.add_theme_font_size_override("font_size", 12) # PICO minimum 12 sp
 	badge.add_theme_color_override("font_color", Color(1.0, 0.5412, 0.5961, 1.0))
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -785,7 +785,7 @@ func _populate_dwell_detail_card() -> void:
 	if kind == "chat" or _dwell_metadata.has("messages"):
 		var msgs_v: Variant = _dwell_metadata.get("messages", [])
 		var msgs: Array = msgs_v if msgs_v is Array else []
-		lines.append("[color=#b2acba]Conversación persistida · %d mensajes[/color]" % msgs.size())
+		lines.append("[color=#b2acba]Conversación guardada, %d mensajes[/color]" % msgs.size())
 		var start_idx: int = maxi(0, msgs.size() - 3)
 		for i in range(start_idx, msgs.size()):
 			var m_v: Variant = msgs[i]
@@ -811,7 +811,8 @@ func _populate_dwell_detail_card() -> void:
 		var u: String = String(_dwell_metadata.get("url", _target_url)).strip_edges()
 		if not u.is_empty():
 			lines.append("[b]URL:[/b] %s" % u.replace("[", "(").replace("]", ")"))
-		lines.append("[b]Fijado:[/b] %s   ·   [b]Historial:[/b] %d" % ["Sí" if _pinned else "No", _nav_history.size()])
+		lines.append("[b]Fijado:[/b] %s" % ("Sí" if _pinned else "No"))
+		lines.append("[b]Historial:[/b] %d" % _nav_history.size())
 		var photos_v: Variant = _dwell_metadata.get("photos", [])
 		if photos_v is Array and not (photos_v as Array).is_empty():
 			lines.append("[b]Fotos vinculadas:[/b] %d" % (photos_v as Array).size())
@@ -823,7 +824,7 @@ func _populate_dwell_detail_card() -> void:
 
 func _update_detail_menu_label() -> void:
 	if _overflow_menu != null and _overflow_menu.has_item("toggle_detail"):
-		_overflow_menu.set_item_label("toggle_detail", "ℹ Ocultar detalle" if is_detail_expanded() else "ℹ Ver detalle")
+		_overflow_menu.set_item_label("toggle_detail", "Ocultar detalle" if is_detail_expanded() else "Ver detalle")
 
 
 func _update_nav_button_states() -> void:
@@ -856,7 +857,7 @@ func _update_pin_menu_label() -> void:
 	if _overflow_menu == null:
 		return
 	if _overflow_menu.has_item("pin"):
-		_overflow_menu.set_item_label("pin", "★ Fijado" if _pinned else "☆ Fijar")
+		_overflow_menu.set_item_label("pin", "Fijado" if _pinned else "Fijar")
 
 
 func _refresh_overflow_actions(mode_tag: String) -> void:
@@ -873,21 +874,21 @@ func _refresh_overflow_actions(mode_tag: String) -> void:
 		ContentMode.URL, ContentMode.HTML:
 			if _compact_toolbar:
 				_overflow_menu.add_item("edit_url", "Editar URL", _begin_url_edit)
-			_overflow_menu.add_item("pin", "☆ Fijar", func() -> void: set_pinned(not _pinned))
-			_overflow_menu.add_item("scroll_up", "↑ Subir página", scroll_web_up)
-			_overflow_menu.add_item("scroll_down", "↓ Bajar página", scroll_web_down)
-			_overflow_menu.add_item("reload", "↻ Recargar", reload)
+			_overflow_menu.add_item("pin", "Fijar", func() -> void: set_pinned(not _pinned))
+			_overflow_menu.add_item("scroll_up", "Subir página", scroll_web_up)
+			_overflow_menu.add_item("scroll_down", "Bajar página", scroll_web_down)
+			_overflow_menu.add_item("reload", "Recargar", reload)
 			_overflow_menu.add_item("home", "Inicio", go_home)
-			_overflow_menu.add_item("toggle_detail", "ℹ Ver detalle", func() -> void: set_detail_expanded(not is_detail_expanded(), "overflow"))
-			_overflow_menu.add_item("stow", "⤓ Guardar en bandeja", func() -> void: stow_requested.emit())
+			_overflow_menu.add_item("toggle_detail", "Ver detalle", func() -> void: set_detail_expanded(not is_detail_expanded(), "overflow"))
+			_overflow_menu.add_item("stow", "Guardar en bandeja", func() -> void: stow_requested.emit())
 			_overflow_menu.add_item("close", "Cerrar", request_close)
 		ContentMode.PDF:
-			_overflow_menu.add_item("toggle_detail", "ℹ Ver detalle", func() -> void: set_detail_expanded(not is_detail_expanded(), "overflow"))
-			_overflow_menu.add_item("stow", "⤓ Guardar en bandeja", func() -> void: stow_requested.emit())
+			_overflow_menu.add_item("toggle_detail", "Ver detalle", func() -> void: set_detail_expanded(not is_detail_expanded(), "overflow"))
+			_overflow_menu.add_item("stow", "Guardar en bandeja", func() -> void: stow_requested.emit())
 			_overflow_menu.add_item("close", "Cerrar", request_close)
 		ContentMode.VIDEO:
-			_overflow_menu.add_item("stop_video", "■ Detener", stop_video)
-			_overflow_menu.add_item("stow", "⤓ Guardar en bandeja", func() -> void: stow_requested.emit())
+			_overflow_menu.add_item("stop_video", "Detener", stop_video)
+			_overflow_menu.add_item("stow", "Guardar en bandeja", func() -> void: stow_requested.emit())
 			_overflow_menu.add_item("close", "Cerrar", request_close)
 		_:
 			_overflow_menu.add_item("close", "Cerrar", request_close)
@@ -1406,13 +1407,13 @@ func _poll_web_events() -> void:
 				if _header_title_lbl != null:
 					_header_title_lbl.text = loaded_title
 			if _mode_badge_lbl != null and _mode_badge_lbl.visible:
-				_mode_badge_lbl.text = "WEB"
+				_mode_badge_lbl.text = "Web"
 		elif etype == "page_error":
 			var desc := str(ev.get("description", "")).strip_edges()
 			if not desc.is_empty():
 				_desktop_web_last_error = desc
 			if _mode_badge_lbl != null and _mode_badge_lbl.visible:
-				_mode_badge_lbl.text = "ERROR"
+				_mode_badge_lbl.text = "Error"
 
 
 func _intersect_composition_layer(origin: Vector3, direction: Vector3) -> Vector2:
@@ -1424,9 +1425,25 @@ func _intersect_composition_layer(origin: Vector3, direction: Vector3) -> Vector
 	return Vector2(-1.0, -1.0)
 
 
+func _mode_badge_display(mode_tag: String) -> String:
+	match mode_tag:
+		"WEB":
+			return "Web"
+		"HTML":
+			return "HTML"
+		"VIDEO":
+			return "Video"
+		"PDF":
+			return "PDF"
+		"ERROR":
+			return "Error"
+		_:
+			return mode_tag.capitalize()
+
+
 func _update_toolbar_ui(mode_tag: String, title_text: String, body_bbcode: String) -> void:
 	if _mode_badge_lbl != null:
-		_mode_badge_lbl.text = mode_tag
+		_mode_badge_lbl.text = _mode_badge_display(mode_tag)
 	if _header_title_lbl != null:
 		_header_title_lbl.text = title_text
 	var is_web_mode: bool = _content_mode == ContentMode.URL or _content_mode == ContentMode.HTML
@@ -1777,7 +1794,7 @@ func _show_desktop_web_error(msg: String) -> void:
 	_desktop_web_loading = false
 	if _status_body_lbl != null and not _desktop_web_frame_ready:
 		_status_body_lbl.visible = true
-		_status_body_lbl.text = "[color=#ff6b7a]Error al cargar la página[/color]\n[color=#e2e8f0]%s[/color]\n\n[color=#a7b0bf]Probá Recargar (↻) o verificá el bridge en %s[/color]" % [msg, _desktop_bridge_url]
+		_status_body_lbl.text = "[color=#ff6b7a]No se pudo cargar la página[/color]\n[color=#e2e8f0]%s[/color]\n\n[color=#a7b0bf]Probá Recargar.[/color]" % msg
 
 
 func _request_desktop_web_render(endpoint: String, payload: Dictionary, is_retry: bool = false) -> void:

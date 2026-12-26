@@ -708,7 +708,7 @@ func _process(delta: float) -> void:
 				else:
 					_is_connecting = false
 					_session_ready = true
-					_status_text = "GPT Live conectado (%s · %s)" % [_model, _voice]
+					_status_text = "GPT Live conectado (%s, %s)" % [_model, _voice]
 					_send_json(build_session_update_payload())
 					connection_changed.emit(true, _status_text)
 
@@ -765,10 +765,10 @@ func handle_server_event(event: Dictionary) -> void:
 			_session_ready = true
 			_last_audio_sent_sec = 0.0
 			_transcript_idle_sec = 0.0
-			_status_text = "GPT Live activo (%s · %s)" % [_model, _voice]
+			_status_text = "GPT Live activo (%s, %s)" % [_model, _voice]
 			connection_changed.emit(true, _status_text)
 		"session.created", "session.updated":
-			_status_text = "GPT Live listo (%s · %s)" % [_model, _voice]
+			_status_text = "GPT Live listo (%s, %s)" % [_model, _voice]
 		"input_audio_buffer.speech_started", "session.input_audio.speech_started":
 			_assistant_text_acc = ""
 			_transcript_idle_sec = 0.0

@@ -441,13 +441,13 @@ func check_backend_health(backend: String = "all") -> void:
 			var ok: bool = res == HTTPRequest.RESULT_SUCCESS and (code >= 200 and code < 400 or code == 401)
 			var status_msg: String = ""
 			if res != HTTPRequest.RESULT_SUCCESS:
-				status_msg = "Offline (err=%d) · %s" % [res, base_u]
+				status_msg = "Offline (err=%d), %s" % [res, base_u]
 			elif code == 401:
-				status_msg = "Activo · Token requerido (401)"
+				status_msg = "Activo, Token requerido (401)"
 			elif _is_html_response(hdrs, body):
-				status_msg = "HTTP %d (SPA/Web) · %s" % [code, base_u]
+				status_msg = "HTTP %d (SPA/Web), %s" % [code, base_u]
 			else:
-				status_msg = "Online HTTP %d · %s" % [code, base_u]
+				status_msg = "Online HTTP %d, %s" % [code, base_u]
 			var upd: Dictionary = _backend_configs.get(b_key, {})
 			upd["online"] = ok
 			upd["last_health_text"] = status_msg
@@ -695,7 +695,7 @@ func _finalize_demo_task(task: Dictionary) -> void:
 		first_art_body = String(first_art.get("body", ""))
 	task["summary"] = first_art_body
 	task["preview"] = {
-		"title": "%s · %s" % [backend_name, role],
+		"title": "%s, %s" % [backend_name, role],
 		"provider": backend_name,
 		"body": first_art_body,
 		"url": String(task.get("endpoint", "")),
@@ -730,7 +730,7 @@ func _build_demo_artifacts_for_task(task: Dictionary, rev: ProviderRevolverScrip
 		"cost_analyst":
 			artifacts.append({
 				"app_id": "mcp.cost_telemetry.hud",
-				"title": "%s · Cost & Revolver Audit" % backend_name,
+				"title": "%s, Cost & Revolver Audit" % backend_name,
 				"subtitle": "Modelo: %s | 429 Failovers: %d" % [model_name, int(cost_summary.get("failover_count", 0))],
 				"body": "Gasto real: $%.4f / Cap $%.2f\nAhorro Free Tier: $%.4f\nRequests: %d" % [
 					float(cost_summary.get("session_spent_usd", 0.0)),
@@ -743,23 +743,23 @@ func _build_demo_artifacts_for_task(task: Dictionary, rev: ProviderRevolverScrip
 		"spatial_coder", "qa_verifier":
 			artifacts.append({
 				"app_id": "mcp.github.pr_board",
-				"title": "%s · Shader & PR Check" % backend_name,
-				"subtitle": "%s · Check pass" % model_name,
+				"title": "%s, Shader & PR Check" % backend_name,
+				"subtitle": "%s, Check pass" % model_name,
 				"body": "Diff verificado: SpatialPanel3D + Occlusion Shader\nEstado CI: 5/5 checks OK\nHot-reload listo en wZed.",
 				"run_file": "index.js",
 			})
 		"scene_architect":
 			artifacts.append({
 				"app_id": "mcp.spatial_room.twin",
-				"title": "%s · Room Twin Layout" % backend_name,
+				"title": "%s, Room Twin Layout" % backend_name,
 				"subtitle": "SpatialLM + PICO Mesh (%s)" % model_name,
-				"body": "Sala 4.6m x 2.8m · Mesa, Silla, Sofá\nOclusión 6DoF y anclajes activos.",
+				"body": "Sala 4.6m x 2.8m, Mesa, Silla, Sofá\nOclusión 6DoF y anclajes activos.",
 				"spawn_note": "Twin 3D generado por %s" % backend_name,
 			})
 		"mcp_researcher":
 			artifacts.append({
 				"app_id": "mcp.docs.knowledge_graph",
-				"title": "%s · Investigación MCP" % backend_name,
+				"title": "%s, Investigación MCP" % backend_name,
 				"subtitle": "Fuentes indexadas (%s)" % model_name,
 				"body": "OpenXR XR_BD_spatial_mesh + SecureMR NPU\n3 fuentes añadidas al Carrusel & Mapa de Ideas.",
 				"card_title": "MCP Research (%s)" % backend_name,
@@ -769,16 +769,16 @@ func _build_demo_artifacts_for_task(task: Dictionary, rev: ProviderRevolverScrip
 		_:
 			artifacts.append({
 				"app_id": "mcp.terminal.task_runner",
-				"title": "%s · Task Pod" % backend_name,
-				"subtitle": "%s · Completado" % model_name,
+				"title": "%s, Task Pod" % backend_name,
+				"subtitle": "%s, Completado" % model_name,
 				"body": String(task.get("prompt", "Tarea de agente completada.")),
 			})
 
 	if role != "cost_analyst":
 		artifacts.append({
 			"app_id": "mcp.terminal.task_runner",
-			"title": "%s · Execution Log" % backend_name,
-			"subtitle": "%s · $%.4f USD" % [model_name, float(task.get("cost_usd", 0.0))],
+			"title": "%s, Execution Log" % backend_name,
+			"subtitle": "%s, $%.4f USD" % [model_name, float(task.get("cost_usd", 0.0))],
 			"body": "Task ID: %s\nPrompt: %s\nEstado: OK -> 3D Artifact actualizado." % [
 				String(task.get("id", "")),
 				String(task.get("prompt", "")),
@@ -854,7 +854,7 @@ static func parse_live_task_response(backend: String, body_text: String, task_co
 		"files": files,
 		"spatial_ui_specs": spatial_ui_specs,
 		"preview": {
-			"title": "%s · Live Result" % backend_label,
+			"title": "%s, Live Result" % backend_label,
 			"provider": backend_label,
 			"body": summary_text,
 			"url": endpoint_url,

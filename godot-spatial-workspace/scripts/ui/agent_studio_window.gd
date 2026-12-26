@@ -47,20 +47,20 @@ const DEFAULT_MODEL_LABEL := "opencode-go/deepseek-v4.1-flash"
 const MODEL_LABEL := "Modelo"
 const SEND_LABEL := "Enviar"
 const STOP_LABEL := "Stop"
-const DICTATE_LABEL := "🎙️ Dictar (ES/EN)"
-const DICTATE_ACTIVE_LABEL := "⏹ Detener dictado (ES/EN)"
+const DICTATE_LABEL := "Dictar (ES/EN)"
+const DICTATE_ACTIVE_LABEL := "Detener dictado (ES/EN)"
 
 const SURFACES: Array[Dictionary] = [
-	{"id": "web", "label": "Browser", "glyph": "🌐"},
-	{"id": "terminal", "label": "Terminal", "glyph": "⌘"},
-	{"id": "files", "label": "Files", "glyph": "🗂"},
-	{"id": "diff", "label": "Diff", "glyph": "±"},
-	{"id": "openscad", "label": "3D OpenSCAD", "glyph": "⬢"},
-	{"id": "subagents", "label": "Subagents", "glyph": "🧩"},
-	{"id": "side_chat", "label": "Side chat", "glyph": "💬"},
-	{"id": "device", "label": "Device", "glyph": "📡"},
-	{"id": "pr", "label": "Pull request", "glyph": "⑂"},
-	{"id": "linked", "label": "Linked items", "glyph": "🔗"},
+	{"id": "web", "label": "Navegador"},
+	{"id": "terminal", "label": "Terminal"},
+	{"id": "files", "label": "Archivos"},
+	{"id": "diff", "label": "Cambios"},
+	{"id": "openscad", "label": "3D OpenSCAD"},
+	{"id": "subagents", "label": "Subagentes"},
+	{"id": "side_chat", "label": "Side Chat"},
+	{"id": "device", "label": "Dispositivo"},
+	{"id": "pr", "label": "Pull request"},
+	{"id": "linked", "label": "Vinculados"},
 ]
 
 const CLIENT_SIGNALS: Array[String] = [
@@ -460,7 +460,7 @@ func _build_sidebar(parent: Control) -> void:
 
 	var new_btn := Button.new()
 	new_btn.name = "NewSessionButton"
-	new_btn.text = "+ Nuevo"
+	new_btn.text = "Nuevo hilo"
 	new_btn.focus_mode = Control.FOCUS_ALL
 	new_btn.custom_minimum_size = Vector2(66, 66)
 	new_btn.add_theme_font_size_override("font_size", 16)
@@ -481,12 +481,12 @@ func _build_sidebar(parent: Control) -> void:
 	_session_list.add_theme_constant_override("separation", 22)
 	scroll.add_child(_session_list)
 
-	_connection_pill = _make_pill("OpenCode :4096 · offline", Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
+	_connection_pill = _make_pill("OpenCode sin conexión", Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
 	_connection_pill.name = "ConnectionPill"
 	_connection_pill_label = _pill_label(_connection_pill)
 	col.add_child(_connection_pill)
 
-	_mcp_pill = _make_pill("MCP :4130 · offline", Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
+	_mcp_pill = _make_pill("MCP sin conexión", Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
 	_mcp_pill.name = "McpPill"
 	_mcp_pill_label = _pill_label(_mcp_pill)
 	col.add_child(_mcp_pill)
@@ -599,9 +599,9 @@ func _build_center(parent: Control) -> void:
 	composer_col.add_child(input_row)
 
 	var prompt_normal := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.72), Color(0.9490, 0.9412, 0.9608, 0.14), 22, 14)
-	prompt_normal.content_margin_right = 82.0
+	prompt_normal.content_margin_right = 116.0
 	var prompt_focus := _style_panel(Color(0.0353, 0.0275, 0.0431, 0.82), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.85), 22, 14)
-	prompt_focus.content_margin_right = 82.0
+	prompt_focus.content_margin_right = 116.0
 	_prompt_input = LineEdit.new()
 	_prompt_input.name = "PromptInput"
 	_prompt_input.placeholder_text = "Escribí tu pedido o dictá en ES/EN…"
@@ -618,20 +618,20 @@ func _build_center(parent: Control) -> void:
 
 	_dictate_button = Button.new()
 	_dictate_button.name = "DictateButton"
-	_dictate_button.text = "🎙"
+	_dictate_button.text = "Dictar"
 	_dictate_button.tooltip_text = "Dictar pedido (ES/EN)"
 	_dictate_button.toggle_mode = true
 	_dictate_button.focus_mode = Control.FOCUS_NONE
 	_dictate_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_dictate_button.custom_minimum_size = Vector2(64, 56)
-	_dictate_button.add_theme_font_size_override("font_size", 24)
+	_dictate_button.custom_minimum_size = Vector2(104, 56)
+	_dictate_button.add_theme_font_size_override("font_size", 16)
 	_dictate_button.toggled.connect(_on_dictate_toggled)
 	_prompt_input.add_child(_dictate_button)
 	_dictate_button.anchor_left = 1.0
 	_dictate_button.anchor_right = 1.0
 	_dictate_button.anchor_top = 0.0
 	_dictate_button.anchor_bottom = 1.0
-	_dictate_button.offset_left = -70.0
+	_dictate_button.offset_left = -110.0
 	_dictate_button.offset_right = -3.0
 	_dictate_button.offset_top = 3.0
 	_dictate_button.offset_bottom = -3.0
@@ -698,7 +698,7 @@ func _build_surface_column(parent: Control) -> void:
 		var surface_id: String = String(surface_def.get("id", ""))
 		var btn := Button.new()
 		btn.name = "Surface_%s_Button" % surface_id
-		btn.text = "%s  %s" % [String(surface_def.get("glyph", "")), String(surface_def.get("label", surface_id))]
+		btn.text = String(surface_def.get("label", surface_id))
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.focus_mode = Control.FOCUS_ALL
 		btn.custom_minimum_size = Vector2(0, 66)
@@ -787,7 +787,7 @@ func _refresh_from_client() -> void:
 		_client.call_deferred("list_models")
 
 
-## Updates the MCP bridge pill (`MCP :4130`).
+## Updates the MCP connection pill.
 func set_mcp_connected(connected: bool) -> void:
 	_mcp_connected = connected
 	_update_mcp_pill()
@@ -822,7 +822,7 @@ func set_dictating(active: bool) -> void:
 func _apply_dictate_button_visuals() -> void:
 	if _dictate_button == null or not is_instance_valid(_dictate_button):
 		return
-	_dictate_button.text = "■" if _dictating else "🎙"
+	_dictate_button.text = "Detener" if _dictating else "Dictar"
 	_dictate_button.tooltip_text = "Detener dictado (ES/EN)" if _dictating else "Dictar pedido (ES/EN)"
 	if _chrome_context != null and is_instance_valid(_chrome_context):
 		_chrome_context.call("style_icon_button", _dictate_button, _dictating)
@@ -1100,7 +1100,7 @@ func add_permission_request(request: Dictionary) -> void:
 	col.add_theme_constant_override("separation", 8)
 	card.add_child(col)
 
-	var title := _make_label("🔐 Permiso requerido · %s" % action, 16, Color(1.0, 0.92, 0.74, 1.0))
+	var title := _make_label("Permiso requerido: %s" % action, 16, Color(1.0, 0.92, 0.74, 1.0))
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	col.add_child(title)
 
@@ -1110,7 +1110,7 @@ func add_permission_request(request: Dictionary) -> void:
 	if not message.is_empty():
 		detail_parts.append(message)
 	if not detail_parts.is_empty():
-		var detail := _make_label(" · ".join(detail_parts), 14, Color(0.94, 0.88, 0.78, 0.96))
+		var detail := _make_label("\n".join(detail_parts), 14, Color(0.94, 0.88, 0.78, 0.96))
 		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		col.add_child(detail)
 
@@ -1239,32 +1239,8 @@ func _update_safety_pill() -> void:
 			_set_pill_style(_safety_pill, Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.16))
 
 
-func _extract_port() -> String:
-	if _client != null:
-		var raw: String = ""
-		if _client.get("base_url") != null:
-			raw = String(_client.get("base_url"))
-		if raw.is_empty() and _client.has_method("get_base_url"):
-			raw = String(_client.call("get_base_url"))
-		if not raw.is_empty():
-			var rest: String = raw
-			if rest.begins_with("http://"):
-				rest = rest.substr(7)
-			elif rest.begins_with("https://"):
-				rest = rest.substr(8)
-			var slash: int = rest.find("/")
-			if slash != -1:
-				rest = rest.substr(0, slash)
-			var colon: int = rest.rfind(":")
-			if colon != -1 and rest.substr(colon + 1).is_valid_int():
-				return rest.substr(colon + 1)
-			return "443" if raw.begins_with("https://") else "80"
-	return "4096"
-
-
 func _update_connection_pill() -> void:
-	var port: String = _extract_port()
-	var text: String = "OpenCode :%s · %s" % [port, "online" if _online else "offline"]
+	var text: String = "OpenCode conectado" if _online else "OpenCode sin conexión"
 	if _connection_pill_label != null:
 		_connection_pill_label.text = text
 	if _online:
@@ -1272,12 +1248,15 @@ func _update_connection_pill() -> void:
 	else:
 		_set_pill_style(_connection_pill, Color(0.25, 0.26, 0.30, 0.65), Color(1.0, 1.0, 1.0, 0.14))
 	if _connection_pill != null:
-		_connection_pill.tooltip_text = "OpenCode %s · %s" % [port, "en línea" if _online else "sin conexión"]
+		_connection_pill.tooltip_text = text
 
 
 func _update_mcp_pill() -> void:
+	var text: String = "MCP conectado" if _mcp_connected else "MCP sin conexión"
 	if _mcp_pill_label != null:
-		_mcp_pill_label.text = "MCP :4130 · %s" % ("online" if _mcp_connected else "offline")
+		_mcp_pill_label.text = text
+	if _mcp_pill != null:
+		_mcp_pill.tooltip_text = text
 	if _mcp_connected:
 		_set_pill_style(_mcp_pill, Color(0.18, 0.36, 0.27, 0.72), Color(OK_COLOR.r, OK_COLOR.g, OK_COLOR.b, 0.6))
 	else:
@@ -1291,7 +1270,7 @@ func _update_header() -> void:
 		if _side_chat_context.is_empty():
 			_header_title_label.text = "Side chat"
 		else:
-			_header_title_label.text = "Side chat · %s" % _side_chat_context
+			_header_title_label.text = "Side chat: %s" % _side_chat_context
 		return
 	if not _active_session_title.is_empty():
 		_header_title_label.text = _active_session_title
@@ -1524,20 +1503,6 @@ func _tool_status_text(event_type: String) -> String:
 			return event_type
 
 
-func _tool_status_glyph(event_type: String) -> String:
-	match event_type:
-		"session.tool.called":
-			return "⚙"
-		"session.tool.progress":
-			return "⏳"
-		"session.tool.success":
-			return "✅"
-		"session.tool.failed":
-			return "❌"
-		_:
-			return "🔧"
-
-
 func _tool_detail_from_data(data: Dictionary) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	if data.has("input"):
@@ -1572,7 +1537,6 @@ func _handle_tool_event_ui(session_id: String, event_type: String, data: Diction
 	var tool_id: String = String(data.get("id", ""))
 	var widget_key: String = "%s::%s" % [session_id, tool_id if not tool_id.is_empty() else tool_name]
 	var status_text: String = _tool_status_text(event_type)
-	var glyph: String = _tool_status_glyph(event_type)
 	var detail_text: String = _tool_detail_from_data(data)
 
 	var button: Button = null
@@ -1621,7 +1585,7 @@ func _handle_tool_event_ui(session_id: String, event_type: String, data: Diction
 		)
 		_tool_widgets[widget_key] = {"button": button, "detail": detail, "wrapper": wrapper, "name": tool_name}
 
-	button.text = "%s  %s  ·  %s" % [glyph, tool_name, status_text]
+	button.text = "%s: %s" % [tool_name, status_text]
 	if not detail_text.is_empty():
 		var existing_detail: String = detail.text
 		if existing_detail.is_empty():
@@ -1908,7 +1872,7 @@ func _on_session_idle(session_id: String) -> void:
 func _on_session_failed(session_id: String, error_text: String) -> void:
 	if _active_session_id.is_empty() or session_id.is_empty() or session_id == _active_session_id:
 		_set_streaming(false)
-		_add_notice("⚠️ Error de sesión: %s" % error_text, ERROR_COLOR)
+		_add_notice("Error de sesión: %s" % error_text, ERROR_COLOR)
 
 
 func _on_sse_connection_changed(connected: bool) -> void:
@@ -1942,7 +1906,7 @@ func _on_request_failed(action: String, message: String) -> void:
 	if action == "health":
 		return
 	if _chat_stream != null and not _online:
-		_add_notice("⚠️ %s: %s" % [action, message], WARN_COLOR)
+		_add_notice("%s: %s" % [action, message], WARN_COLOR)
 
 
 # --- UI callbacks ------------------------------------------------------------
@@ -2040,7 +2004,7 @@ func _build_panel_menu_items() -> Array:
 	})
 	if _streaming:
 		items.append({
-			"text": "⏹ Detener",
+			"text": "Detener",
 			"callback": Callable(self, "_on_stop_pressed"),
 		})
 	return items
@@ -2073,12 +2037,12 @@ func _build_studio_menu_items() -> Array:
 	})
 	if _streaming:
 		items.append({
-			"text": "⏹ Detener",
+			"text": "Detener",
 			"destructive": true,
 			"callback": Callable(self, "_on_stop_pressed"),
 		})
 	items.append({
-		"text": "⏹ Detener dictado (ES/EN)" if _dictating else "🎙 Dictar (ES/EN)",
+		"text": "Detener dictado (ES/EN)" if _dictating else "Dictar (ES/EN)",
 		"callback": Callable(self, "_on_menu_dictate"),
 	})
 	if not _compact_side_chat:
@@ -2094,16 +2058,16 @@ func _build_studio_menu_items() -> Array:
 	for surface_def: Dictionary in SURFACES:
 		var surface_id: String = String(surface_def.get("id", ""))
 		items.append({
-			"text": "%s  %s" % [String(surface_def.get("glyph", "")), String(surface_def.get("label", surface_id))],
+			"text": String(surface_def.get("label", surface_id)),
 			"callback": Callable(self, "_on_surface_button_pressed").bind(surface_id),
 		})
 	items.append({"header": "Conexiones"})
 	items.append({
-		"text": "OpenCode :%s · %s" % [_extract_port(), "online" if _online else "offline"],
+		"text": "OpenCode conectado" if _online else "OpenCode sin conexión",
 		"disabled": true,
 	})
 	items.append({
-		"text": "MCP :4130 · %s" % ("online" if _mcp_connected else "offline"),
+		"text": "MCP conectado" if _mcp_connected else "MCP sin conexión",
 		"disabled": true,
 	})
 	return items
@@ -2181,8 +2145,10 @@ func _card_buttons(card: PanelContainer) -> Array[Button]:
 func _build_dwell_detail() -> Dictionary:
 	var lines: Array[String] = []
 	lines.append("Sesión: %s" % (_active_session_title if not _active_session_title.is_empty() else "Sin sesión activa"))
-	lines.append("Hilos: %d   ·   Estado: %s" % [_sessions.size(), "online" if _online else "offline"])
-	lines.append("Modo seguridad: %s   ·   MCP: %s" % [_safety_mode, "conectado" if _mcp_connected else "desconectado"])
+	lines.append("Hilos: %d" % _sessions.size())
+	lines.append("Estado: %s" % ("conectado" if _online else "sin conexión"))
+	lines.append("Modo seguridad: %s" % _safety_mode)
+	lines.append("MCP: %s" % ("conectado" if _mcp_connected else "desconectado"))
 	return {"title": "Agent Studio", "lines": lines}
 
 

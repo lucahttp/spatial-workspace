@@ -135,7 +135,7 @@ func _build_dwell_card(bottom_margin: float) -> void:
 	col.add_child(hdr)
 
 	var badge := Label.new()
-	badge.text = "DETALLE"
+	badge.text = "Detalle"
 	badge.add_theme_font_size_override("font_size", 12)
 	badge.add_theme_color_override("font_color", Color(1.0, 0.5412, 0.5961, 1.0))
 	hdr.add_child(badge)

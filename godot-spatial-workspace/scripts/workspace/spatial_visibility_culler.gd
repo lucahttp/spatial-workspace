@@ -315,7 +315,7 @@ func toggle_debug_overlay() -> bool:
 
 
 func get_debug_summary() -> String:
-	return "Culling: %d activos · %d pausados" % [_last_active_count, _last_culled_count]
+	return "Culling: %d activos, %d pausados" % [_last_active_count, _last_culled_count]
 
 
 func get_state_snapshot() -> Dictionary:

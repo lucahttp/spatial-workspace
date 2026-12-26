@@ -191,7 +191,7 @@ func _build() -> void:
 
 	_search_btn = Button.new()
 	_search_btn.name = "SpotlightDockSearchBtn"
-	_search_btn.text = "🔍  Spotlight — buscar más"
+	_search_btn.text = "Buscar en Spotlight"
 	_search_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_search_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -204,10 +204,10 @@ func _build() -> void:
 
 	_mic_btn = Button.new()
 	_mic_btn.name = "SpotlightDockMicBtn"
-	_mic_btn.text = "🎙"
-	_mic_btn.custom_minimum_size = Vector2(72.0, 0.0)
+	_mic_btn.text = "Dictar"
+	_mic_btn.custom_minimum_size = Vector2(122.0, 0.0)
 	_mic_btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_mic_btn.add_theme_font_size_override("font_size", 28)
+	_mic_btn.add_theme_font_size_override("font_size", 22)
 	var mic_style := StyleBoxFlat.new()
 	mic_style.bg_color = Color(0.94, 0.94, 0.96, 0.14)
 	mic_style.set_corner_radius_all(32)

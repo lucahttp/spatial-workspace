@@ -26,8 +26,8 @@ const REMOTE_SEARCH_DEBOUNCE_SEC := 0.25
 const MAX_RESULTS := 60
 const DRAG_DEADZONE_M := 0.024
 const SEARCH_PLACEHOLDER := "Buscar apps, archivos, acciones o preguntar a la IA..."
-const DICT_IDLE_TEXT := "🎙️ Dictar"
-const DICT_ACTIVE_TEXT := "🎙️ Grabando..."
+const DICT_IDLE_TEXT := "Dictar"
+const DICT_ACTIVE_TEXT := "Grabando…"
 const ACCENT_CORAL := Color(1.0, 0.1882, 0.2824)
 const ACCENT_TRANSPARENT := Color(0.0, 0.0, 0.0, 0.0)
 
@@ -258,7 +258,7 @@ func _init() -> void:
 			String(action_d.get("subtitle", "")),
 			payload,
 			String(action_d.get("keywords", "")),
-			"ACCIÓN",
+			"Acción",
 			"Ejecutar"
 		))
 	_catalog_items = _build_default_catalog()
@@ -735,16 +735,6 @@ func _build_ui() -> void:
 	search_row.add_theme_constant_override("separation", 8)
 	_search_field.add_child(search_row)
 
-	var glass_icon := Label.new()
-	glass_icon.name = "SearchIcon"
-	glass_icon.text = "🔍"
-	glass_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	glass_icon.add_theme_font_size_override("font_size", 24)
-	glass_icon.add_theme_color_override("font_color", Color(0.90, 0.93, 0.98, 0.90))
-	glass_icon.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	glass_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	search_row.add_child(glass_icon)
-
 	_search_edit = LineEdit.new()
 	_search_edit.name = "SearchEdit"
 	_search_edit.placeholder_text = SEARCH_PLACEHOLDER
@@ -791,13 +781,13 @@ func _build_ui() -> void:
 
 	_dict_btn = Button.new()
 	_dict_btn.name = "DictateButton"
-	_dict_btn.text = "🎙"
+	_dict_btn.text = "Dictar"
 	_dict_btn.focus_mode = Control.FOCUS_ALL
-	_dict_btn.custom_minimum_size = Vector2(66.0, 66.0)
+	_dict_btn.custom_minimum_size = Vector2(104.0, 66.0)
 	_dict_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_dict_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_dict_btn.tooltip_text = "Dictar búsqueda por voz"
-	_dict_btn.add_theme_font_size_override("font_size", 24)
+	_dict_btn.add_theme_font_size_override("font_size", 18)
 	_dict_btn.pressed.connect(_on_dictate_pressed)
 	VisionOSThemeScript.enforce_button_ergonomics(_dict_btn)
 	_apply_dict_button_styles()
@@ -821,15 +811,6 @@ func _build_ui() -> void:
 	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_row.add_theme_constant_override("separation", 8)
 	_dictation_status_panel.add_child(status_row)
-
-	var status_dot := Label.new()
-	status_dot.name = "DictationDot"
-	status_dot.text = "●"
-	status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	status_dot.add_theme_font_size_override("font_size", 16)
-	status_dot.add_theme_color_override("font_color", Color(0.92, 0.52, 0.54, 1.0))
-	status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	status_row.add_child(status_dot)
 
 	_dictation_status_label = Label.new()
 	_dictation_status_label.name = "DictationStatusLabel"
@@ -894,7 +875,7 @@ func _build_ui() -> void:
 
 	var footer_hint := Label.new()
 	footer_hint.name = "FooterHint"
-	footer_hint.text = "🎙 Voz: Dictar · ↵ Enter · Esc cerrar"
+	footer_hint.text = "Enter abre el primero. Esc cierra."
 	footer_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	footer_hint.add_theme_font_size_override("font_size", 14)
 	footer_hint.add_theme_color_override("font_color", Color(0.74, 0.78, 0.84, 0.72))
@@ -974,24 +955,18 @@ func _apply_dict_button_styles() -> void:
 		_chrome_context.call("style_icon_button", _dict_btn, _dictating)
 
 
-func _badge_accent_for_group(group: String) -> Color:
-	match group:
-		"apps":
-			return Color(0.64, 0.82, 1.0, 1.0)
-		"surfaces":
-			return Color(0.68, 0.92, 0.86, 1.0)
-		"windows":
-			return Color(0.82, 0.78, 1.0, 1.0)
-		"files":
-			return Color(0.98, 0.86, 0.62, 1.0)
-		"actions":
-			return Color(0.96, 0.76, 0.78, 1.0)
-		"url":
-			return Color(0.64, 0.88, 0.98, 1.0)
-		"agent":
-			return Color(0.90, 0.84, 1.0, 1.0)
-		_:
-			return Color(0.86, 0.90, 0.96, 1.0)
+func _make_category_label(text: String, min_width: float) -> Label:
+	var lbl := Label.new()
+	lbl.name = "Badge"
+	lbl.text = text
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.custom_minimum_size = Vector2(min_width, 0.0)
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_color_override("font_color", Color(0.72, 0.76, 0.82, 0.9))
+	lbl.clip_text = true
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	return lbl
 
 
 func _make_badge(
@@ -1081,11 +1056,11 @@ func _build_scope_menu_items() -> Array:
 		})
 	items.append({"header": "Acciones"})
 	items.append({
-		"text": "■ Detener dictado" if _dictating else "🎙 Dictar",
+		"text": "Detener dictado" if _dictating else "Dictar",
 		"callback": Callable(self, "_on_dictate_pressed"),
 	})
 	items.append({
-		"text": "× Limpiar búsqueda",
+		"text": "Limpiar búsqueda",
 		"callback": Callable(self, "_on_clear_pressed"),
 	})
 	return items
@@ -1144,7 +1119,7 @@ func _update_dictation_ui() -> void:
 	if not _built:
 		return
 	if _dict_btn != null:
-		_dict_btn.text = "■" if _dictating else "🎙"
+		_dict_btn.text = "Detener" if _dictating else "Dictar"
 		_dict_btn.tooltip_text = "Detener dictado" if _dictating else "Dictar búsqueda por voz"
 	_apply_dict_button_styles()
 	if _dictation_status_panel != null:
@@ -1153,7 +1128,7 @@ func _update_dictation_ui() -> void:
 		if show_status and _dictation_status_label != null:
 			var txt: String = _dictation_status_text.strip_edges()
 			if txt.is_empty():
-				txt = "Escuchando… habla ahora · pulsa Dictar de nuevo para detener"
+				txt = "Escuchando… Hablá ahora o pulsá Dictar para detener."
 			_dictation_status_label.text = txt
 
 
@@ -1220,9 +1195,9 @@ func _rebuild_results() -> void:
 	if _footer_label != null:
 		var count: int = _current_results.size()
 		if query_trimmed.is_empty():
-			_footer_label.text = "%d elementos · escribe o dicta para filtrar" % count
+			_footer_label.text = "%d elementos. Escribí o dictá para filtrar." % count
 		else:
-			_footer_label.text = "%d resultados · ↵ abre el primero · Esc cierra" % count
+			_footer_label.text = "%d resultados. Enter abre el primero. Esc cierra." % count
 	if _results_scroll != null:
 		_results_scroll.scroll_vertical = 0
 
@@ -1240,11 +1215,11 @@ func _compute_results() -> Array[Dictionary]:
 		var url_rec: Dictionary = _make_record(
 			"url",
 			"open_url",
-			"🌐 Abrir en Browser: %s" % url,
-			"Abrir enlace en el navegador espacial",
+			"Abrir en el navegador: %s" % url,
+			"Abrir el enlace en una ventana nueva",
 			{"url": url},
 			"web url navegador browser abrir enlace link %s" % raw_query,
-			"WEB",
+			"Web",
 			"Browser"
 		)
 		out.append(url_rec)
@@ -1252,10 +1227,10 @@ func _compute_results() -> Array[Dictionary]:
 			"url",
 			"project_add_web",
 			"Agregar al proyecto: %s" % url,
-			"Crea una ventana web vinculada al proyecto y al Idea Map",
+			"Crear una ventana web vinculada al proyecto",
 			{"url": url, "title": ""},
 			"proyecto proyecto agregar sumar web fuente idea map url %s" % raw_query,
-			"PROYECTO",
+			"Proyecto",
 			"Agregar"
 		))
 
@@ -1312,8 +1287,8 @@ func _compute_results() -> Array[Dictionary]:
 	var ask_rec: Dictionary = _make_record(
 		"agent",
 		"ask_agent",
-		"✨ Preguntar a OpenCode (DeepSeek Flash): \"%s\"" % prompt_text,
-		"Enviar esta consulta al agente con DeepSeek Flash",
+		"Preguntar a OpenCode: \"%s\"" % prompt_text,
+		"Enviar esta consulta al agente",
 		{"prompt": prompt_text},
 		"ia agente opencode deepseek flash preguntar ask chat asistente",
 		"IA",
@@ -1336,7 +1311,7 @@ func _make_empty_row() -> Control:
 		14.0
 	))
 	var lbl := Label.new()
-	lbl.text = "Sin resultados · prueba con otro término o pregunta a la IA"
+	lbl.text = "Sin resultados. Probá con otro término o preguntale a la IA."
 	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -1408,17 +1383,8 @@ func _make_result_row(rec: Dictionary, index: int) -> Button:
 	)
 	hbox.add_child(index_badge)
 
-	var group: String = String(rec.get("group", ""))
-	var accent: Color = _badge_accent_for_group(group)
 	var badge_text: String = String(rec.get("badge", ""))
-	var badge := _make_badge(
-		badge_text,
-		accent,
-		Color(accent.r, accent.g, accent.b, 0.20),
-		110.0,
-		13
-	)
-	hbox.add_child(badge)
+	hbox.add_child(_make_category_label(badge_text, 110.0))
 
 	var text_col := VBoxContainer.new()
 	text_col.name = "TextColumn"
@@ -1538,7 +1504,7 @@ func _build_default_catalog() -> Array[Dictionary]:
 		var desc: String = String(app.get("description", ""))
 		var category: String = String(app.get("category", ""))
 		var subtitle: String = desc if not desc.is_empty() else category
-		var badge: String = "VOLUMEN" if kind_val == AppRegistryScript.Kind.VOLUME else "APP"
+		var badge: String = "Volumen" if kind_val == AppRegistryScript.Kind.VOLUME else "App"
 		out.append(_make_record(
 			"apps",
 			"open_app",
@@ -1685,9 +1651,9 @@ func _normalize_window_item(raw: Variant, index: int) -> Dictionary:
 			payload["node"] = d.get("node")
 		if d.has("target") and not payload.has("target"):
 			payload["target"] = d.get("target")
-		var badge: String = str(d.get("badge", "VENTANA")).strip_edges()
+		var badge: String = str(d.get("badge", "Ventana")).strip_edges()
 		if badge.is_empty():
-			badge = "VENTANA"
+			badge = "Ventana"
 		var hint: String = str(d.get("hint", "Enfocar")).strip_edges()
 		if hint.is_empty():
 			hint = "Enfocar"
@@ -1704,7 +1670,7 @@ func _normalize_window_item(raw: Variant, index: int) -> Dictionary:
 			"Ventana abierta",
 			{"id": s, "window_id": s, "title": s},
 			s + " ventana window enfocar focus",
-			"VENTANA",
+			"Ventana",
 			"Enfocar"
 		)
 	if raw is Node:
@@ -1720,7 +1686,7 @@ func _normalize_window_item(raw: Variant, index: int) -> Dictionary:
 			"Ventana abierta",
 			{"id": node_id, "window_id": node_id, "title": node_title, "node": target, "target": target},
 			node_title + " " + node_id + " ventana window enfocar focus",
-			"VENTANA",
+			"Ventana",
 			"Enfocar"
 		)
 	return {}
@@ -1815,21 +1781,21 @@ func _action_kind_for_group(group: String) -> String:
 func _default_badge(group: String) -> String:
 	match group:
 		"apps":
-			return "APP"
+			return "App"
 		"surfaces":
-			return "SUPERFICIE"
+			return "Superficie"
 		"windows":
-			return "VENTANA"
+			return "Ventana"
 		"files":
-			return "ARCHIVO"
+			return "Archivo"
 		"actions":
-			return "ACCIÓN"
+			return "Acción"
 		"url":
-			return "WEB"
+			return "Web"
 		"agent":
 			return "IA"
 		_:
-			return "ITEM"
+			return "Elemento"
 
 
 func _default_hint_for_group(group: String) -> String:
@@ -1841,9 +1807,9 @@ func _default_hint_for_group(group: String) -> String:
 		"actions":
 			return "Ejecutar"
 		"url":
-			return "Browser"
+			return "Abrir"
 		"agent":
-			return "OpenCode"
+			return "Preguntar"
 		_:
 			return "Enter"
 

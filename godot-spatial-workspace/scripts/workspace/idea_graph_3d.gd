@@ -59,13 +59,13 @@ var _sources: Array[Dictionary] = [
 	{
 		"id": "doc-spatial",
 		"title": "Diseño Spatial UI",
-		"badge": "SPEC",
+		"badge": "Especificación",
 		"url": "https://docs.google.com/spatial-pico-spec"
 	},
 	{
 		"id": "web-wolvic",
 		"title": "Wolvic WebXR",
-		"badge": "WEB",
+		"badge": "Web",
 		"url": "https://wolvic.com/webxr-layers"
 	}
 ]

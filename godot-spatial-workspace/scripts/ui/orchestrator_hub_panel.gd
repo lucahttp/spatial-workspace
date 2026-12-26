@@ -213,7 +213,7 @@ func _spawn_mcp(app_id: String) -> void:
 		var cs: Dictionary = _revolver.call("get_cost_summary")
 		payload = {
 			"title": "Costos",
-			"subtitle": "%s · %d fails" % [String(cs.get("active_model", "")), int(cs.get("failover_count", 0))],
+			"subtitle": "%s, %d fallos" % [String(cs.get("active_model", "")), int(cs.get("failover_count", 0))],
 			"body": "Gasto: $%.4f / $%.2f\nAhorro: $%.4f\nRequests: %d" % [
 				float(cs.get("session_spent_usd", 0.0)),
 				float(cs.get("daily_budget_usd", 1.0)),
@@ -225,7 +225,7 @@ func _spawn_mcp(app_id: String) -> void:
 	elif app_id == "mcp.terminal.task_runner":
 		payload = {
 			"title": "Tareas",
-			"subtitle": "Orca · OpenCode · T3Code",
+			"subtitle": "Orca, OpenCode, T3Code",
 			"body": "Listo",
 		}
 	_mcp_registry.call("populate_artifact", app_id, payload)
@@ -263,7 +263,7 @@ func _on_task_progress(_id: String, pct: float, stage: String, slot_display: Str
 
 
 func _on_task_completed(task: Dictionary) -> void:
-	_append_log("%s listo (%s · %d)" % [
+	_append_log("%s listo (%s, %d)" % [
 		String(task.get("backend_name", "")),
 		String(task.get("model", "")),
 		(task.get("artifacts", []) as Array).size(),
@@ -319,7 +319,7 @@ func _refresh_status() -> void:
 	if _revolver != null:
 		var cs: Dictionary = _revolver.call("get_cost_summary")
 		var mode := String(cs.get("routing_mode", "free_revolver"))
-		_revolver_status_label.text = "Slot: %s · $%.4f / $%.2f · Ahorro $%.4f · Fails %d" % [
+		_revolver_status_label.text = "Slot: %s, $%.4f / $%.2f, ahorro $%.4f, fallos %d" % [
 			String(cs.get("active_display", "--")),
 			float(cs.get("session_spent_usd", 0.0)),
 			float(cs.get("daily_budget_usd", 1.0)),
@@ -366,7 +366,7 @@ func _refresh_status() -> void:
 			if reg_var != null and reg_var.has_method("list_objects"):
 				scene_objects = (reg_var.call("list_objects", false) as Array).size()
 
-	_summary_label.text = "FPS %d · %s · Ventanas: %d · Objetos: %d · MCP: %d · Tareas: %d" % [
+	_summary_label.text = "FPS %d. %s. Ventanas: %d. Objetos: %d. MCP: %d. Tareas: %d" % [
 		int(Engine.get_frames_per_second()),
 		backend_str,
 		visible_windows,

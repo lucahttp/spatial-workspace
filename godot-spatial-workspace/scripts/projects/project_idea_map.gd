@@ -35,7 +35,7 @@ func configure(idea_def: Dictionary, data: Dictionary, selected_key: String = ""
 			var nid: String = String(def.get("id", ""))
 			if nid == "n_barrio" and not b.is_empty():
 				def["label"] = String(b.get("n", def.get("label", "")))
-				def["subtitle"] = "score %d · %d locales" % [int(b.get("sn", 0)), int(b.get("cnt", 0))]
+				def["subtitle"] = "Puntaje %d, %d locales" % [int(b.get("sn", 0)), int(b.get("cnt", 0))]
 			nodes.append(def)
 	set_project_nodes(nodes)
 	if _satellites_root != null and is_instance_valid(_satellites_root) and _satellites_root.is_inside_tree():
@@ -47,5 +47,5 @@ func set_barrio_selection(key: String, barrio: Dictionary) -> void:
 	update_project_node(
 		"n_barrio",
 		String(barrio.get("n", _selected_barrio)),
-		"score %d · %d locales" % [int(barrio.get("sn", 0)), int(barrio.get("cnt", 0))]
+		"Puntaje %d, %d locales" % [int(barrio.get("sn", 0)), int(barrio.get("cnt", 0))]
 	)

@@ -988,7 +988,7 @@ func _update_yolo_3d_markers(detections: Array[Dictionary]) -> void:
 			var pct := int(round(float(det.get("confidence", 0.0)) * 100.0))
 			var dist := float(det.get("distance", 0.0))
 			var src := "mesh" if bool(det.get("hit_mesh", false)) else "est"
-			lbl.text = "%s %d%% · %.1fm (%s)" % [String(det.get("label", "obj")), pct, dist, src]
+			lbl.text = "%s %d%%, %.1fm (%s)" % [String(det.get("label", "obj")), pct, dist, src]
 
 
 # --- Local 3D semantic tracking --------------------------------------------

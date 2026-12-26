@@ -50,22 +50,11 @@ func _build() -> void:
 	_count_label = UiStyle.make_label("", 10, UiStyle.COL_DIM)
 	_count_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_count_label)
-	var badge_text: String = String(_config.get("badge", ""))
+	var badge_text: String = String(_config.get("badge", "")).strip_edges()
 	if not badge_text.is_empty():
-		var badge_panel := PanelContainer.new()
-		var badge_style := StyleBoxFlat.new()
-		badge_style.bg_color = Color(UiStyle.COL_BLUE.r, UiStyle.COL_BLUE.g, UiStyle.COL_BLUE.b, 0.18)
-		badge_style.border_color = Color(UiStyle.COL_BLUE.r, UiStyle.COL_BLUE.g, UiStyle.COL_BLUE.b, 0.36)
-		badge_style.set_border_width_all(1)
-		badge_style.set_corner_radius_all(9)
-		badge_style.content_margin_left = 6.0
-		badge_style.content_margin_right = 6.0
-		badge_style.content_margin_top = 1.0
-		badge_style.content_margin_bottom = 1.0
-		badge_panel.add_theme_stylebox_override("panel", badge_style)
-		badge_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		badge_panel.add_child(UiStyle.make_label(badge_text, UiStyle.TEXT_MIN_PX, UiStyle.COL_TEXT))
-		header.add_child(badge_panel)
+		var badge_lbl: Label = UiStyle.make_label(badge_text.capitalize(), UiStyle.TEXT_MIN_PX, UiStyle.COL_MUTED)
+		badge_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		header.add_child(badge_lbl)
 
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL

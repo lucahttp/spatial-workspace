@@ -1187,7 +1187,7 @@ func _state_label_text(for_state: State) -> String:
 		State.CONNECTING:
 			return "Conectando"
 		State.MUTED:
-			return "MIC OFF"
+			return "Micrófono apagado"
 		_:
 			return "Orbe"
 

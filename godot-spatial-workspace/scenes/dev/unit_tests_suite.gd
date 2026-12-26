@@ -638,7 +638,7 @@ func _test_freefall_mcp_and_opencode_v2() -> void:
 	term_w.call("append_output", "hello terminal")
 	_check(term_w.call("get_output_text").contains("hello terminal"), "SpatialTerminalWindow appends output")
 	term_w.call("submit_command", "ls")
-	_check(String(term_w.call("get_output_text")).contains("OpenCode offline"), "Terminal shows explicit offline feedback when no client is bound")
+	_check(String(term_w.call("get_output_text")).contains("OpenCode sin conexión"), "Terminal shows explicit offline feedback when no client is bound")
 	var map_html: String = MapLibreWindowScript.build_maplibre_html(-34.6037, -58.3816, 15.2, 55.0, "liberty")
 	_check(map_html.contains("maplibre-gl") and map_html.contains("tiles.openfreemap.org/styles/liberty"), "SpatialMapLibreWindow generates real MapLibre GL 3D vector HTML")
 	_check(map_html.contains("spatialMapHandleGesture") and not map_html.contains("NavigationControl"), "SpatialMapLibreWindow uses gesture map without duplicate NavigationControl")

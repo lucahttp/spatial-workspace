@@ -429,7 +429,7 @@ func set_diff_data(diff_data: Variant, title: String = "") -> void:
 			var status: String = String(item.get("status", "modified"))
 			var header_lines: PackedStringArray = PackedStringArray()
 			header_lines.append("diff --git a/%s b/%s" % [file_path, file_path])
-			header_lines.append("# %s · %s · +%d -%d" % [file_path, status, additions, deletions])
+			header_lines.append("# %s, %s, +%d -%d" % [file_path, status, additions, deletions])
 			if not patch.is_empty():
 				header_lines.append(patch)
 			sections.append("\n".join(header_lines))
@@ -521,7 +521,7 @@ func _render_diff() -> void:
 	if _diff_view == null:
 		return
 	if not _last_error.is_empty():
-		_diff_view.text = "[color=#%s]%s[/color]" % [DIFF_REMOVED.to_html(false), ("⚠️ " + _last_error).replace("[", "[lb]")]
+		_diff_view.text = "[color=#%s]%s[/color]" % [DIFF_REMOVED.to_html(false), _last_error.replace("[", "[lb]")]
 		return
 	if _diff_text.strip_edges().is_empty():
 		_diff_view.text = "[color=#%s]Sin cambios para mostrar. Abrí el menú ⋯ o tocá ↻ para actualizar.[/color]" % TEXT_MUTED.to_html(false)
