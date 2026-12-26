@@ -11,12 +11,47 @@ class_name VisionOSMotion extends RefCounted
 
 static var reduced_motion: bool = false
 
+# --- PICO motion duration tokens (ms) ---------------------------------------
+## Small feedback/reminder animations: < 300 ms (fast easing).
+const PICO_FEEDBACK_MS: int = 300
+## Large/framework transitions: 300–800 ms (gentle easing).
+const PICO_TRANSITION_MIN_MS: int = 300
+const PICO_TRANSITION_MAX_MS: int = 800
+## Reduced-motion override for large transitions (short or zero).
+const PICO_REDUCED_MS: int = 120
+## Asymmetric hover timing (Meta Horizon OS eyes guidance): fast in, slower out.
+const HOVER_IN_SEC: float = 0.07
+const HOVER_OUT_SEC: float = 0.14
+
 const _META_BASE_Y := "_visionos_motion_base_y"
 const _META_TWEEN_PREFIX := "_visionos_motion_tween_"
 
 
 static func _duration(standard: float) -> float:
-	return 0.12 if reduced_motion else standard
+	## Respects reduced_motion: short durations (PICO_REDUCED_MS ≈ 120 ms) for feedback,
+	## zero/near-zero for large transitions to avoid vestibular discomfort.
+	if reduced_motion:
+		# If standard is a large transition (≥ 300 ms), use reduced token; else use short feedback.
+		return PICO_REDUCED_MS / 1000.0 if standard >= 0.3 else 0.12
+	return standard
+
+
+## Public helper for UI code that creates its own tween: returns the duration to
+## use, or 0.0 when reduced motion asks for an instant state change.
+static func anim_sec(standard: float) -> float:
+	if reduced_motion:
+		return 0.0
+	return maxf(standard, 0.0)
+
+
+## Returns a duration in seconds for a PICO motion kind.
+## kind: "feedback" (small, <300 ms), "transition" (large, 300–800 ms), "reduced" (accessibility).
+static func pico_duration_sec(kind: String) -> float:
+	match kind.to_lower():
+		"feedback": return PICO_FEEDBACK_MS / 1000.0
+		"transition": return PICO_TRANSITION_MAX_MS / 1000.0
+		"reduced": return PICO_REDUCED_MS / 1000.0
+		_: return PICO_FEEDBACK_MS / 1000.0
 
 
 static func _kill_previous_tween(node: Node, key: String) -> void:
@@ -24,10 +59,10 @@ static func _kill_previous_tween(node: Node, key: String) -> void:
 		return
 	var meta_key := _META_TWEEN_PREFIX + key
 	if node.has_meta(meta_key):
-		var old_tween: Tween = node.get_meta(meta_key) as Tween
+		var old_tween: Tween = node.get_meta(meta_key, null) as Tween
 		if old_tween != null and old_tween.is_valid():
 			old_tween.kill()
-		node.set_meta(meta_key, null)
+		node.remove_meta(meta_key)
 
 
 static func spring_to(node: Node, property: String, target: Variant, duration: float = 0.28) -> Tween:
@@ -37,16 +72,17 @@ static func spring_to(node: Node, property: String, target: Variant, duration: f
 		node.set(property, target)
 		return null
 	_kill_previous_tween(node, "spring_" + property)
+	if reduced_motion:
+		# Comfort first: reduced motion snaps to the target instead of moving.
+		node.set(property, target)
+		return null
 	var t := node.create_tween()
 	node.set_meta(_META_TWEEN_PREFIX + "spring_" + property, t)
-	if reduced_motion:
-		t.set_trans(Tween.TRANS_LINEAR)
-		t.set_ease(Tween.EASE_IN_OUT)
-		t.tween_property(node, NodePath(property), target, 0.12)
-	else:
-		t.set_trans(Tween.TRANS_BACK)
-		t.set_ease(Tween.EASE_OUT)
-		t.tween_property(node, NodePath(property), target, duration)
+	# No overshoot: visionOS / Meta / PICO guidance favors calm, predictable UI
+	# motion (TRANS_BACK overshoot can feel jarring in the headset).
+	t.set_trans(Tween.TRANS_CUBIC)
+	t.set_ease(Tween.EASE_OUT)
+	t.tween_property(node, NodePath(property), target, duration)
 	return t
 
 
@@ -89,29 +125,33 @@ static func elevate(node: Node3D, amount: float, duration: float = 0.2) -> Tween
 	if node == null:
 		return null
 	if not node.is_inside_tree():
-		var base: float = node.get_meta(_META_BASE_Y, node.position.y)
+		var base: float = float(node.get_meta(_META_BASE_Y)) if node.has_meta(_META_BASE_Y) else node.position.y
 		node.position.y = base + amount
 		if amount == 0.0:
-			node.set_meta(_META_BASE_Y, null)
+			if node.has_meta(_META_BASE_Y):
+				node.remove_meta(_META_BASE_Y)
 		else:
 			node.set_meta(_META_BASE_Y, base)
 		return null
-	var base: float = node.get_meta(_META_BASE_Y, node.position.y)
+	if reduced_motion:
+		# Do not translate surfaces under reduced motion; restore resting height.
+		if node.has_meta(_META_BASE_Y):
+			node.position.y = float(node.get_meta(_META_BASE_Y))
+			node.remove_meta(_META_BASE_Y)
+		return null
+	var base: float = float(node.get_meta(_META_BASE_Y)) if node.has_meta(_META_BASE_Y) else node.position.y
 	node.set_meta(_META_BASE_Y, base)
 	_kill_previous_tween(node, "elevate")
 	var target_y: float = base + amount
 	var d := _duration(duration)
 	var t := node.create_tween()
 	node.set_meta(_META_TWEEN_PREFIX + "elevate", t)
-	if reduced_motion:
-		t.set_trans(Tween.TRANS_LINEAR)
-		t.set_ease(Tween.EASE_IN_OUT)
-	else:
-		t.set_trans(Tween.TRANS_CUBIC)
-		t.set_ease(Tween.EASE_OUT)
+	t.set_trans(Tween.TRANS_CUBIC)
+	t.set_ease(Tween.EASE_OUT)
 	t.tween_property(node, "position:y", target_y, d)
 	if amount == 0.0:
 		t.tween_callback(func():
-			node.set_meta(_META_BASE_Y, null)
+			if is_instance_valid(node) and node.has_meta(_META_BASE_Y):
+				node.remove_meta(_META_BASE_Y)
 		)
 	return t

@@ -4,6 +4,7 @@ extends RefCounted
 signal preview_spawned(record: Dictionary)
 signal preview_closed(preview_id: String)
 signal pop_out_requested(file_info: Dictionary)
+signal web_preview_requested(kind: String, path: String)
 
 const PANEL_SCENE_PATH := "res://scenes/ui/spatial_panel_3d.tscn"
 const VOLUME_SCRIPT_PATH := "res://scripts/ui/spatial_volume_3d.gd"
@@ -11,7 +12,13 @@ const MESH_LOADER_SCRIPT_PATH := "res://scripts/ui/runtime_mesh_loader.gd"
 const WEB_PANEL_SCRIPT_PATH := "res://scripts/ui/spatial_web_panel_3d.gd"
 const SPATIAL_AUDIO_SCRIPT_PATH := "res://scripts/audio/spatial_audio.gd"
 
+const VisionOSThemeScript := preload("res://scripts/ui/visionos_theme.gd")
+const OverflowMenuScript := preload("res://scripts/ui/spatial_overflow_menu.gd")
+const PREVIEW_TEXT_PRIMARY := Color(0.9490, 0.9412, 0.9608, 1.0) # TEXT_PRIMARY
+const PREVIEW_TEXT_SECONDARY := Color(0.6039, 0.5804, 0.6510, 1.0) # TEXT_MUTED_AA
+
 const AUDIO_EXTENSIONS := ["mp3", "wav", "ogg", "flac", "m4a", "opus", "aac"]
+const VIDEO_EXTENSIONS := ["mp4", "webm", "m4v", "mov", "mkv", "avi", "ogv"]
 const IMAGE_EXTENSIONS := ["png", "jpg", "jpeg", "gif", "bmp", "tga", "psd", "webp", "svg"]
 const CODE_EXTENSIONS := ["gd", "gdscript", "js", "jsx", "ts", "tsx", "py", "pyi", "rb", "rs", "c", "cpp", "h", "hpp", "cs", "java", "kt", "go", "swift", "php", "sh", "bat", "ps1", "sql", "html", "htm", "css", "scss", "less", "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "md", "markdown", "tsv", "csv"]
 const MODEL_EXTENSIONS := ["glb", "gltf", "obj", "fbx", "dae", "stl", "ply", "3ds", "abc", "x3d", "wrl"]
@@ -144,8 +151,17 @@ func _add_request(request: HTTPRequest, callback: Callable) -> void:
 	_host_3d.add_child(request)
 
 
+func _script_has_method(script_obj: Variant, method_name: String) -> bool:
+	if not (script_obj is Script):
+		return false
+	for m in (script_obj as Script).get_script_method_list():
+		if m is Dictionary and String((m as Dictionary).get("name", "")) == method_name:
+			return true
+	return false
+
+
 func _play_interaction_sound(kind: String) -> void:
-	if _spatial_audio_script == null:
+	if _spatial_audio_script == null or _host_3d == null or not is_instance_valid(_host_3d):
 		return
 	var static_func := ""
 	match kind:
@@ -155,8 +171,10 @@ func _play_interaction_sound(kind: String) -> void:
 		"button_hover": static_func = "play_click"
 		_:
 			return
-	if _spatial_audio_script.has_static_method(static_func):
-		_spatial_audio_script.call(static_func)
+	if _script_has_method(_spatial_audio_script, static_func):
+		var tree: SceneTree = _host_3d.get_tree() if _host_3d.is_inside_tree() else null
+		if tree != null:
+			_spatial_audio_script.call(static_func, tree, _host_3d.global_position)
 
 
 func _is_url(path: String) -> bool:
@@ -247,13 +265,10 @@ func _preview_generic_url(record: Dictionary, url: String, options: Dictionary) 
 	if content == null:
 		return _failed_record(url, MIME_CATEGORY_UNKNOWN, "no_content", "El panel no expone contenido")
 	var column := _build_shell(content, record["title"], url)
-	var link := Button.new()
-	link.text = "Abrir en navegador"
-	link.custom_minimum_size = Vector2(220.0, 40.0)
-	link.pressed.connect(func() -> void:
-		OS.shell_open(url)
-	)
-	column.add_child(link)
+	var open_browser_cb: Callable = func() -> void: OS.shell_open(url)
+	_set_preview_overflow_actions(content, [
+		{"id": "open_browser", "label": "Abrir en navegador", "callback": open_browser_cb},
+	])
 	_register_preview(record)
 	return record
 
@@ -297,20 +312,56 @@ func _preview_local_audio(record: Dictionary, path: String, options: Dictionary)
 	player.stream = stream
 	player.autoplay = false
 	_host_3d.add_child(player)
-	var controls := HBoxContainer.new()
-	column.add_child(controls)
-	var play_btn := Button.new()
-	play_btn.text = "Reproducir"
-	play_btn.custom_minimum_size = Vector2(120.0, 36.0)
-	play_btn.pressed.connect(func() -> void: player.play())
-	controls.add_child(play_btn)
-	var stop_btn := Button.new()
-	stop_btn.text = "Detener"
-	stop_btn.custom_minimum_size = Vector2(100.0, 36.0)
-	stop_btn.pressed.connect(func() -> void: player.stop())
-	controls.add_child(stop_btn)
+	_build_audio_playback(content, column, player)
 	_register_preview(record)
 	return record
+
+
+func _build_audio_playback(content: Control, column: VBoxContainer, player: AudioStreamPlayer) -> void:
+	var controls := HBoxContainer.new()
+	controls.name = "AudioControls"
+	column.add_child(controls)
+	var toggle_btn := Button.new()
+	toggle_btn.name = "AudioToggleButton"
+	toggle_btn.text = "▶ Reproducir"
+	toggle_btn.tooltip_text = "Reproducir"
+	toggle_btn.custom_minimum_size = Vector2(200.0, 72.0)
+	toggle_btn.focus_mode = Control.FOCUS_ALL
+	VisionOSThemeScript.enforce_button_ergonomics(toggle_btn)
+	controls.add_child(toggle_btn)
+	var sync_fn := func() -> void: _sync_audio_toggle(toggle_btn, player)
+	toggle_btn.pressed.connect(func() -> void:
+		if not is_instance_valid(player):
+			return
+		if player.playing:
+			player.stream_paused = not player.stream_paused
+		else:
+			player.stream_paused = false
+			player.play()
+		sync_fn.call()
+	)
+	player.finished.connect(func() -> void:
+		if is_instance_valid(player):
+			player.stream_paused = false
+		sync_fn.call()
+	)
+	sync_fn.call()
+	var stop_audio_cb: Callable = func() -> void:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream_paused = false
+		sync_fn.call()
+	_set_preview_overflow_actions(content, [
+		{"id": "stop_audio", "label": "Detener", "callback": stop_audio_cb},
+	])
+
+
+func _sync_audio_toggle(btn: Button, player: AudioStreamPlayer) -> void:
+	if btn == null or not is_instance_valid(btn) or player == null or not is_instance_valid(player):
+		return
+	var active: bool = player.playing and not player.stream_paused
+	btn.text = "⏸ Pausar" if active else "▶ Reproducir"
+	btn.tooltip_text = "Pausar" if active else "Reproducir"
 
 
 func _preview_local_model(record: Dictionary, path: String, options: Dictionary) -> Dictionary:
@@ -404,18 +455,7 @@ func _preview_audio_bytes(record: Dictionary, bytes: PackedByteArray, options: D
 	player.stream = stream
 	player.autoplay = false
 	_host_3d.add_child(player)
-	var controls := HBoxContainer.new()
-	column.add_child(controls)
-	var play_btn := Button.new()
-	play_btn.text = "Reproducir"
-	play_btn.custom_minimum_size = Vector2(120.0, 36.0)
-	play_btn.pressed.connect(func() -> void: player.play())
-	controls.add_child(play_btn)
-	var stop_btn := Button.new()
-	stop_btn.text = "Detener"
-	stop_btn.custom_minimum_size = Vector2(100.0, 36.0)
-	stop_btn.pressed.connect(func() -> void: player.stop())
-	controls.add_child(stop_btn)
+	_build_audio_playback(content, column, player)
 	_register_preview(record)
 	return record
 
@@ -587,6 +627,8 @@ static func _category_for_extension(ext: String) -> String:
 		return MIME_CATEGORY_TEXT
 	if ext in AUDIO_EXTENSIONS:
 		return MIME_CATEGORY_AUDIO
+	if ext in VIDEO_EXTENSIONS:
+		return MIME_CATEGORY_VIDEO
 	if ext in IMAGE_EXTENSIONS:
 		return MIME_CATEGORY_IMAGE
 	if ext in MODEL_EXTENSIONS:
@@ -774,7 +816,7 @@ const PREVIEW_HEIGHT := 1.15
 const DEFAULT_PANEL_SIZE := Vector2(0.94, 0.58)
 const TEXT_PANEL_SIZE := Vector2(0.94, 0.64)
 const IMAGE_PANEL_SIZE := Vector2(0.86, 0.68)
-const DEFAULT_ACCENT := Color(0.28, 0.82, 1.0)
+const DEFAULT_ACCENT := Color(0.86, 0.90, 0.96, 1.0)
 const MAX_TEXT_BYTES := 262144
 const MAX_TABLE_ROWS := 80
 const REGISTRY_APP_ID := "mcp.quick_look"
@@ -794,6 +836,8 @@ func preview_file(path_or_url: String, options: Dictionary = {}) -> Dictionary:
 	if title.is_empty():
 		title = _basename_from_path(target, _is_url(target))
 	var record := _make_record(target, category, title, options)
+	if category == MIME_CATEGORY_PDF or category == MIME_CATEGORY_VIDEO:
+		return _preview_in_web_panel(record, target, category, options)
 	if _is_url(target):
 		return _preview_url(record, target, options)
 	match category:
@@ -807,10 +851,59 @@ func preview_file(path_or_url: String, options: Dictionary = {}) -> Dictionary:
 			return _preview_local_openscad(record, target, options)
 		MIME_CATEGORY_FOLDER:
 			return preview_folder(target, [], options)
+		MIME_CATEGORY_PDF:
+			return _preview_local_web_media(record, target, "pdf", options)
+		MIME_CATEGORY_VIDEO:
+			return _preview_local_web_media(record, target, "video", options)
 		MIME_CATEGORY_TEXT, MIME_CATEGORY_MARKDOWN, MIME_CATEGORY_CODE, MIME_CATEGORY_CSV, MIME_CATEGORY_TABLE, MIME_CATEGORY_JSON:
 			return _preview_local_text(record, target, options)
 		_:
 			return _preview_local_binary(record, target, options)
+
+
+## Delegates PDF and Video previews to the real SpatialWebPanel3D
+## (Android PdfRenderer / MediaPlayer / WebView, desktop fallback UI).
+func _preview_in_web_panel(record: Dictionary, target: String, category: String, _options: Dictionary) -> Dictionary:
+	if _web_panel_script == null and ResourceLoader.exists(WEB_PANEL_SCRIPT_PATH):
+		_web_panel_script = load(WEB_PANEL_SCRIPT_PATH) as GDScript
+	web_preview_requested.emit(category, target)
+	if _web_panel_script == null or _host_3d == null:
+		return _failed_record(target, category, "no_web_panel", "SpatialWebPanel3D no disponible para %s" % category)
+	var panel_v: Variant = _web_panel_script.new()
+	if not (panel_v is Node3D):
+		return _failed_record(target, category, "no_web_panel", "No se pudo instanciar SpatialWebPanel3D")
+	var panel: Node3D = panel_v as Node3D
+	panel.name = "QuickLookWebPanel"
+	_host_3d.add_child(panel)
+	_place_node(panel, _active_previews.size())
+	var title: String = str(record.get("title", ""))
+	if title.is_empty():
+		title = _basename_from_path(target, _is_url(target))
+	var handed_off: bool = false
+	if category == MIME_CATEGORY_PDF:
+		if _is_url(target):
+			if panel.has_method("load_url"):
+				panel.call("load_url", target, title)
+				handed_off = true
+		elif panel.has_method("open_pdf"):
+			var opened_v: Variant = panel.call("open_pdf", target, title)
+			handed_off = bool(opened_v) if opened_v is bool else true
+	elif category == MIME_CATEGORY_VIDEO:
+		if panel.has_method("play_video"):
+			panel.call("play_video", target, title)
+			handed_off = true
+		elif panel.has_method("load_url"):
+			panel.call("load_url", target, title)
+			handed_off = true
+	if not handed_off:
+		if panel.get_parent() != null:
+			panel.get_parent().remove_child(panel)
+		panel.queue_free()
+		return _failed_record(target, category, "web_panel_failed", "SpatialWebPanel3D no pudo abrir %s" % target)
+	record["node"] = panel
+	record["metadata"] = {"web_panel": true, "mode": category}
+	_register_preview(record)
+	return record
 
 
 ## Previews in memory content. `content_or_bytes` accepts a String (text) or a
@@ -944,7 +1037,8 @@ func _notify_registry(record: Dictionary) -> void:
 		return
 	if not _registry.has_method("populate_artifact"):
 		return
-	var constants: Dictionary = _registry.get_script_constant_map()
+	var reg_script: Script = _registry.get_script() as Script
+	var constants: Dictionary = reg_script.get_script_constant_map() if reg_script != null else {}
 	var apps: Variant = constants.get("MCP_APPS", {})
 	if apps is Dictionary:
 		var app_table: Dictionary = apps
@@ -973,8 +1067,46 @@ func _spawn_panel(record: Dictionary, title: String, subtitle: String, options: 
 	_host_3d.add_child(panel)
 	_place_node(panel, _active_previews.size())
 	_build_content_root(panel)
+	_sanitize_preview_panel(panel, title)
+	if panel.has_method("set_dwell_metadata"):
+		panel.call("set_dwell_metadata", {
+			"kind": "quick_look",
+			"title": title,
+			"category": String(record.get("kind", "")),
+			"path": String(record.get("path", "")),
+			"size": String(record.get("size_label", record.get("size", ""))),
+			"summary": subtitle,
+		})
 	record["node"] = panel
 	return panel
+
+
+## Keeps spawned preview panels clean: hides demo helper copy and legacy
+## affordance pills so the concise header shell is the only chrome text.
+func _sanitize_preview_panel(panel: Node3D, title: String) -> void:
+	if panel == null:
+		return
+	var affordance := panel.get_node_or_null("Affordance") as Node3D
+	if affordance != null:
+		affordance.visible = false
+	var viewport := panel.get_node_or_null("PanelViewport") as SubViewport
+	if viewport == null:
+		return
+	var panel_root := viewport.get_node_or_null("PanelRoot") as Control
+	if panel_root == null:
+		return
+	var demo := panel_root.get_node_or_null("Margin") as Control
+	if demo != null:
+		demo.visible = false
+	var title_label := panel_root.get_node_or_null("Margin/Column/Title") as Label
+	if title_label != null:
+		title_label.text = _concise_header_text(title)
+	var subtitle_label := panel_root.get_node_or_null("Margin/Column/Subtitle") as Label
+	if subtitle_label != null:
+		subtitle_label.text = ""
+	var body_label := panel_root.get_node_or_null("Margin/Column/Body") as Label
+	if body_label != null:
+		body_label.text = ""
 
 
 ## The 2D content root of a panel, when the scene exposes one.
@@ -1008,15 +1140,36 @@ func _build_content_root(panel: Node3D) -> Control:
 	viewport.move_child(content, 0)
 	var panel_root := viewport.get_node_or_null("PanelRoot") as Control
 	if panel_root != null:
-		content.theme = panel_root.theme
+		content.theme = _make_preview_theme()
 	var demo := viewport.get_node_or_null("PanelRoot/Margin") as Control
 	if demo != null:
 		demo.visible = false
 	return content
 
 
-## Builds the title block of a preview and returns the column that holds the
-## body of the preview.
+func _make_preview_theme() -> Theme:
+	var theme: Theme = VisionOSThemeScript.make_button_theme(DEFAULT_ACCENT)
+	theme.set_color("font_color", "Label", Color(0.90, 0.92, 0.96, 0.95))
+	theme.set_color("font_shadow_color", "Label", Color(0, 0, 0, 0))
+	theme.set_color("default_color", "RichTextLabel", Color(0.90, 0.92, 0.96, 0.95))
+	theme.set_color("font_color", "RichTextLabel", Color(0.90, 0.92, 0.96, 0.95))
+	var state_names: Array[String] = ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"]
+	for state_name: String in state_names:
+		theme.set_color(state_name, "Button", PREVIEW_TEXT_PRIMARY)
+	return theme
+
+
+func _concise_header_text(raw: String) -> String:
+	var text := raw.strip_edges().replace("\r", " ").replace("\n", ", ")
+	while text.contains("  "):
+		text = text.replace("  ", " ")
+	if text.length() > 64:
+		text = text.substr(0, 61).strip_edges() + "..."
+	return text
+
+
+## Builds the title block of a preview (with the always-visible overflow "…"
+## menu) and returns the column that holds the body of the preview.
 func _build_shell(content: Control, title: String, subtitle: String) -> VBoxContainer:
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1028,19 +1181,80 @@ func _build_shell(content: Control, title: String, subtitle: String) -> VBoxCont
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 10)
 	margin.add_child(column)
+	var header := HBoxContainer.new()
+	header.name = "QuickLookHeader"
+	header.add_theme_constant_override("separation", 16)
+	column.add_child(header)
+	var title_block := VBoxContainer.new()
+	title_block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_block.add_theme_constant_override("separation", 6)
+	header.add_child(title_block)
 	var title_label := Label.new()
-	title_label.text = title
-	title_label.add_theme_font_size_override("font_size", 28)
-	title_label.add_theme_color_override("font_color", Color("#f2f6ff"))
-	column.add_child(title_label)
-	if not subtitle.is_empty():
+	title_label.text = _concise_header_text(title)
+	title_label.add_theme_font_size_override("font_size", 26)
+	title_label.add_theme_color_override("font_color", PREVIEW_TEXT_PRIMARY)
+	title_label.clip_text = true
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title_block.add_child(title_label)
+	var subtitle_text := _concise_header_text(subtitle)
+	if not subtitle_text.is_empty():
 		var subtitle_label := Label.new()
-		subtitle_label.text = subtitle
-		subtitle_label.add_theme_font_size_override("font_size", 16)
-		subtitle_label.add_theme_color_override("font_color", Color("#9db4d8"))
+		subtitle_label.text = subtitle_text
+		subtitle_label.add_theme_font_size_override("font_size", 14)
+		subtitle_label.add_theme_color_override("font_color", PREVIEW_TEXT_SECONDARY)
 		subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		column.add_child(subtitle_label)
+		title_block.add_child(subtitle_label)
+	var overflow_btn := Button.new()
+	overflow_btn.name = "OverflowButton"
+	overflow_btn.text = "…"
+	overflow_btn.tooltip_text = "Más opciones"
+	overflow_btn.custom_minimum_size = Vector2(66.0, 66.0)
+	overflow_btn.focus_mode = Control.FOCUS_ALL
+	VisionOSThemeScript.enforce_button_ergonomics(overflow_btn)
+	header.add_child(overflow_btn)
+	var menu: OverflowMenuScript = OverflowMenuScript.new()
+	menu.configure(content, null, 24.0)
+	overflow_btn.pressed.connect(func() -> void: menu.toggle())
+	content.set_meta("ql_overflow_menu", menu)
+	content.set_meta("ql_overflow_button", overflow_btn)
+	_set_preview_overflow_actions(content, [])
 	return column
+
+
+## Rebuilds the preview overflow menu with the given actions plus a final
+## "Cerrar" entry wired to the owning panel's request_close().
+func _set_preview_overflow_actions(content: Control, extra_actions: Array) -> void:
+	if content == null or not content.has_meta("ql_overflow_menu"):
+		return
+	var menu_v: Variant = content.get_meta("ql_overflow_menu")
+	if menu_v == null or not is_instance_valid(menu_v as Object):
+		return
+	menu_v.call("clear_items")
+	for item_v in extra_actions:
+		if not (item_v is Dictionary):
+			continue
+		var item: Dictionary = item_v as Dictionary
+		var cb: Callable = item.get("callback", Callable())
+		menu_v.call("add_item", String(item.get("id", "")), String(item.get("label", "")), cb)
+	var close_cb := _preview_close_callback(content)
+	if close_cb.is_valid():
+		var vp := content.get_parent()
+		var panel_node: Node = vp.get_parent() if vp != null else null
+		if panel_node != null and panel_node.has_method("set_detail_expanded") and panel_node.has_method("is_detail_expanded"):
+			menu_v.call("add_item", "toggle_detail", "ℹ Ver detalle", func() -> void:
+				panel_node.call("set_detail_expanded", not bool(panel_node.call("is_detail_expanded")), "overflow")
+			)
+		menu_v.call("add_item", "close", "Cerrar", close_cb)
+
+
+func _preview_close_callback(content: Control) -> Callable:
+	if content == null:
+		return Callable()
+	var vp := content.get_parent()
+	var panel_node: Node = vp.get_parent() if vp != null else null
+	if panel_node != null and panel_node.has_method("request_close"):
+		return Callable(panel_node, "request_close")
+	return Callable()
 
 
 ## Lets the panel bind the hover feedback of the buttons that were added after
@@ -1168,7 +1382,7 @@ func _build_table_view(column: VBoxContainer, rows: Array, max_rows: int) -> voi
 			label.text = text
 			label.add_theme_font_override("font", _mono_font())
 			label.add_theme_font_size_override("font_size", 14)
-			label.add_theme_color_override("font_color", Color("#9fe8ff") if row_index == 0 else Color("#dfe7fb"))
+			label.add_theme_color_override("font_color", PREVIEW_TEXT_PRIMARY if row_index == 0 else Color(0.82, 0.85, 0.90, 0.95))
 			grid.add_child(label)
 
 
@@ -1179,28 +1393,35 @@ func _build_folder_list(column: VBoxContainer, rows: Array) -> void:
 	column.add_child(scroll)
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 22)
 	scroll.add_child(box)
 	for item in rows:
 		var entry: Dictionary = item
-		var row := HBoxContainer.new()
-		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		box.add_child(row)
-		var label := Label.new()
 		var size_text := ""
 		var raw_size: Variant = entry.get("size", 0)
 		if raw_size is int or raw_size is float:
 			size_text = "   %s" % _format_bytes(int(raw_size))
-		label.text = String(entry.get("name", "")) + size_text
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label.add_theme_font_size_override("font_size", 16)
-		row.add_child(label)
 		var path := String(entry.get("path", ""))
-		if not path.is_empty():
-			var open_button := Button.new()
-			open_button.text = "Abrir"
-			open_button.custom_minimum_size = Vector2(90.0, 30.0)
-			open_button.pressed.connect(func() -> void: preview_file(path))
-			row.add_child(open_button)
+		var row_text := String(entry.get("name", "")) + size_text
+		if path.is_empty():
+			var row_label := Label.new()
+			row_label.text = row_text
+			row_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			row_label.add_theme_font_size_override("font_size", 16)
+			box.add_child(row_label)
+			continue
+		# Whole row is the action; no per-row "Abrir" button.
+		var row_button := Button.new()
+		row_button.text = row_text
+		row_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row_button.focus_mode = Control.FOCUS_ALL
+		row_button.clip_text = true
+		row_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row_button.custom_minimum_size = Vector2(0.0, 66.0)
+		row_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		VisionOSThemeScript.enforce_button_ergonomics(row_button)
+		row_button.pressed.connect(func() -> void: preview_file(path))
+		box.add_child(row_button)
 
 
 func _build_image_view(column: VBoxContainer, texture: Texture2D) -> void:
@@ -1234,9 +1455,10 @@ func _fill_image_grid(column: VBoxContainer, status: Label, results: Array) -> v
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	column.add_child(scroll)
-	var grid := GridContainer.new()
-	grid.columns = 2
-	scroll.add_child(grid)
+	var rows_box := VBoxContainer.new()
+	rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rows_box.add_theme_constant_override("separation", 22)
+	scroll.add_child(rows_box)
 	for item in results:
 		var entry: Dictionary = item
 		var url := String(entry.get("url", ""))
@@ -1244,13 +1466,19 @@ func _fill_image_grid(column: VBoxContainer, status: Label, results: Array) -> v
 		var title := String(entry.get("title", ""))
 		var button := Button.new()
 		button.text = title if not title.is_empty() else url
-		button.custom_minimum_size = Vector2(260.0, 44.0)
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.custom_minimum_size = Vector2(0.0, 66.0)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.focus_mode = Control.FOCUS_ALL
 		button.tooltip_text = page
+		VisionOSThemeScript.enforce_button_ergonomics(button)
 		button.pressed.connect(func() -> void:
 			if not url.is_empty():
 				preview_file(url, {"mime": "image/jpeg", "title": title})
 		)
-		grid.add_child(button)
+		rows_box.add_child(button)
 
 
 func _mono_font() -> Font:
@@ -1485,6 +1713,28 @@ func _parse_commons_results(body: PackedByteArray, limit: int) -> Array:
 				"page": "https://commons.wikimedia.org/wiki/File:" + file_title.uri_encode(),
 			})
 	return results
+
+
+func _preview_local_web_media(record: Dictionary, path: String, mode: String, options: Dictionary) -> Dictionary:
+	if _web_panel_script == null or _host_3d == null:
+		return _preview_local_binary(record, path, options)
+	var web_panel: Node3D = _web_panel_script.new() as Node3D
+	if web_panel == null:
+		return _preview_local_binary(record, path, options)
+	web_panel.name = "QuickLookWebPanel_%s" % mode
+	_host_3d.add_child(web_panel)
+	_place_node(web_panel, _active_previews.size())
+	var title_txt: String = String(record.get("title", path.get_file()))
+	if mode == "pdf" and web_panel.has_method("open_pdf"):
+		web_panel.call("open_pdf", path, title_txt)
+	elif mode == "video" and web_panel.has_method("play_video"):
+		web_panel.call("play_video", path, title_txt)
+	elif web_panel.has_method("load_url"):
+		web_panel.call("load_url", path, title_txt)
+	record["node"] = web_panel
+	record["renderer"] = "spatial_web_panel_3d"
+	_register_preview(record)
+	return record
 
 
 # --- Local binary fallback --------------------------------------------------

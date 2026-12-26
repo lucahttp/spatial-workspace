@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>DynUI · Historial y señales</title>
+<style>
+  :root{--bg:#0E0B14;--card:rgba(23,19,29,.88);--card2:rgba(34,29,41,.72);--brd:rgba(255,255,255,.12);--txt:#F2F0F5;--muted:#827C8C;--teal:#4ADE80;--blue:#3EA6FF;--amber:#FFB347;--accent:#FF3048}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:
+    radial-gradient(500px 300px at 20% 10%,rgba(255,48,72,.14),transparent 65%),
+    radial-gradient(420px 300px at 85% 85%,rgba(139,92,246,.14),transparent 65%),var(--bg);
+    color:var(--txt);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  .app{position:relative;height:100%;width:100%;overflow:hidden}
+  .rest-view,.detail-view{position:absolute;inset:0;display:flex;flex-direction:column;padding:13px;gap:8px;transition:opacity .12s ease}
+  .rest-view{justify-content:center;align-items:flex-start;padding:24px;opacity:1;pointer-events:auto;cursor:pointer}
+  body.detail-expanded .rest-view{opacity:0;pointer-events:none}
+  .detail-view{opacity:0;pointer-events:none;background:var(--bg)}
+  body.detail-expanded .detail-view{opacity:1;pointer-events:auto}
+  .rest-kicker{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .rest-kicker span{font-size:18px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  .rest-hint{font-size:15px;font-weight:600;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--brd);color:#B2ACBA}
+  .rest-score{font-size:96px;font-weight:800;letter-spacing:-.04em;line-height:1;color:var(--teal);margin:2px 0}
+  .rest-score small{font-size:30px;font-weight:600;color:var(--muted);margin-left:4px}
+  .rest-barrio{font-size:34px;font-weight:700;color:var(--txt);margin:2px 0 0}
+  .rest-sub{font-size:20px;color:#B2ACBA;margin:0}
+  .head{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .head h1{margin:0;font-size:17px;font-weight:800;letter-spacing:-.01em;margin-right:auto;white-space:nowrap}
+  .collapse-btn{cursor:pointer;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;border:1px solid var(--brd);background:rgba(255,255,255,.08);color:var(--txt);white-space:nowrap}
+  .collapse-btn:hover{border-color:var(--accent);background:rgba(255,48,72,.22)}
+  .chip{font-size:11px;font-weight:800;padding:4px 9px;border-radius:999px;border:1px solid rgba(94,234,212,.5);background:rgba(13,148,136,.28);color:#ccfbf1;white-space:nowrap}
+  .tabs{display:flex;gap:6px;flex:0 0 auto}
+  .tab{flex:1;cursor:pointer;font-size:11px;font-weight:800;padding:7px 8px;border-radius:10px;border:1px solid var(--brd);background:rgba(13,20,36,.72);color:#cfe0ff}
+  .tab.active{background:rgba(59,130,246,.42);border-color:rgba(96,165,250,.85);color:#fff}
+  .view{flex:1;min-height:0;display:none;flex-direction:column;gap:7px;overflow:auto;padding-right:2px}
+  .view.active{display:flex}
+  .card{background:var(--card);border:1px solid var(--brd);border-radius:13px;padding:9px 10px}
+  .card h2{margin:0 0 5px;font-size:11px;font-weight:800;color:var(--muted);letter-spacing:.02em;text-transform:uppercase}
+  .tl{display:flex;flex-direction:column;gap:6px}
+  .tl-item{display:flex;gap:8px;align-items:stretch}
+  .tl-bar{width:3px;border-radius:2px;background:var(--teal);flex:none}
+  .tl-item:nth-child(2) .tl-bar{background:var(--blue)}
+  .tl-item:nth-child(3) .tl-bar{background:var(--amber)}
+  .tl-item b{display:block;font-size:12px;line-height:1.25}
+  .tl-item span{display:block;font-size:10px;color:var(--muted);line-height:1.3;margin-top:1px}
+  .scores{display:grid;grid-template-columns:1fr 1fr;gap:7px 11px}
+  .score span{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);gap:6px}
+  .score span b{color:#fff;font-size:12px}
+  .bar{height:5px;border-radius:3px;background:rgba(148,163,184,.17);margin-top:4px;overflow:hidden}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--teal),var(--blue));border-radius:3px}
+  .cmp{display:flex;flex-direction:column;gap:4px}
+  .cmp-row{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:11.5px;padding:6px 8px;border-radius:9px;border:1px solid rgba(148,163,184,.14);background:rgba(10,17,31,.56);color:#e2e8f0}
+  .cmp-row:hover{border-color:var(--teal)}
+  .cmp-row.sel{background:rgba(13,148,136,.22);border-color:rgba(94,234,212,.55);color:#fff;font-weight:800}
+  .cmp-row b{font-size:11px;white-space:nowrap}
+  .muted{color:var(--muted)}
+  .model-card{border-left:3px solid var(--c,#94a3b8)}
+  .model-card h3{margin:0 0 4px;font-size:12.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .model-card h3 em{font-style:normal;font-size:9.5px;background:var(--c,#475569);color:#fff;border-radius:999px;padding:1px 6px}
+  .model-card p{margin:0 0 4px;font-size:10px;color:#cbd5e1;line-height:1.35}
+  .model-meta{font-size:9.5px;color:var(--muted);line-height:1.4}
+  .table{display:grid;grid-template-columns:1.3fr repeat(5,.7fr);gap:2px 5px;font-size:10px;align-items:center}
+  .table .th{font-size:9px;text-transform:uppercase;color:var(--muted);font-weight:800;padding-bottom:3px}
+  .table .td{padding:3px 4px;border-radius:6px;background:rgba(10,17,31,.45)}
+  .table .name{font-weight:700;color:#fff;cursor:pointer}
+  .table .name:hover{color:var(--teal)}
+  ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-thumb{background:rgba(148,163,184,.35);border-radius:4px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="rest-view" id="rest-view">
+    <div class="rest-kicker"><span>DynUI · KPI</span><div class="rest-hint">Hover +8s · detalle</div></div>
+    <div class="rest-score" id="rest-score">—<small>/100</small></div>
+    <div class="rest-barrio" id="rest-barrio">—</div>
+    <p class="rest-sub" id="rest-sub">—</p>
+  </div>
+  <div class="detail-view" id="detail-view">
+    <div class="head"><h1>DynUI · Historial y señales</h1><div class="chip" id="chip">—</div><button class="collapse-btn" id="collapse-btn">Contraer</button></div>
+    <div class="tabs">
+      <button class="tab active" data-tab="panel">Panel</button>
+      <button class="tab" data-tab="compare">Comparador</button>
+      <button class="tab" data-tab="models">Modelos (7)</button>
+    </div>
+    <div class="view active" id="view-panel"></div>
+    <div class="view" id="view-compare"></div>
+    <div class="view" id="view-models"></div>
+  </div>
+</div>
+<script>
+const DATA = {"bars":[{"k":"villa crespo","n":"Villa Crespo","lbl":"V. Crespo","sn":87,"s_all":19,"s_caja":16,"s_tick":18,"s_tren":18,"s_4v":16,"alq":"$1.2M–$2.5M","cnt":31,"dens":13768,"alt_short":"Dark Kitchen","alt_score":93,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Anillo Intermedio Vivo 24/7","polos":"Scalabrini Ortiz, Malabia/Velasco, Warnes/Corrientes","nota":"El punto dulce global: 10–27 locales gastro ±100 m, vida 7 días todo el año (incluye verano), San Martín directo desde Hurlingham + Subte B, y alquileres 30–50% abajo de Palermo con opciones reales 4v+gas (Scalabrini 900/926)."},{"k":"almagro","n":"Almagro","lbl":"Almagro","sn":82,"s_all":17,"s_caja":18,"s_tick":18,"s_tren":14,"s_4v":15,"alq":"$950k–$2.2M","cnt":2,"dens":28996,"alt_short":"Dark Kitchen","alt_score":94,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Anillo Intermedio Vivo 24/7","polos":"Hospital Italiano, Medrano/Corrientes, Gascón, Parque Centenario","nota":"29.000 hab/km² (Censo 2022), universidades (UTN/UP), Hospital Italiano, Subte A/B y alquileres bajos (ej. Sarmiento y Gascón DD $950k). Menos hype estético que Palermo pero volumen brutal 24/7."},{"k":"chacarita","n":"Chacarita","lbl":"Chacarita","sn":82,"s_all":18,"s_caja":16,"s_tick":17,"s_tren":17,"s_4v":14,"alq":"$1.0M–$2.3M","cnt":21,"dens":13768,"alt_short":"Cantina All-Day","alt_score":88,"alt_color":"#16a34a","alt_cat":"ALLDAY_PROPIO","macro":"Anillo Intermedio Vivo 24/7","polos":"Lacroze, Dorrego, Jorge Newbery, Parque Los Andes","nota":"El barrio de moda de CABA: enorme polo nocturno y de cafés, Tren Urquiza directo (Lacroze) + Subte B + cercanía San Martín, alquileres competitivos y varios locales con patio. Verificar gas/4v caso por caso."},{"k":"caballito","n":"Caballito","lbl":"Caballito","sn":77,"s_all":16,"s_caja":15,"s_tick":19,"s_tren":13,"s_4v":14,"alq":"$1.05M–$3.5M","cnt":2,"dens":29427,"alt_short":"Dark Kitchen","alt_score":92,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Anillo Intermedio Vivo 24/7","polos":"Pedro Goyena, Acoyte/Rivadavia, Primera Junta, Parque Centenario","nota":"29.427 hab/km² (top 2 de CABA), altísima clase media consumidora todo el año (no se vacía en verano) y doble eje (Subte A/E + tren Sarmiento). Contra: Pedro Goyena es caro y San Fernando combina más."},{"k":"monserrat","n":"Monserrat","lbl":"Monserrat","sn":77,"s_all":10,"s_caja":18,"s_tick":13,"s_tren":19,"s_4v":17,"alq":"$900k–$2.4M","cnt":6,"dens":12489,"alt_short":"Oficina Diurno","alt_score":86,"alt_color":"#0284c7","alt_cat":"OFICINA_DIURNO","macro":"Centro, Oficinas & Casco Histórico","polos":"Congreso, Av. de Mayo, Av. Entre Ríos, Fundación Favaloro","nota":"Muy cerca de Retiro + Subte A/C/E y opciones gigantes con 4v+gas (Entre Ríos 516 DD, Solís 576 $1.11M c/gracia, Salta 100 $900k). Mejora de noche vs Microcentro pero pierde mucho en enero y findes."},{"k":"palermo","n":"Palermo","lbl":"Palermo","sn":77,"s_all":20,"s_caja":9,"s_tick":20,"s_tren":17,"s_4v":11,"alq":"$1.3M–$4.5M+","cnt":23,"dens":15637,"alt_short":"Café s/4v","alt_score":90,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Norte Premium & Polo","polos":"Hollywood, Soho, Viejo, Cañitas, Pacífico","nota":"Máxima vida nocturna y veredas de CABA (8–30 gastro ±100 m), 7 días todo el año y San Martín directo en Palermo. Contra: alquileres cerca del tope y mucha exigencia PH/gas."},{"k":"villa urquiza","n":"Villa Urquiza","lbl":"V. Urq.","sn":77,"s_all":15,"s_caja":16,"s_tick":17,"s_tren":14,"s_4v":15,"alq":"$1.1M–$2.1M","cnt":17,"dens":15088,"alt_short":"Cantina All-Day","alt_score":85,"alt_color":"#16a34a","alt_cat":"ALLDAY_PROPIO","macro":"Noroeste / Corredor Hurlingham","polos":"DoHo (Donado/Holmberg), Triunvirato/Olazábal, Av. Congreso","nota":"Equilibrio excelente: Subte B cabecera + Mitre JL Suárez + alquileres razonables ($1.3M–$1.9M), fondos armados (ej. Congreso 5737) y gran masa de torres para delivery. Contra: noche fuerte vie–dom y más lejos del Tigre."},{"k":"balvanera","n":"Balvanera","lbl":"Balvanera","sn":75,"s_all":13,"s_caja":17,"s_tick":15,"s_tren":16,"s_4v":14,"alq":"$1.0M–$2.3M","cnt":6,"dens":30663,"alt_short":"Al Paso Vol.","alt_score":88,"alt_color":"#dc2626","alt_cat":"AL_PASO_VOLUMEN","macro":"Centro, Oficinas & Casco Histórico","polos":"Once, Abasto, Plaza Miserere, Congreso Norte","nota":"La mayor densidad de CABA (Comuna 3: 30.663 hab/km²!), Subte A/B/D/H y universidades. Pero estéticamente es muy comercial/popular para posicionamiento de hamburguesa/café premium."},{"k":"belgrano","n":"Belgrano","lbl":"Belgrano","sn":75,"s_all":16,"s_caja":11,"s_tick":19,"s_tren":17,"s_4v":12,"alq":"$1.3M–$3.8M","cnt":16,"dens":17626,"alt_short":"Café s/4v","alt_score":88,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Norte Premium & Polo","polos":"Barrio Chino, Belgrano C, Bajo Belgrano, Belgrano R","nota":"Doble motor ideal: paseo nocturno + miles de torres en 10 cuadras para delivery propio y Mitre Tigre directo desde San Fernando. Ojo: pocos locales <$1.8M con 4v+gas reales (Sucre 2727 dio alertas)."},{"k":"boedo","n":"Boedo","lbl":"Boedo","sn":75,"s_all":15,"s_caja":18,"s_tick":16,"s_tren":12,"s_4v":14,"alq":"$1.1M–$1.9M","cnt":2,"dens":28996,"alt_short":"Dark Kitchen","alt_score":85,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Anillo Intermedio Vivo 24/7","polos":"Av. Boedo, Av. San Juan, Estados Unidos","nota":"Barrio gastronómico clásico y vivo 7 días, alquileres amigables (~$1.5M) y casi 29k hab/km². Contra: más lejos de San Fernando (Mitre Tigre) y cuidado con consorcios que limitan olores."},{"k":"nunez","n":"Núñez","lbl":"Núñez","sn":75,"s_all":14,"s_caja":13,"s_tick":18,"s_tren":16,"s_4v":14,"alq":"$1.45M–$2.6M","cnt":8,"dens":17626,"alt_short":"Cantina All-Day","alt_score":82,"alt_color":"#16a34a","alt_cat":"ALLDAY_PROPIO","macro":"Norte Premium & Polo","polos":"Blvd. García del Río, Av. Crámer, Cabildo Norte, Lomas","nota":"Gran poder adquisitivo, Mitre Tigre directo (San Fernando) y foco fuerte en delivery nocturno residencial. Tiene Ciudad de la Paz 3756 (gas activo + campana 4v $700k + Finaer), aunque menos noche espontánea que Palermo/V. Crespo."},{"k":"san telmo","n":"San Telmo","lbl":"S. Telmo","sn":75,"s_all":14,"s_caja":17,"s_tick":13,"s_tren":15,"s_4v":16,"alq":"$1.3M–$2.4M","cnt":8,"dens":12489,"alt_short":"Cocina B2B","alt_score":82,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Centro, Oficinas & Casco Histórico","polos":"Mercado de San Telmo, Defensa, Paseo Colón, Carlos Calvo","nota":"Locales muy grandes con 4v+gas (Paseo Colón 1300 $1.43M 112 m², Chacabuco 1025, Carlos Calvo 700) y polo turístico fuerte los findes. Contra: ya lo habías descartado por entorno callejero y menor delivery residencial ABC1."},{"k":"villa ortuzar","n":"Villa Ortúzar","lbl":"Ortúzar","sn":75,"s_all":13,"s_caja":17,"s_tick":15,"s_tren":16,"s_4v":14,"alq":"$1.0M–$2.2M","cnt":9,"dens":13768,"alt_short":"Café s/4v","alt_score":82,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Anillo Intermedio Vivo 24/7","polos":"Plaza Malaver, Av. Álvarez Thomas, Av. Combatientes","nota":"Barrio en plena gentrificación pegado a Chacarita y Urquiza, con Tren Urquiza directo (Artigas/Arata) y Subte B. Buenos alquileres y opciones con cocina equipada (ej. Estomba 294). Menos noche masiva que Chacarita."},{"k":"colegiales","n":"Colegiales","lbl":"Colegiales","sn":74,"s_all":17,"s_caja":13,"s_tick":18,"s_tren":14,"s_4v":12,"alq":"$1.2M–$2.4M","cnt":12,"dens":17626,"alt_short":"Café s/4v","alt_score":86,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Norte Premium & Polo","polos":"Dorrego/Álvarez Thomas, Lacroze, Plaza Zárraga","nota":"Polo joven con ticket alto, excelente ambiente nocturno y veredas tranquilas, pegado a Chacarita y Belgrano. Contra: Mitre Ramal Mitre (no Tigre) y pocos avisos con 4v explícito."},{"k":"san nicolas","n":"San Nicolás","lbl":"S. Nic.","sn":74,"s_all":6,"s_caja":18,"s_tick":13,"s_tren":20,"s_4v":17,"alq":"$700k–$2.0M","cnt":18,"dens":12489,"alt_short":"Oficina Diurno","alt_score":89,"alt_color":"#0284c7","alt_cat":"OFICINA_DIURNO","macro":"Centro, Oficinas & Casco Histórico","polos":"Microcentro, Tribunales, Peatonal Florida/Lavalle, Av. Corrientes","nota":"Puntaje perfecto en trenes (Retiro = SM + Mitre Tigre!) y los 4v+gas más baratos de CABA (ej. Av. Rivadavia 900 $1M con campana+4v+gas). Pero MUERE post-18 hs, fines de semana y enero."},{"k":"recoleta","n":"Recoleta","lbl":"Recoleta","sn":73,"s_all":16,"s_caja":13,"s_tick":19,"s_tren":15,"s_4v":10,"alq":"$1.2M–$3.5M","cnt":5,"dens":25658,"alt_short":"Café s/4v","alt_score":91,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Anillo Intermedio Vivo 24/7","polos":"Barrio Norte / Santa Fe, UBA Medicina/Económicas, Las Heras","nota":"25.658 hab/km², ticket alto + estudiantes UBA + turismo + Subte D/H. Ya salió Billinghurst 1400 ($1.21M, 4v). Gran contra: consorcios PH estrictos contra humos/frituras."},{"k":"retiro","n":"Retiro","lbl":"Retiro","sn":73,"s_all":8,"s_caja":16,"s_tick":15,"s_tren":20,"s_4v":14,"alq":"$700k–$2.1M","cnt":3,"dens":12489,"alt_short":"Oficina Diurno","alt_score":84,"alt_color":"#0284c7","alt_cat":"OFICINA_DIURNO","macro":"Centro, Oficinas & Casco Histórico","polos":"Estación Retiro, Catalinas, Calle Arroyo, Reconquista","nota":"Convergencia ferroviaria 100% (los 2 trenes terminan acá). Pero el núcleo de Catalinas/Reconquista es 100% oficina lun–vie y vacío los findes."},{"k":"villa devoto","n":"Villa Devoto","lbl":"Devoto","sn":73,"s_all":14,"s_caja":14,"s_tick":17,"s_tren":14,"s_4v":14,"alq":"$1.4M–$2.5M","cnt":12,"dens":14511,"alt_short":"Cantina All-Day","alt_score":82,"alt_color":"#16a34a","alt_cat":"ALLDAY_PROPIO","macro":"Noroeste / Corredor Hurlingham","polos":"Plaza Arenales, Av. Beiró, San Martín, Tinogasta","nota":"San Martín directo desde Hurlingham (¡15 min!) y polo gastronómico con veredas llenas en Plaza Arenales y alto poder adquisitivo. Contra: muy lejos de San Fernando (Mitre Tigre) y alquileres subiendo."},{"k":"flores","n":"Flores","lbl":"Flores","sn":72,"s_all":13,"s_caja":17,"s_tick":15,"s_tren":12,"s_4v":15,"alq":"$1.2M–$2.6M","cnt":5,"dens":17411,"alt_short":"Al Paso Vol.","alt_score":87,"alt_color":"#dc2626","alt_cat":"AL_PASO_VOLUMEN","macro":"Oeste Comercial & Residencial","polos":"Av. Avellaneda (textil), Plaza Flores, Rivadavia, Flores Sur","nota":"Buenos DD con 4v/gas (Av. Eva Perón 3500 $1.3M, Alberdi 1898 $2.1M) y flujo brutal diurno. Contra: Av. Avellaneda muere de noche/domingo y queda lejos de ambos trenes directos."},{"k":"saavedra","n":"Saavedra","lbl":"Saavedra","sn":72,"s_all":13,"s_caja":16,"s_tick":15,"s_tren":13,"s_4v":15,"alq":"$1.0M–$2.0M","cnt":7,"dens":15088,"alt_short":"Cantina All-Day","alt_score":80,"alt_color":"#16a34a","alt_cat":"ALLDAY_PROPIO","macro":"Norte Premium & Polo","polos":"Parque Saavedra, García del Río, Paroissien/Estomba","nota":"Alquileres mucho más livianos que Belgrano/Palermo, casas bajas/lotes propios ideales para 4v (ej. Paroissien 4001) y boom familiar de fin de semana. Noche más tranquila entre semana."},{"k":"san cristobal","n":"San Cristóbal","lbl":"S. Crist.","sn":72,"s_all":11,"s_caja":18,"s_tick":15,"s_tren":14,"s_4v":14,"alq":"$870k–$1.7M","cnt":3,"dens":30663,"alt_short":"Dark Kitchen","alt_score":85,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Centro, Oficinas & Casco Histórico","polos":"Hosp. Ramos Mejía, Av. San Juan, Av. Jujuy, Independencia","nota":"Misma Comuna 3 (30.663 hab/km²) con alquileres bajísimos (ej. Sarandí 1300 $870k equipado). Muy poca vida nocturna de paseo, pero excelente densidad para cocinar y enviar."},{"k":"villa luro","n":"Villa Luro","lbl":"V. Luro","sn":72,"s_all":13,"s_caja":18,"s_tick":14,"s_tren":11,"s_4v":16,"alq":"$1.0M–$1.8M","cnt":3,"dens":13731,"alt_short":"Polo Barrial","alt_score":84,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Polo Emilio Castro, M. C. del Corro, Av. Rivadavia 10500","nota":"Excelentes locales grandes y económicos (ej. Rivadavia 10500 DD 200 m² doble 4v $1.5M; Corro 401 ex pizzería $1.5M). Contra: muy lejos de San Fernando (Mitre Tigre) y ticket menor al norte."},{"k":"paternal","n":"Paternal","lbl":"Paternal","sn":71,"s_all":10,"s_caja":17,"s_tick":13,"s_tren":15,"s_4v":16,"alq":"$1.0M–$2.2M","cnt":11,"dens":13768,"alt_short":"Dark Kitchen","alt_score":84,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Noroeste / Corredor Hurlingham","polos":"Av. San Martín, Warnes, Juan B. Justo, Camarones","nota":"Excelente acceso para Hurlingham (San Martín) y locales amplios baratos con gas (ej. Camarones 1500 con 4× AGC, Warnes 1191 DD). Poco paseo nocturno para salón."},{"k":"villa del parque","n":"Villa del Parque","lbl":"V.d.P.","sn":71,"s_all":12,"s_caja":16,"s_tick":15,"s_tren":14,"s_4v":14,"alq":"$1.1M–$2.0M","cnt":4,"dens":14511,"alt_short":"Polo Barrial","alt_score":81,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Noroeste / Corredor Hurlingham","polos":"Cuenca, Nogoyá, Estación San Martín","nota":"Tren San Martín directo desde Hurlingham, centro comercial muy activo en Cuenca y buen consumo barrial. Contra: noche moderada y viaje largo para socio de San Fernando."},{"k":"barracas","n":"Barracas","lbl":"Barracas","sn":69,"s_all":10,"s_caja":17,"s_tick":13,"s_tren":12,"s_4v":17,"alq":"$1.0M–$2.3M","cnt":1,"dens":10099,"alt_short":"Cocina B2B","alt_score":86,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Sur Tech, Turístico & Productivo","polos":"Av. Montes de Oca, Av. Regimiento de Patricios, Distrito Diseño","nota":"Locales ex-gastronómicos listos con 4v (ej. Montes de Oca 280 ex Deniro $2.3M) y galpones baratos. Contra: poca densidad de noche salvo Montes de Oca puntual y lejos de Mitre Tigre."},{"k":"parque chacabuco","n":"Parque Chacabuco","lbl":"P. Chac.","sn":69,"s_all":12,"s_caja":17,"s_tick":15,"s_tren":11,"s_4v":14,"alq":"$950k–$1.8M","cnt":0,"dens":17411,"alt_short":"Dark Kitchen","alt_score":79,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Oeste Comercial & Residencial","polos":"Parque Chacabuco, Av. Asamblea, Av. La Plata","nota":"Muy tranquilo, lindas tardes de verano cerca del parque y alquileres razonables, pero poco polo nocturno y lejos de ambos trenes."},{"k":"parque chas","n":"Parque Chas","lbl":"P. Chas","sn":69,"s_all":10,"s_caja":17,"s_tick":14,"s_tren":15,"s_4v":13,"alq":"$900k–$1.8M","cnt":2,"dens":13768,"alt_short":"Café s/4v","alt_score":74,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Anillo Intermedio Vivo 24/7","polos":"Av. Triunvirato 3900, Av. de los Incas, Combatientes","nota":"Muy poca calle comercial (casi todo sobre borde Triunvirato / Los Incas) y tráfico nocturno bajo en el laberinto interno."},{"k":"parque patricios","n":"Parque Patricios","lbl":"P. Patr.","sn":68,"s_all":10,"s_caja":17,"s_tick":13,"s_tren":12,"s_4v":16,"alq":"$950k–$2.5M","cnt":2,"dens":10099,"alt_short":"Oficina Diurno","alt_score":83,"alt_color":"#0284c7","alt_cat":"OFICINA_DIURNO","macro":"Sur Tech, Turístico & Productivo","polos":"Distrito Tecnológico, Av. Caseros, Uspallata, Parque de los Patricios","nota":"Polos corporativos (GCBA, bancos, tech), Subte H y buenas facilidades para 4v/obra. Contra: cae fuerte a la noche y fines de semana y tiene pocos residentes ABC1 para delivery nocturno."},{"k":"villa pueyrredon","n":"Villa Pueyrredón","lbl":"V. Pueyr.","sn":68,"s_all":11,"s_caja":17,"s_tick":14,"s_tren":12,"s_4v":14,"alq":"$1.1M–$1.8M","cnt":4,"dens":15088,"alt_short":"Polo Barrial","alt_score":78,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Noroeste / Corredor Hurlingham","polos":"Av. Mosconi, Av. Albarellos, Estación Pueyrredón","nota":"Buena caja y locales accesibles (ej. Mosconi 2331 DD $1.7M), pero ritmo tranquilo y poca vida nocturna espontánea."},{"k":"constitucion","n":"Constitución","lbl":"Const.","sn":67,"s_all":9,"s_caja":18,"s_tick":11,"s_tren":15,"s_4v":14,"alq":"$850k–$1.9M","cnt":3,"dens":12489,"alt_short":"Al Paso Vol.","alt_score":76,"alt_color":"#dc2626","alt_cat":"AL_PASO_VOLUMEN","macro":"Centro, Oficinas & Casco Histórico","polos":"Estación Constitución, Av. Caseros, Independencia","nota":"Alquileres bajos y locales grandes (ej. Constitución 1180 DD $1.2M, Independencia 1520), pero entorno inseguro de noche y ticket promedio bajo incompatible con smash/café de especialidad."},{"k":"agronomia","n":"Agronomía","lbl":"Agronomía","sn":66,"s_all":9,"s_caja":17,"s_tick":13,"s_tren":13,"s_4v":14,"alq":"$900k–$1.7M","cnt":2,"dens":13768,"alt_short":"Polo Barrial","alt_score":73,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Noroeste / Corredor Hurlingham","polos":"Campus FAUBA, Av. Beiró, Av. San Martín","nota":"Enorme espacio verde y público estudiantil de día (FAUBA), pero muy pocos locales comerciales habilitables y baja actividad nocturna."},{"k":"floresta","n":"Floresta","lbl":"Floresta","sn":66,"s_all":11,"s_caja":17,"s_tick":13,"s_tren":11,"s_4v":14,"alq":"$950k–$2.0M","cnt":2,"dens":13731,"alt_short":"Polo Barrial","alt_score":76,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Avellaneda Oeste, Rivadavia, Bahía Blanca","nota":"Más comercial textil/barrial que nocturno. Tiene opciones DD (Emilio Lamarca 590) pero poca afinidad logística con los socios."},{"k":"liniers","n":"Liniers","lbl":"Liniers","sn":65,"s_all":11,"s_caja":18,"s_tick":12,"s_tren":10,"s_4v":14,"alq":"$800k–$1.6M","cnt":2,"dens":10185,"alt_short":"Al Paso Vol.","alt_score":81,"alt_color":"#dc2626","alt_cat":"AL_PASO_VOLUMEN","macro":"Oeste Comercial & Residencial","polos":"Estación Liniers, Av. Rivadavia, Av. Emilio Castro Oeste","nota":"Flujo gigante de paso pero perfil masivo/económico (ticket bajo) y muy mala logística para San Fernando y Hurlingham."},{"k":"mataderos","n":"Mataderos","lbl":"Mataderos","sn":65,"s_all":11,"s_caja":18,"s_tick":13,"s_tren":8,"s_4v":15,"alq":"$800k–$1.5M","cnt":1,"dens":10185,"alt_short":"Polo Barrial","alt_score":77,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Feria de Mataderos, Av. Alberdi, Av. Eva Perón","nota":"Fuerte identidad barrial y locales enormes/baratos con facilidad para parrilla o 4v, pero completamente desconectado de San Martín y Mitre Tigre."},{"k":"villa gral. mitre","n":"Villa Gral. Mitre","lbl":"G. Mitre","sn":65,"s_all":10,"s_caja":17,"s_tick":14,"s_tren":11,"s_4v":13,"alq":"$950k–$1.7M","cnt":0,"dens":14511,"alt_short":"Dark Kitchen","alt_score":79,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Noroeste / Corredor Hurlingham","polos":"Av. Juan B. Justo, Av. Gaona, Donato Álvarez","nota":"Barrio residencial y de talleres con poca identidad nocturna o paseo peatonal, aunque bien ubicado geográficamente en el centro-oeste."},{"k":"villa santa rita","n":"Villa Santa Rita","lbl":"S. Rita","sn":65,"s_all":10,"s_caja":17,"s_tick":14,"s_tren":11,"s_4v":13,"alq":"$950k–$1.6M","cnt":0,"dens":14511,"alt_short":"Dark Kitchen","alt_score":77,"alt_color":"#7c3aed","alt_cat":"DARK_KITCHEN","macro":"Noroeste / Corredor Hurlingham","polos":"Av. Álvarez Jonte, Av. Nazca","nota":"Zona tranquila de consumo vecinal clásico sobre Jonte/Nazca; carece de polo gastronómico nocturno consolidado y queda lejos de Mitre Tigre."},{"k":"monte castro","n":"Monte Castro","lbl":"M. Castro","sn":64,"s_all":10,"s_caja":17,"s_tick":13,"s_tren":10,"s_4v":14,"alq":"$850k–$1.5M","cnt":0,"dens":13731,"alt_short":"Polo Barrial","alt_score":74,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Lope de Vega, Av. Álvarez Jonte","nota":"Centro comercial barrial activo sobre Jonte/Lope de Vega pero sin vida nocturna de polo ni acceso ferroviario directo."},{"k":"coghlan","n":"Coghlan","lbl":"Coghlan","sn":63,"s_all":10,"s_caja":14,"s_tick":16,"s_tren":12,"s_4v":11,"alq":"$1.1M–$2.0M","cnt":1,"dens":15088,"alt_short":"Café s/4v","alt_score":76,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Norte Premium & Polo","polos":"Estación Coghlan, Av. Monroe, Naón","nota":"Barrio residencial muy lindo y tranquilo pero de tráfico peatonal bajo y escasísima oferta de locales comerciales con 4v/gas."},{"k":"velez sarsfield","n":"Vélez Sársfield","lbl":"Vélez","sn":61,"s_all":9,"s_caja":17,"s_tick":12,"s_tren":9,"s_4v":14,"alq":"$800k–$1.5M","cnt":0,"dens":13731,"alt_short":"Polo Barrial","alt_score":70,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Rivadavia, Av. Carrasco, Parque Avellaneda Norte","nota":"Barrio residencial muy calmo, sin polo gastronómico nocturno ni conectividad directa para ninguno de los dos socios."},{"k":"la boca","n":"La Boca","lbl":"La Boca","sn":60,"s_all":9,"s_caja":17,"s_tick":11,"s_tren":9,"s_4v":14,"alq":"$800k–$1.8M","cnt":0,"dens":10099,"alt_short":"Cocina B2B","alt_score":68,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Sur Tech, Turístico & Productivo","polos":"Caminito, Vuelta de Rocha, Av. Almirante Brown","nota":"Solo turismo diurno concentrado en 4 cuadras; de noche y entre semana cae muchísimo el consumo local de ticket medio-alto."},{"k":"parque avellaneda","n":"Parque Avellaneda","lbl":"P. Avell.","sn":59,"s_all":8,"s_caja":18,"s_tick":11,"s_tren":8,"s_4v":14,"alq":"$750k–$1.4M","cnt":0,"dens":10185,"alt_short":"Polo Barrial","alt_score":67,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Olivera, Av. Directorio, Parque Avellaneda","nota":"Baja densidad poblacional, poca gastronomía nocturna y pésima conectividad ferroviaria para ambos socios."},{"k":"villa real","n":"Villa Real","lbl":"V. Real","sn":59,"s_all":8,"s_caja":17,"s_tick":12,"s_tren":9,"s_4v":13,"alq":"$750k–$1.3M","cnt":0,"dens":13731,"alt_short":"Polo Barrial","alt_score":65,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Beiró Oeste, Gral. Paz","nota":"El barrio más chico de CABA (1,33 km²) junto a Coghlan; casi sin corredores comerciales ni flujo nocturno."},{"k":"nueva pompeya","n":"Nueva Pompeya","lbl":"Pompeya","sn":58,"s_all":7,"s_caja":18,"s_tick":10,"s_tren":8,"s_4v":15,"alq":"$700k–$1.4M","cnt":0,"dens":10099,"alt_short":"Al Paso Vol.","alt_score":73,"alt_color":"#dc2626","alt_cat":"AL_PASO_VOLUMEN","macro":"Sur Tech, Turístico & Productivo","polos":"Av. Sáenz, Av. Roca, industrial sur","nota":"Bajo ticket residencial, cero polo nocturno afin a nuestra idea y muy desconectado de los socios."},{"k":"puerto madero","n":"Puerto Madero","lbl":"P. Madero","sn":58,"s_all":14,"s_caja":2,"s_tick":19,"s_tren":15,"s_4v":8,"alq":"USD 4.000–12.000+","cnt":0,"dens":12489,"alt_short":"Café s/4v","alt_score":60,"alt_color":"#d97706","alt_cat":"CAFE_SIN_4V","macro":"Centro, Oficinas & Casco Histórico","polos":"Diques 1–4, Olga Cossettini, Juana Manso","nota":"Totalmente fuera de la caja de $8.51M (alquileres en USD altos + expensas y obra obligatoria de primer nivel)."},{"k":"versalles","n":"Versalles","lbl":"Versalles","sn":58,"s_all":8,"s_caja":17,"s_tick":12,"s_tren":8,"s_4v":13,"alq":"$750k–$1.3M","cnt":0,"dens":13731,"alt_short":"Polo Barrial","alt_score":66,"alt_color":"#0f766e","alt_cat":"POLO_BARRIAL","macro":"Oeste Comercial & Residencial","polos":"Av. Juan B. Justo Oeste, Lope de Vega, Plaza Banff","nota":"Barrio jardín muy chico (1,4 km²) y de bajísimo tránsito peatonal; muy difícil sostener 50–60 tickets diarios."},{"k":"villa lugano","n":"Villa Lugano","lbl":"Lugano","sn":56,"s_all":7,"s_caja":18,"s_tick":10,"s_tren":6,"s_4v":15,"alq":"$650k–$1.4M","cnt":0,"dens":9083,"alt_short":"Cocina B2B","alt_score":71,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Sur Tech, Turístico & Productivo","polos":"Av. Roca, Av. Riestra, Parque de la Ciudad, Autopista Dellepiane","nota":"Baja accesibilidad desde Hurlingham y San Fernando, ticket bajo y sin vida nocturna de paseo acorde al concepto."},{"k":"villa soldati","n":"Villa Soldati","lbl":"Soldati","sn":53,"s_all":5,"s_caja":19,"s_tick":8,"s_tren":6,"s_4v":15,"alq":"$600k–$1.3M","cnt":0,"dens":9083,"alt_short":"Cocina B2B","alt_score":69,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Sur Tech, Turístico & Productivo","polos":"Parque Roca, Villa Olímpica, Av. Roca","nota":"La menor densidad de CABA (Comuna 8: 9.083 hab/km²), bajo poder adquisitivo comercial y desconexión total de trenes norte/oeste."},{"k":"villa riachuelo","n":"Villa Riachuelo","lbl":"Riach.","sn":52,"s_all":5,"s_caja":19,"s_tick":8,"s_tren":5,"s_4v":15,"alq":"$600k–$1.2M","cnt":0,"dens":9083,"alt_short":"Cocina B2B","alt_score":67,"alt_color":"#475569","alt_cat":"COCINA_CENTRAL_B2B","macro":"Sur Tech, Turístico & Productivo","polos":"Autódromo, Gral. Paz Sur, Av. Roca","nota":"Zona industrial/autódromo de bajísima densidad peatonal nocturna; no aplica para un local minorista all-day."}],"models":{"ALLDAY_PROPIO":{"short":"Cantina All-Day","label":"Cantina All-Day + Noche","emoji":"🍔","color":"#16a34a","capex":"$4.1M–$4.6M + entrada","req_4v":"Sí (gas + 4v)","verano":"Media-Alta (noche + delivery)","be":"44–62 tickets/día","desc":"Nuestro plan base: 4 franjas (café/lunch/pizza/smash), salón o híbrido con delivery nocturno. Necesita gas + tiraje 4v y demanda 7 días."},"DARK_KITCHEN":{"short":"Dark Kitchen","label":"Dark Kitchen Multi-Marca","emoji":"🛵","color":"#7c3aed","capex":"$2.5M–$3.8M + entrada","req_4v":"Sí (4v económico interno)","verano":"Alta (delivery nocturno)","be":"32–45 pedidos/día","desc":"Solo delivery/retiro (1.5.3, exento baño PcD ≤60 m²). Operás 2–3 marcas virtuales (smash, empanadas/pizza, milanesas/bowls) atacando 28k–30k hab/km²."},"CAFE_SIN_4V":{"short":"Café s/4v","label":"Café Especialidad / Focaccería","emoji":"🥐","color":"#d97706","capex":"$3.5M–$5.5M + entrada","req_4v":"No (horno eléctrico/convección)","verano":"Alta (frío/brunch/tarde)","be":"48–70 tickets/día","desc":"Sin fritura pesada ni humo: evita el cuello de botella de 4 vientos y consorcios PH. Ideal en barrios premium o veredas lindas con ticket alto."},"OFICINA_DIURNO":{"short":"Oficina Diurno","label":"Grab-&-Go + Viandas Lun–Vie","emoji":"☕","color":"#0284c7","capex":"$2.8M–$4.2M + entrada","req_4v":"Opcional (muchos ya lo traen)","verano":"Baja (cierre/guardia enero)","be":"45–65 tickets L–V","desc":"1 solo turno (07:30–16:30), 2 socios sin personal extra a la noche. Aprovecha alquileres baratos con 4v+gas ya instalados en polos de oficina."},"AL_PASO_VOLUMEN":{"short":"Al Paso Vol.","label":"Despacho Al Paso / Volumen","emoji":"⚡","color":"#dc2626","capex":"$2.6M–$4.0M + entrada","req_4v":"Deseable (o pre-cocido/horno)","verano":"Media-Alta (flujo diario)","be":"80–120 tickets chicos/día","desc":"Rotación rápida en nodos de trasbordo o mayoristas: empanadas, sánguches, café y menú express en ventana a la calle. Cero mesas, costo salarial mínimo."},"POLO_BARRIAL":{"short":"Polo Barrial","label":"Rotisería / Pizzería Familiar","emoji":"🍕","color":"#0f766e","capex":"$3.2M–$4.8M + entrada","req_4v":"Sí (lotes/esquinas fáciles)","verano":"Alta (delivery + mostrador)","be":"38–52 tickets/día","desc":"Clientela de cercanía fiel, locales más grandes por $1.0M–$1.8M y poca fricción PH. Clásicos que no pasan de moda: pizza al corte, milanesa, pastas, burger."},"COCINA_CENTRAL_B2B":{"short":"Cocina B2B","label":"Cocina Central / Viandas B2B","emoji":"🏭","color":"#475569","capex":"$2.8M–$4.5M + entrada","req_4v":"Sí (naves/galpones baratos)","verano":"Estable (contratos B2B/obras)","be":"60–100 viandas/día o 2–3 cuentas","desc":"Apalanca tu experiencia real en cantina escolar + compras Makro. Galpón o local amplio sin vidriera cara: viandas corporativas, escuelas, eventos o catering."}},"timeline":[{"t":"Habilitación previa (AGC)","d":"Rotisería anterior · el contrato nuevo exige habilitación a nombre del titular"},{"t":"Gas activo + 4 vientos","d":"Verificar campana y conducto · 4v opcional"},{"t":"Campana + motor","d":"$700.000 opcionales · garantía propietaria o Finaer"}]};
+const byKey = Object.fromEntries(DATA.bars.map(b => [b.k, b]));
+const state = { selected: "villa crespo", tab: "panel", expanded: false, pinned: false };
+function post(type, payload) {
+  try { if (window.SpatialBridge && window.SpatialBridge.postEvent) window.SpatialBridge.postEvent(JSON.stringify(Object.assign({ type }, payload || {}))); } catch (e) {}
+}
+function scoreColor(v) { return v >= 82 ? "#15803d" : v >= 75 ? "#22c55e" : v >= 68 ? "#eab308" : v >= 60 ? "#f97316" : "#94a3b8"; }
+function applyDwellState() {
+  document.body.classList.toggle("detail-expanded", Boolean(state.expanded));
+}
+window.setDwellExpanded = function(expanded, pinned) {
+  state.expanded = Boolean(expanded);
+  if (typeof pinned === "boolean") state.pinned = pinned;
+  applyDwellState();
+};
+window.getDwellExpanded = function() {
+  return Boolean(state.expanded);
+};
+function chipUpdate() {
+  const b = byKey[state.selected]; if (!b) return;
+  const col = scoreColor(b.sn);
+  const chip = document.getElementById("chip");
+  chip.textContent = `${b.n} · ${b.sn}/100`;
+  chip.style.borderColor = col;
+  chip.style.background = "rgba(15,118,110,.28)";
+  const rScore = document.getElementById("rest-score");
+  if (rScore) { rScore.innerHTML = `${b.sn}<small>/100</small>`; rScore.style.color = col; }
+  const rBarrio = document.getElementById("rest-barrio");
+  if (rBarrio) rBarrio.textContent = b.n;
+  const rSub = document.getElementById("rest-sub");
+  if (rSub) rSub.textContent = `${b.cnt} locales · ${b.alq}`;
+}
+window.setSelectedBarrio = function(key) {
+  key = String(key || "").toLowerCase();
+  if (!byKey[key]) return;
+  if (state.selected === key) { render(); return; }
+  state.selected = key; chipUpdate(); render();
+  post("selection_synced", { key });
+};
+function chooseBarrio(key) {
+  if (!byKey[key] || state.selected === key) return;
+  state.selected = key; chipUpdate(); render();
+  post("select_barrio", { key });
+}
+function renderPanel() {
+  const b = byKey[state.selected];
+  const vals = [
+    ["Nuestra idea", b.sn, 100], ["Noche / verano", b.s_all, 20], ["Caja", b.s_caja, 20],
+    ["Trenes", b.s_tren, 20], ["4 vientos", b.s_4v, 20]
+  ];
+  const chosen = DATA.bars.slice(0, 6);
+  if (!chosen.some(x => x.k === state.selected)) chosen[5] = b;
+  const html = `
+    <div class="card">
+      <h2>Historial del local · CdP 3756</h2>
+      <div class="tl">${DATA.timeline.map(x => `<div class="tl-item"><div class="tl-bar"></div><div><b>${x.t}</b><span>${x.d}</span></div></div>`).join("")}</div>
+    </div>
+    <div class="card">
+      <h2>Señales del barrio</h2>
+      <div class="scores">${vals.map(([n, v, m]) => `<div class="score"><span>${n}<b>${v}/${m}</b></span><div class="bar"><i style="width:${Math.min(100, v / m * 100)}%;background:${scoreColor(v / m * 100)}"></i></div></div>`).join("")}</div>
+    </div>
+    <div class="card">
+      <h2>Top barrios · comparar</h2>
+      <div class="cmp">${chosen.map(x => `<div class="cmp-row ${x.k === state.selected ? "sel" : ""}" data-k="${x.k}"><span>${x.k === state.selected ? "▸ " : ""}${x.n}</span><b>${x.sn}/100 · ${x.cnt} loc.</b></div>`).join("")}</div>
+    </div>`;
+  const el = document.getElementById("view-panel");
+  el.innerHTML = html;
+  el.querySelectorAll(".cmp-row").forEach(r => r.addEventListener("click", () => chooseBarrio(r.dataset.k)));
+}
+function renderCompare() {
+  const rows = DATA.bars.slice(0, 12);
+  const el = document.getElementById("view-compare");
+  el.innerHTML = `<div class="card"><h2>Comparador · top 12</h2>
+    <div class="table">
+      <div class="th">Barrio</div><div class="th">Nuestra</div><div class="th">Noc</div><div class="th">Caja</div><div class="th">Tren</div><div class="th">4v</div>
+      ${rows.map(b => `<div class="td name" data-k="${b.k}" style="${b.k === state.selected ? "outline:1px solid #5eead4" : ""}">${b.n}</div>
+        <div class="td" style="color:${scoreColor(b.sn)};font-weight:800">${b.sn}</div><div class="td">${b.s_all}</div><div class="td">${b.s_caja}</div><div class="td">${b.s_tren}</div><div class="td">${b.s_4v}</div>`).join("")}
+    </div></div>
+    <div class="card"><h2>Alquiler y mejor alternativa</h2><div class="cmp">${rows.map(b => `<div class="cmp-row ${b.k === state.selected ? "sel" : ""}" data-k="${b.k}"><span>${b.n} <span class="muted">· ${b.alq}</span></span><b>${b.alt_short} · ${b.alt_score}</b></div>`).join("")}</div></div>`;
+  el.querySelectorAll("[data-k]").forEach(r => r.addEventListener("click", () => chooseBarrio(r.dataset.k)));
+}
+function renderModels() {
+  const el = document.getElementById("view-models");
+  const entries = Object.entries(DATA.models);
+  el.innerHTML = entries.map(([k, m]) => {
+    const winners = DATA.bars.filter(b => b.alt_cat === k).sort((a, b) => b.alt_score - a.alt_score);
+    return `<div class="card model-card" style="--c:${m.color || "#94a3b8"}">
+      <h3><em style="background:${m.color || "#475569"}">${m.short || k}</em> ${m.label || ""}</h3>
+      <p>${m.desc || ""}</p>
+      <div class="model-meta"><b>CAPEX:</b> ${m.capex || "—"} · <b>4v:</b> ${m.req_4v || "—"} · <b>BE:</b> ${m.be || "—"}</div>
+      <div class="model-meta" style="margin-top:3px"><b>Barrios ganadores (${winners.length}):</b> ${winners.slice(0, 8).map(b => `${b.n} (${b.alt_score})`).join(", ")}${winners.length > 8 ? "…" : ""}</div>
+    </div>`;
+  }).join("");
+}
+function render() {
+  if (state.tab === "panel") renderPanel();
+  else if (state.tab === "compare") renderCompare();
+  else renderModels();
+}
+document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+  btn.classList.add("active");
+  state.tab = btn.dataset.tab;
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.getElementById("view-" + state.tab).classList.add("active");
+  render();
+}));
+document.getElementById("rest-view").addEventListener("click", () => {
+  window.setDwellExpanded(true, true);
+  post("detail_toggled", { expanded: true, pinned: true });
+});
+document.getElementById("collapse-btn").addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  window.setDwellExpanded(false, false);
+  post("detail_toggled", { expanded: false, pinned: false });
+});
+applyDwellState(); chipUpdate(); render();
+post("web_ready", {});
+</script>
+</body>
+</html>

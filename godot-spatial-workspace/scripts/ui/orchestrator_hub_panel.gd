@@ -57,6 +57,14 @@ func _ready() -> void:
 	_refresh_timer.timeout.connect(_refresh_status)
 	add_child(_refresh_timer)
 	call_deferred("_refresh_status")
+	call_deferred("_seed_startup_log")
+
+
+func _seed_startup_log() -> void:
+	_append_log("GPT Live: listo (conecta desde Voz o el Orbe)")
+	_append_log("Sensor Lab: cámaras L+R, profundidad NPU y manos")
+	_append_log("Revolver 429: failover automático con tope diario")
+	_append_log("Scene Graph: registro 3D + barras unificadas activos")
 
 
 func bind_services(revolver: Object, bridge: Node, mcp_registry: Node3D, coordinator: Node) -> void:
@@ -130,9 +138,9 @@ func _on_run_showcase_pressed() -> void:
 	var coord := _resolve_coordinator()
 	if coord != null and coord.has_method("run_orchestrator_full_demo"):
 		coord.call("run_orchestrator_full_demo")
-		_append_log("[color=#22d3ee][b]Demo completa iniciada:[/b] Providers + Revolver 429 + Orca/OpenCode/T3Code + MCP Artifacts + Room Twin.[/color]")
+		_append_log("Demo iniciada")
 	else:
-		_append_log("[color=#f87171]Coordinator no encontrado para la demo completa.[/color]")
+		_append_log("Demo no disponible")
 
 
 func _on_voice_demo_pressed() -> void:
@@ -147,14 +155,14 @@ func _on_voice_demo_pressed() -> void:
 	var coord := _resolve_coordinator()
 	if coord != null and coord.has_method("trigger_voice_demo_command"):
 		coord.call("trigger_voice_demo_command", utterance)
-	_append_log("[color=#67e8f9]🎙️ Voz Realtime:[/color] \"%s\"" % utterance)
+	_append_log("Voz: \"%s\"" % utterance)
 
 
 func _set_provider_mode(mode: String, label: String) -> void:
 	if _revolver == null:
 		return
 	_revolver.call("set_routing_mode", mode)
-	_append_log("[color=#38bdf8]Provider activo -> %s[/color]" % label)
+	_append_log("Proveedor: %s" % label)
 	_refresh_status()
 
 
@@ -162,7 +170,7 @@ func _on_sim_429_pressed() -> void:
 	if _revolver == null:
 		return
 	var next_slot: Dictionary = _revolver.call("simulate_rate_limit_failover")
-	_append_log("[color=#fbbf24]⚡ 429 simulado -> Revolver rotó a %s[/color]" % String(next_slot.get("display", "")))
+	_append_log("429 -> %s" % String(next_slot.get("display", "")))
 	_refresh_status()
 
 
@@ -173,7 +181,7 @@ func _on_cycle_budget_pressed() -> void:
 	var cap: float = BUDGET_PRESETS[_budget_idx]
 	_revolver.call("set_budget_cap", cap, true)
 	_btn_cycle_budget.text = "Tope: $%.2f" % cap
-	_append_log("[color=#34d399]💰 Budget cap actualizado -> $%.2f USD (Hard Cap ON)[/color]" % cap)
+	_append_log("Tope: $%.2f" % cap)
 	_refresh_status()
 
 
@@ -181,7 +189,7 @@ func _set_agent_backend(backend: String) -> void:
 	if _bridge == null:
 		return
 	_bridge.call("set_preferred_backend", backend)
-	_append_log("[color=#c084fc]Agent Backend -> %s[/color]" % backend.to_upper())
+	_append_log("Agente: %s" % backend.to_upper())
 	_refresh_status()
 
 
@@ -189,7 +197,7 @@ func _dispatch_expert(role: String, prompt: String) -> void:
 	if _bridge == null:
 		return
 	var task: Dictionary = _bridge.call("dispatch_expert_task", "auto", role, prompt, _revolver)
-	_append_log("[color=#38bdf8]Despachado %s -> %s (%s)[/color]" % [
+	_append_log("%s -> %s (%s)" % [
 		role,
 		String(task.get("backend_name", "Agent")),
 		String(task.get("model", "")),
@@ -204,9 +212,9 @@ func _spawn_mcp(app_id: String) -> void:
 	if app_id == "mcp.cost_telemetry.hud" and _revolver != null:
 		var cs: Dictionary = _revolver.call("get_cost_summary")
 		payload = {
-			"title": "Cost & Revolver Telemetry",
-			"subtitle": "%s · Failovers=%d" % [String(cs.get("active_model", "")), int(cs.get("failover_count", 0))],
-			"body": "Gasto real: $%.4f / $%.2f\nAhorro Free Tier: $%.4f\nRequests: %d" % [
+			"title": "Costos",
+			"subtitle": "%s, %d fallos" % [String(cs.get("active_model", "")), int(cs.get("failover_count", 0))],
+			"body": "Gasto: $%.4f / $%.2f\nAhorro: $%.4f\nRequests: %d" % [
 				float(cs.get("session_spent_usd", 0.0)),
 				float(cs.get("daily_budget_usd", 1.0)),
 				float(cs.get("estimated_saved_usd", 0.0)),
@@ -216,9 +224,9 @@ func _spawn_mcp(app_id: String) -> void:
 		}
 	elif app_id == "mcp.terminal.task_runner":
 		payload = {
-			"title": "Agent Ops Task Pod",
-			"subtitle": "Orca · OpenCode · T3Code",
-			"body": "Pipeline saludable\nGodot 4.7 Demo listo para ejecutar",
+			"title": "Tareas",
+			"subtitle": "Orca, OpenCode, T3Code",
+			"body": "Listo",
 		}
 	_mcp_registry.call("populate_artifact", app_id, payload)
 	_refresh_status()
@@ -228,12 +236,12 @@ func _on_mcp_clear_pressed() -> void:
 	if _mcp_registry == null:
 		return
 	_mcp_registry.call("clear_artifacts")
-	_append_log("[color=#fb7185]Spatial Artifacts 3D limpiados.[/color]")
+	_append_log("3D limpio")
 	_refresh_status()
 
 
 func _on_revolver_rotated(from_id: String, to_id: String, reason: String) -> void:
-	_append_log("[color=#fbbf24]🔄 Revolver:[/color] %s (%s -> %s)" % [reason, from_id, to_id])
+	_append_log("Revolver: %s (%s -> %s)" % [reason, from_id, to_id])
 	_refresh_status()
 
 
@@ -242,11 +250,11 @@ func _on_cost_updated(_summary: Dictionary) -> void:
 
 
 func _on_budget_alert(level: String, spent_usd: float, cap_usd: float) -> void:
-	_append_log("[color=#f87171]🚨 Alerta Budget %s: $%.4f / $%.2f[/color]" % [level, spent_usd, cap_usd])
+	_append_log("Alerta %s: $%.4f / $%.2f" % [level, spent_usd, cap_usd])
 
 
 func _on_task_queued(task: Dictionary) -> void:
-	_append_log("[color=#94a3b8]⏳ Cola:[/color] %s (%s)" % [String(task.get("backend_name", "")), String(task.get("role", ""))])
+	_append_log("Cola: %s (%s)" % [String(task.get("backend_name", "")), String(task.get("role", ""))])
 	_refresh_status()
 
 
@@ -255,7 +263,7 @@ func _on_task_progress(_id: String, pct: float, stage: String, slot_display: Str
 
 
 func _on_task_completed(task: Dictionary) -> void:
-	_append_log("[color=#34d399]✅ %s completado[/color] (%s · %d artifacts)" % [
+	_append_log("%s listo (%s, %d)" % [
 		String(task.get("backend_name", "")),
 		String(task.get("model", "")),
 		(task.get("artifacts", []) as Array).size(),
@@ -264,7 +272,7 @@ func _on_task_completed(task: Dictionary) -> void:
 
 
 func _on_artifact_spawned(artifact: Dictionary) -> void:
-	_append_log("[color=#f472b6]✨ Artifact 3D:[/color] %s" % String(artifact.get("title", "")))
+	_append_log("3D: %s" % String(artifact.get("title", "")))
 	_refresh_status()
 
 
@@ -278,7 +286,7 @@ func _on_live_toggle_pressed() -> void:
 	var next_live: bool = not bool(_bridge.call("is_live_mode"))
 	_bridge.call("set_live_mode", next_live)
 	_bridge.call("save_api_config", {})
-	_append_log("[color=#38bdf8]Modo Orquestador -> %s[/color]" % ("API LIVE" if next_live else "DEMO LOCAL"))
+	_append_log("Modo: %s" % ("API" if next_live else "Demo"))
 	_refresh_status()
 
 
@@ -286,7 +294,7 @@ func _on_check_apis_pressed() -> void:
 	if _bridge == null:
 		return
 	_bridge.call("check_backend_health", "all")
-	_append_log("[color=#94a3b8]Verificando salud de OpenCode / T3Code / Orca...[/color]")
+	_append_log("Verificando APIs")
 
 
 func _on_fetch_files_pressed() -> void:
@@ -296,23 +304,22 @@ func _on_fetch_files_pressed() -> void:
 		if _bridge != null:
 			backend_str = String(_bridge.call("get_preferred_backend"))
 		coord.call("open_provider_file_viewer", backend_str)
-		_append_log("[color=#67e8f9]📂 Solicitando archivos de %s al Visor 3D...[/color]" % backend_str.to_upper())
+		_append_log("Archivos: %s" % backend_str.to_upper())
 
 
-func _on_backend_health_updated(backend: String, online: bool, status_text: String) -> void:
-	var color_hex: String = "#34d399" if online else "#fbbf24"
-	_append_log("[color=%s]🔌 %s:[/color] %s" % [color_hex, backend.to_upper(), status_text])
+func _on_backend_health_updated(backend: String, _online: bool, status_text: String) -> void:
+	_append_log("%s: %s" % [backend.to_upper(), status_text])
 
 
 func _on_provider_files_received(backend: String, files: Array) -> void:
-	_append_log("[color=#a78bfa]📄 %s:[/color] %d archivos cargados en Visor" % [backend.to_upper(), files.size()])
+	_append_log("%s: %d archivos" % [backend.to_upper(), files.size()])
 
 
 func _refresh_status() -> void:
 	if _revolver != null:
 		var cs: Dictionary = _revolver.call("get_cost_summary")
 		var mode := String(cs.get("routing_mode", "free_revolver"))
-		_revolver_status_label.text = "Slot activo: %s | Gasto: $%.4f / $%.2f | Ahorro Free: $%.4f | Failovers: %d" % [
+		_revolver_status_label.text = "Slot: %s, $%.4f / $%.2f, ahorro $%.4f, fallos %d" % [
 			String(cs.get("active_display", "--")),
 			float(cs.get("session_spent_usd", 0.0)),
 			float(cs.get("daily_budget_usd", 1.0)),
@@ -337,23 +344,41 @@ func _refresh_status() -> void:
 		_highlight_selected(_btn_agent_opencode, backend_str == "OPENCODE")
 		_highlight_selected(_btn_agent_t3code, backend_str == "T3CODE")
 		if _btn_live_toggle != null:
-			_btn_live_toggle.text = "Modo: API LIVE" if is_live else "Modo: Demo"
+			_btn_live_toggle.text = "Modo: API" if is_live else "Modo: Demo"
 			_highlight_selected(_btn_live_toggle, is_live)
 
 	var artifacts_count := 0
 	if _mcp_registry != null:
 		artifacts_count = int(_mcp_registry.call("get_artifacts_count"))
 
-	_summary_label.text = "Backend: %s · Tareas activas: %d · Spatial Artifacts 3D: %d" % [
+	var visible_windows := 0
+	var scene_objects := 0
+	var coord := _resolve_coordinator()
+	if coord != null:
+		if coord.has_method("_xr_layout_panels"):
+			var pmap_var: Variant = coord.call("_xr_layout_panels")
+			if pmap_var is Dictionary:
+				for p_node in (pmap_var as Dictionary).values():
+					if p_node is Node3D and is_instance_valid(p_node as Node3D) and (p_node as Node3D).visible:
+						visible_windows += 1
+		if coord.has_method("get_scene_registry"):
+			var reg_var: Variant = coord.call("get_scene_registry")
+			if reg_var != null and reg_var.has_method("list_objects"):
+				scene_objects = (reg_var.call("list_objects", false) as Array).size()
+
+	_summary_label.text = "FPS %d. %s. Ventanas: %d. Objetos: %d. MCP: %d. Tareas: %d" % [
+		int(Engine.get_frames_per_second()),
 		backend_str,
-		active_tasks,
+		visible_windows,
+		scene_objects,
 		artifacts_count,
+		active_tasks,
 	]
 
 
 func _highlight_selected(btn: Button, selected: bool) -> void:
 	if btn != null:
-		btn.modulate = Color(0.55, 1.0, 0.92, 1.0) if selected else Color(0.82, 0.85, 0.95, 1.0)
+		btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if selected else Color(0.68, 0.71, 0.76, 1.0)
 
 
 func _resolve_coordinator() -> Node:

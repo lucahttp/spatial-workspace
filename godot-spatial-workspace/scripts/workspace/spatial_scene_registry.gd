@@ -158,6 +158,10 @@ func list_objects(only_visible: bool = false) -> Array[Dictionary]:
 	return out
 
 
+func get_all_objects() -> Array[Dictionary]:
+	return list_objects(false)
+
+
 func set_focused(id: String) -> void:
 	_focused_id = id
 

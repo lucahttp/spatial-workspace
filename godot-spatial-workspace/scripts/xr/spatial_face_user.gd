@@ -81,6 +81,8 @@ static func smooth_yaw(node: Node3D, cam: Camera3D, delta: float, speed: float =
 static func keep_in_view(node: Node3D, cam: Camera3D, delta: float, timer: float, enabled: bool) -> float:
 	if node == null or cam == null or not enabled:
 		return 0.0
+	if not bool(node.get_meta("face_orbit", false)):
+		return 0.0
 	if is_suspended(node):
 		return 0.0
 

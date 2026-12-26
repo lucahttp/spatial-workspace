@@ -1,0 +1,14 @@
+{
+  "name": "pico-agentic-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency PICO 4 Ultra agentic testing CLI & MCP server (metavr/agentic-tools recreation).",
+  "bin": {
+    "picovr": "./cli.mjs",
+    "picovr-mcp": "./mcp-server.mjs"
+  },
+  "scripts": {
+    "test": "node --test test_pico_tools.mjs"
+  }
+}

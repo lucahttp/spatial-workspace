@@ -1,5 +1,5 @@
 class_name SpatialVolume3D
-extends Node3D
+extends "res://scripts/ui/spatial_volume_root.gd"
 
 signal close_requested()
 signal drag_ended()
@@ -14,6 +14,7 @@ const VisionOSMotionScript := preload("res://scripts/ui/visionos_motion.gd")
 const SpatialViewportBridgeScript := preload("res://scripts/ui/spatial_viewport_bridge.gd")
 const FaceUserScript := preload("res://scripts/xr/spatial_face_user.gd")
 const ManipulationMathScript := preload("res://scripts/ui/spatial_manipulation_math.gd")
+const HoverStateScript := preload("res://scripts/ui/spatial_hover_state.gd")
 
 const GRAB_COLLISION_LAYER := 2
 const ROOM_COLLISION_MASK := 0x0001
@@ -42,6 +43,23 @@ const PD_SPRING_MAX_ACCEL := 45.0
 const PD_TETHER_MAX_M := 0.65
 const ROOM_COLLISION_MARGIN := 0.012
 
+# Momentum Poke + hover feedback (PICO emulator / OS 6 interaction insights).
+const POKE_HOVER_MARGIN_M := 0.065
+const POKE_CONTACT_SPEED_MIN := 0.05
+const POKE_PUSH_GAIN := 1.0
+const POKE_DAMPING := 2.0
+const POKE_BRAKE_DAMPING := 12.0
+const POKE_BLEND_TAU_SEC := 0.06
+const MOMENTUM_MAX_SPEED := 6.0
+const MOMENTUM_STOP_SPEED := 0.05
+const HOVER_FADE_IN_SEC := 0.07
+const HOVER_FADE_OUT_SEC := 0.14
+# PICO OS 6 momentum poke details: accumulate while touching, inject on release.
+const POKE_TRAVEL_THRESHOLD_M := 0.02
+const POKE_FOLLOW_FRACTION := 0.25
+const POKE_REST_DECAY := 8.0
+const POKE_SWIPE_RESUME_SPEED := 0.16
+
 @export var volume_id := ""
 @export var volume_title := "Volumen 3D"
 @export var volume_bounds := Vector3(0.55, 0.42, 0.55)
@@ -49,7 +67,7 @@ const ROOM_COLLISION_MARGIN := 0.012
 @export var turntable_enabled := false
 @export var turntable_speed_deg := 18.0
 @export var show_bounds_always := false
-@export var accent_color: Color = Color(0.28, 0.82, 1.0)
+@export var accent_color: Color = Color(0.86, 0.90, 0.96, 1.0)
 @export var auto_face_user := true
 
 var _content_pivot: Node3D
@@ -62,9 +80,27 @@ var _ornament_viewport: SubViewport
 var _ornament_surface: MeshInstance3D
 var _ornament_collider: Area3D
 var _ornament_bridge: Node3D
+var _grab_bar_root: Node3D
+var _grab_bar_mesh: MeshInstance3D
+var _grab_bar_mat: StandardMaterial3D
+var _grab_bar_area: Area3D
+var _grab_bar_hovered := false
+var _close_orb_mesh: MeshInstance3D
+var _close_orb_mat: StandardMaterial3D
+var _close_orb_area: Area3D
+var _close_orb_hovered := false
+var _close_consumed: Array[bool] = [false, false]
 
-const PINCH_DRAG_THRESHOLD := 0.022
-const SINGLE_DRAG_DEADZONE_M := 0.012
+const PINCH_DRAG_THRESHOLD := 0.045
+const DIRECT_PINCH_DRAG_THRESHOLD := 0.020
+const SINGLE_DRAG_DEADZONE_M := 0.024
+const GRAB_BAR_WIDTH := 0.24
+const GRAB_BAR_GLASS_IDLE := Color(0.9490, 0.9412, 0.9608, 0.56)
+const GRAB_BAR_GLASS_HOVER := Color(0.9490, 0.9412, 0.9608, 0.90)
+const GRAB_BAR_GLASS_DRAG := Color(0.9412, 0.9412, 0.9412, 1.0)
+const CLOSE_ORB_GLASS_IDLE := Color(0.1490, 0.1333, 0.1647, 0.86)
+const CLOSE_ORB_GLASS_HOVER := Color(1.0, 0.1882, 0.2824, 0.96)
+const VOLUME_BASE_GLASS := Color(0.0902, 0.0745, 0.1137, 0.90) # SURFACE_CARD @ 0.90
 
 var _xr_manager: XRManagerScript
 var _dragging := false
@@ -78,6 +114,8 @@ var _pending_pinch_start := Vector3.ZERO
 var _pending_pinch_hit := Vector3.ZERO
 var _pending_pinch_direct := false
 var _pending_pinch_depth := 0.0
+var _direct_grab_start_hand_yaw: float = 0.0
+var _direct_grab_start_vol_yaw: float = 0.0
 var _single_drag_unlocked := false
 var _single_drag_start_point := Vector3.ZERO
 var _grab_mode := "move"
@@ -105,6 +143,7 @@ var _bimanual_start_rotation := 0.0
 var _bimanual_mid_offset := Vector3.ZERO
 var _bimanual_scale_unlocked := false
 var _bimanual_rot_unlocked := false
+var _bimanual_rebaseline_needed := false
 var _face_orbit_timer := 0.0
 var _depth := {}
 var _offset := {}
@@ -127,6 +166,32 @@ var _arcball_has_prev := false
 var _force_pull_tween: Tween = null
 var _tabletop_preview_mesh: MeshInstance3D = null
 
+# Hover feedback (body hover in addition to the ornament bar).
+var _body_hovered := false
+var _hover_mix := 0.0
+var _focus_alpha := 1.0
+var _plate_mat: StandardMaterial3D = null
+var _rim_mat: StandardMaterial3D = null
+var _rim_inst: MeshInstance3D = null
+var _hover_state = HoverStateScript.new()
+
+# Momentum Poke state: finger flick spin with inertia.
+var _momentum_angular := Vector3.ZERO
+var _poke_prev_tip: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _poke_has_prev: Array[bool] = [false, false]
+var _poke_prev_time: Array[float] = [0.0, 0.0]
+var _poke_contact_active := false
+var _poke_contact_hand := -1
+var _poke_accum_omega := Vector3.ZERO
+var _poke_braking := false
+var _poke_travel_m := 0.0
+var _poke_sensitivity := 1.0
+var _poke_damping := POKE_DAMPING
+var _poke_max_speed := MOMENTUM_MAX_SPEED
+var _interaction_profile := "balanced"
+var _arcball_sensitivity := 1.0
+var _rotation_snap_deg := 0.0
+
 
 func _ready() -> void:
 	_xr_manager = get_tree().get_first_node_in_group("xr_manager") as XRManagerScript
@@ -139,6 +204,7 @@ func _notification(what: int) -> void:
 		_sync_colliders_enabled()
 		if is_inside_tree() and not is_visible_in_tree():
 			_hide_tabletop_preview()
+			_cancel_poke_contact()
 			if _dragging:
 				_end_drag()
 
@@ -151,14 +217,16 @@ func _process(delta: float) -> void:
 	if turntable_enabled and not _dragging and visible:
 		_turntable_angle = fmod(_turntable_angle + delta * deg_to_rad(turntable_speed_deg), TAU)
 		_content_pivot.rotation.y = _turntable_angle
-	_update_bounds_visibility()
 	_process_interaction(delta)
+	_update_momentum(delta)
+	_update_hover_visual(delta)
+	_update_bounds_visibility()
 
 
 ## Idle "aimbot": yaws the volume toward the headset and brings it back into
 ## the field of view when it was spawned in the ambient arc.
 func _update_idle_facing(delta: float) -> void:
-	if not auto_face_user or _dragging:
+	if not auto_face_user or _dragging or _momentum_angular.length() > 0.02 or FaceUserScript.is_suspended(self):
 		return
 	var cam := FaceUserScript.camera_for(self)
 	if cam == null:
@@ -185,6 +253,7 @@ func _build_volume() -> void:
 	_build_bounds_frame()
 	_build_grab_area()
 	_build_ornament_bar()
+	_build_grab_bar()
 	_build_tabletop_preview()
 
 
@@ -216,11 +285,21 @@ func _build_base_platter(base_y: float) -> void:
 	add_child(rim_inst)
 	
 	var plate_mat := StandardMaterial3D.new()
-	plate_mat.albedo_color = Color(0.08, 0.10, 0.15, 0.92)
-	plate_mat.metallic = 0.45
-	plate_mat.roughness = 0.28
+	plate_mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	plate_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	plate_mat.albedo_color = VOLUME_BASE_GLASS
+	plate_mat.metallic = 0.18
+	plate_mat.roughness = 0.32
 	_base_platter.material_override = plate_mat
-	rim_inst.material_override = plate_mat
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.albedo_color = Color(0.94, 0.96, 0.99, 0.28)
+	rim_inst.material_override = rim_mat
+	_plate_mat = plate_mat
+	_rim_mat = rim_mat
+	_rim_inst = rim_inst
 	
 	var shadow := QuadMesh.new()
 	shadow.size = Vector2(platter_radius * 2.35, platter_radius * 2.35)
@@ -262,7 +341,7 @@ func _build_tabletop_preview() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	mat.albedo_color = Color(0.32, 0.86, 1.0, 0.32)
+	mat.albedo_color = Color(0.86, 0.90, 0.96, 0.28)
 	_tabletop_preview_mesh.material_override = mat
 	add_child(_tabletop_preview_mesh)
 
@@ -276,7 +355,7 @@ func _build_bounds_frame() -> void:
 	var bar_mat := StandardMaterial3D.new()
 	bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bar_mat.albedo_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.55)
+	bar_mat.albedo_color = Color(0.94, 0.96, 0.99, 0.36)
 	bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	
 	# Eight corner bars: three per corner, forming a corner bracket.
@@ -332,8 +411,7 @@ func _build_grab_area() -> void:
 	col.shape = shape
 	_grab_area.add_child(col)
 	
-	var half := volume_bounds * 0.5
-	_grab_area.position = Vector3(0.0, half.y - 0.02, 0.0)
+	_grab_area.position = Vector3.ZERO
 
 
 func _build_ornament_bar() -> void:
@@ -349,7 +427,7 @@ func _build_ornament_bar() -> void:
 	_ornament_viewport.size = ORNAMENT_VIEWPORT_SIZE
 	_ornament_viewport.transparent_bg = true
 	_ornament_viewport.handle_input_locally = true
-	_ornament_viewport.msaa_2d = Viewport.MSAA_2X
+	_ornament_viewport.msaa_2d = Viewport.MSAA_DISABLED
 	_ornament_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_ornament_bar.add_child(_ornament_viewport)
 	
@@ -385,9 +463,9 @@ func _build_ornament_bar() -> void:
 	
 	_ornament_bridge = SpatialViewportBridgeScript.new()
 	_ornament_bridge.name = "SpatialViewportBridge"
-	_ornament_bridge.sub_viewport_path = ^"OrnamentViewport"
-	_ornament_bridge.surface_path = ^"OrnamentSurface"
-	_ornament_bridge.collider_path = ^"OrnamentCollider"
+	_ornament_bridge.sub_viewport_path = ^"../OrnamentViewport"
+	_ornament_bridge.surface_path = ^"../OrnamentSurface"
+	_ornament_bridge.collider_path = ^"../OrnamentCollider"
 	_ornament_bar.add_child(_ornament_bridge)
 	
 	if _ornament_bridge.has_signal("hover_changed"):
@@ -400,7 +478,7 @@ func _build_ornament_ui() -> void:
 	var root := PanelContainer.new()
 	root.name = "OrnamentRoot"
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(Color(0.06, 0.10, 0.18), 0.82, 20))
+	root.add_theme_stylebox_override("panel", VisionOSThemeScript.make_glass_style(VisionOSThemeScript.SURFACE_CARD, 0.92, 20))
 	_ornament_viewport.add_child(root)
 	
 	var margin := MarginContainer.new()
@@ -424,18 +502,18 @@ func _build_ornament_ui() -> void:
 	_title_label.custom_minimum_size = Vector2(120, 30)
 	_title_label.clip_text = true
 	_title_label.add_theme_font_size_override("font_size", 14)
-	_title_label.add_theme_color_override("font_color", Color(0.82, 0.93, 1.0, 0.95))
+	_title_label.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99, 0.95))
 	row.add_child(_title_label)
 	
-	_rotate_button = _make_ornament_button("↻ Rotar", btn_theme, Vector2(96, 30))
+	_rotate_button = _make_ornament_button("Rotar", btn_theme, Vector2(76, 30))
 	_rotate_button.pressed.connect(_on_rotate_pressed)
 	row.add_child(_rotate_button)
 	
-	_pin_button = _make_ornament_button("📌 Pin", btn_theme, Vector2(92, 30))
+	_pin_button = _make_ornament_button("Pin", btn_theme, Vector2(58, 30))
 	_pin_button.pressed.connect(_on_pin_pressed)
 	row.add_child(_pin_button)
 	
-	_fit_button = _make_ornament_button("📐 Fit", btn_theme, Vector2(84, 30))
+	_fit_button = _make_ornament_button("Ajustar", btn_theme, Vector2(82, 30))
 	_fit_button.pressed.connect(_on_fit_pressed)
 	row.add_child(_fit_button)
 	
@@ -449,6 +527,62 @@ func _build_ornament_ui() -> void:
 	row.add_child(_close_button)
 	
 	_rebuild_custom_action_buttons(row, btn_theme)
+
+
+func _build_grab_bar() -> void:
+	if _grab_bar_root != null:
+		return
+	var half := volume_bounds * 0.5
+	var chrome := get_surface_chrome()
+	chrome.attach(self, Vector3(0.0, -half.y - 0.114, half.z + 0.03), GRAB_BAR_WIDTH, GRAB_BAR_WIDTH + 0.02, true, 0.007, 0.030)
+	_grab_bar_root = chrome.root
+	_grab_bar_root.name = "GrabBar"
+	_grab_bar_mesh = chrome.grab_bar_mesh
+	_grab_bar_mat = chrome.grab_bar_mat
+	_grab_bar_area = chrome.grab_bar_area
+	_close_orb_mesh = chrome.close_orb_mesh
+	_close_orb_mat = chrome.close_orb_mat
+	_close_orb_area = chrome.close_orb_area
+
+
+func _is_hand_over_ui_surface(hand: int) -> bool:
+	if _xr_manager != null and _xr_manager.has_method("is_hand_over_ui_surface"):
+		return bool(_xr_manager.call("is_hand_over_ui_surface", hand))
+	return false
+
+
+func _is_ornament_hovered(hand: int) -> bool:
+	if _ornament_collider == null or _xr_manager == null:
+		return false
+	if not _hit_on_ornament(hand).is_empty():
+		return true
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				var lp: Vector3 = _ornament_collider.to_local(gp)
+				if absf(lp.x) <= ORNAMENT_WORLD_WIDTH * 0.5 + 0.02 and absf(lp.y) <= ORNAMENT_WORLD_HEIGHT * 0.5 + 0.02 and absf(lp.z) <= 0.045:
+					return true
+	return false
+
+
+func _hit_on_grab_bar(hand: int) -> Dictionary:
+	return get_surface_chrome().hit_grab_bar(_xr_manager, hand, self, false, 0.032, 0.055, 0.070)
+
+
+func _hit_on_close_orb(hand: int) -> bool:
+	return get_surface_chrome().hit_close_orb(_xr_manager, hand, self)
+
+
+func _update_grab_bar_and_close() -> bool:
+	var state: Dictionary = get_surface_chrome().update_interaction(_xr_manager, self, _dragging, false)
+	_grab_bar_hovered = bool(state.get("hovered_bar", false))
+	_close_orb_hovered = bool(state.get("hovered_close", false))
+	if bool(state.get("close_requested", false)):
+		_on_close_pressed()
+		return true
+	return false
 
 
 func _make_ornament_button(text: String, btn_theme: Theme, min_size: Vector2) -> Button:
@@ -581,7 +715,7 @@ func set_pinned(pinned: bool) -> void:
 		return
 	_pinned = pinned
 	if _pin_button != null and is_instance_valid(_pin_button):
-		_pin_button.text = "📌" if pinned else "📌 Pin"
+		_pin_button.text = "Pin"
 	pin_toggled.emit(_pinned)
 
 
@@ -624,10 +758,8 @@ func is_dragging() -> bool:
 func set_focus_dim(dimmed: bool) -> void:
 	_focus_dimmed = dimmed
 	var target_alpha: float = 0.55 if dimmed else 1.0
-	if _base_platter != null and is_instance_valid(_base_platter):
-		var mat := _base_platter.material_override as StandardMaterial3D
-		if mat != null:
-			mat.albedo_color = Color(0.08, 0.10, 0.15, 0.92 * target_alpha)
+	_focus_alpha = target_alpha
+	_apply_hover_visuals()
 	if _ornament_surface != null and is_instance_valid(_ornament_surface):
 		var surf_mat := _ornament_surface.material_override as StandardMaterial3D
 		if surf_mat != null:
@@ -664,6 +796,39 @@ func apply_interaction_rules(rules: Dictionary) -> void:
 		_bimanual_scale_enabled = bool(rules.get("bimanual_scale_enabled", true))
 	if rules.has("bimanual_rotate_enabled"):
 		_bimanual_rotate_enabled = bool(rules.get("bimanual_rotate_enabled", true))
+	if rules.has("interaction_profile"):
+		var prof: String = String(rules.get("interaction_profile", "balanced")).strip_edges().to_lower()
+		if prof == "showcase":
+			_interaction_profile = "showcase"
+			_poke_sensitivity = 1.25
+			_poke_damping = 1.4
+			_poke_max_speed = 7.0
+			_arcball_sensitivity = 1.1
+			_rotation_snap_deg = 0.0
+		elif prof == "editing":
+			_interaction_profile = "editing"
+			_poke_sensitivity = 0.75
+			_poke_damping = 2.5
+			_poke_max_speed = 4.5
+			_arcball_sensitivity = 0.9
+			_rotation_snap_deg = 15.0
+		else:
+			_interaction_profile = "balanced"
+			_poke_sensitivity = 1.0
+			_poke_damping = POKE_DAMPING
+			_poke_max_speed = MOMENTUM_MAX_SPEED
+			_arcball_sensitivity = 1.0
+			_rotation_snap_deg = 0.0
+	if rules.has("poke_sensitivity"):
+		_poke_sensitivity = clampf(float(rules.get("poke_sensitivity", _poke_sensitivity)), 0.25, 3.0)
+	if rules.has("poke_damping"):
+		_poke_damping = clampf(float(rules.get("poke_damping", _poke_damping)), 0.2, 12.0)
+	if rules.has("poke_max_speed"):
+		_poke_max_speed = clampf(float(rules.get("poke_max_speed", _poke_max_speed)), 0.5, 12.0)
+	if rules.has("rotation_snap_deg"):
+		_rotation_snap_deg = clampf(float(rules.get("rotation_snap_deg", _rotation_snap_deg)), 0.0, 45.0)
+	if rules.has("arcball_sensitivity"):
+		_arcball_sensitivity = clampf(float(rules.get("arcball_sensitivity", _arcball_sensitivity)), 0.3, 2.0)
 
 
 # --- Ornament callbacks ----------------------------------------------------
@@ -715,6 +880,8 @@ func _sync_colliders_enabled() -> void:
 	var active: bool = vis and _volume_visible
 	_set_area_enabled(_grab_area, active)
 	_set_area_enabled(_ornament_collider, active)
+	_set_area_enabled(_grab_bar_area, active)
+	_set_area_enabled(_close_orb_area, active)
 
 
 func _set_area_enabled(area: Area3D, active: bool) -> void:
@@ -727,9 +894,44 @@ func _set_area_enabled(area: Area3D, active: bool) -> void:
 func _update_bounds_visibility() -> void:
 	if _bounds_frame == null or not is_instance_valid(_bounds_frame):
 		return
-	var should_show: bool = show_bounds_always or _hovered or _dragging
+	var should_show: bool = show_bounds_always or _hovered or _body_hovered or _hover_mix > 0.02 or _dragging
 	if _bounds_frame.visible != should_show:
 		_bounds_frame.visible = should_show
+
+
+func _update_hover_visual(delta: float) -> void:
+	var score: float = 1.0 if (_body_hovered or _hovered or _dragging) else 0.0
+	var prev_mix: float = _hover_mix
+	_hover_mix = _hover_state.update(score, delta)
+	if absf(_hover_mix - prev_mix) > 0.0001:
+		_apply_hover_visuals()
+
+
+func _apply_hover_visuals() -> void:
+	if _plate_mat != null:
+		var hover_col := Color(
+			minf(VOLUME_BASE_GLASS.r + 0.08, 1.0),
+			minf(VOLUME_BASE_GLASS.g + 0.10, 1.0),
+			minf(VOLUME_BASE_GLASS.b + 0.14, 1.0),
+			0.92
+		)
+		var plate_col: Color = VOLUME_BASE_GLASS.lerp(hover_col, _hover_mix)
+		plate_col.a *= _focus_alpha
+		_plate_mat.albedo_color = plate_col
+		_plate_mat.emission_enabled = _hover_mix > 0.01
+		_plate_mat.emission = accent_color * 0.35
+		_plate_mat.emission_energy_multiplier = _hover_mix * 0.45
+	if _rim_mat != null:
+		var rim_idle := Color(0.94, 0.96, 0.99, 0.28)
+		var rim_hover := Color(
+			minf(accent_color.r + 0.05, 1.0),
+			minf(accent_color.g + 0.05, 1.0),
+			minf(accent_color.b + 0.05, 1.0),
+			0.86
+		)
+		_rim_mat.albedo_color = rim_idle.lerp(rim_hover, _hover_mix)
+	if _rim_inst != null and is_instance_valid(_rim_inst):
+		_rim_inst.scale = Vector3.ONE * (1.0 + 0.018 * _hover_mix)
 
 
 # --- Interaction ------------------------------------------------------------
@@ -741,8 +943,13 @@ func _process_interaction(delta: float) -> void:
 		if _dragging:
 			_end_drag()
 		return
+	if _update_grab_bar_and_close():
+		_body_hovered = false
+		return
+	_update_body_hover()
 	
 	if not _dragging:
+		_update_poke_interaction(delta)
 		for hand: int in [0, 1]:
 			if _try_start_grab(hand):
 				return
@@ -769,29 +976,323 @@ func _process_interaction(delta: float) -> void:
 		_end_drag()
 		return
 	
+	# Second hand joins for bimanual scale/rotate: level-based so a pinch/grip
+	# that started before the first hand's grab is not missed, and accepted on
+	# the grab bar or the volume body.
 	var candidate_second: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip_press(candidate_second, self):
-		var second_hit := _hit_on_grab_area(candidate_second)
+	if _xr_manager.can_claim_grip(candidate_second, self):
+		var second_hit := _hit_on_grab_bar(candidate_second)
+		if second_hit.is_empty() and not _is_ornament_hovered(candidate_second):
+			second_hit = _hit_on_grab_area(candidate_second)
 		if not second_hit.is_empty() and _xr_manager.claim_grip(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = false
-			_direct_grab_mode = false
-			_depth[candidate_second] = _grab_depth_for_hand(candidate_second)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, false, second_hit)
 			return
-	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch_press(candidate_second, self):
-		var second_pinch_hit := _hit_on_grab_area(candidate_second)
+	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch(candidate_second, self):
+		var second_pinch_hit := _hit_on_grab_bar(candidate_second)
+		if second_pinch_hit.is_empty() and not _is_ornament_hovered(candidate_second):
+			second_pinch_hit = _hit_on_grab_area(candidate_second)
 		if not second_pinch_hit.is_empty() and _xr_manager.claim_pinch(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = true
-			_direct_grab_mode = false
-			_depth[candidate_second] = _grab_depth_for_hand(candidate_second)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, true, second_pinch_hit)
 			return
 	
 	_update_single(_dragging_hand, delta)
+
+
+## Hover feedback on the volume body (PICO HoverEffectComponent analogue):
+## true when a hand hovers the body collider, pinches near it or points at it.
+func _update_body_hover() -> void:
+	var was_hovered: bool = _body_hovered
+	_body_hovered = false
+	if _dragging or _xr_manager == null:
+		return
+	for hand: int in [0, 1]:
+		if _is_ornament_hovered(hand) or _is_hand_over_ui_surface(hand):
+			continue
+		if _is_body_hovered_by_hand(hand):
+			_body_hovered = true
+			break
+	if _body_hovered and not was_hovered:
+		volume_focused.emit(self)
+
+
+func _is_body_hovered_by_hand(hand: int) -> bool:
+	if _grab_area == null or _xr_manager == null:
+		return false
+	if not _hit_on_grab_area(hand).is_empty():
+		return true
+	var half_bounds: Vector3 = Vector3(maxf(volume_bounds.x, 0.12), maxf(volume_bounds.y, 0.12), maxf(volume_bounds.z, 0.12)) * 0.5
+	var margin: float = POKE_HOVER_MARGIN_M
+	if _xr_manager.has_method("get_hand_grab_point"):
+		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
+		if bool(grab_info.get("active", false)):
+			var gp: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
+			if gp != Vector3.ZERO:
+				var lp: Vector3 = to_local(gp)
+				if absf(lp.x) <= half_bounds.x + margin and absf(lp.y) <= half_bounds.y + margin and absf(lp.z) <= half_bounds.z + margin:
+					return true
+	if _xr_manager.has_method("get_hand_index_tip_position"):
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if bool(tip_info.get("active", false)):
+			var tip: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+			if tip.is_finite():
+				var lt: Vector3 = to_local(tip)
+				if absf(lt.x) <= half_bounds.x + margin and absf(lt.y) <= half_bounds.y + margin and absf(lt.z) <= half_bounds.z + margin:
+					return true
+	return false
+
+
+## Returns true when the hand is in pointing/poke InteractionKind (PICO OS 6
+## parity: Poke rotates, DirectPinch/RayBasedPinch move).
+func _is_poke_ready(hand: int) -> bool:
+	if _xr_manager == null:
+		return false
+	if _xr_manager.has_method("is_poke_interaction"):
+		return bool(_xr_manager.call("is_poke_interaction", hand))
+	var pointing: bool = false
+	if _xr_manager.has_method("is_index_extended"):
+		pointing = bool(_xr_manager.call("is_index_extended", hand))
+	if not pointing and _xr_manager.has_method("is_hand_pointing_pose"):
+		pointing = bool(_xr_manager.call("is_hand_pointing_pose", hand))
+	return pointing
+
+
+## Releases poke ownership and injects the accumulated flick angular velocity
+## (PICO momentum rotation: inject at interaction end, damped afterwards).
+func _end_poke_contact() -> void:
+	if not _poke_contact_active:
+		return
+	var hand: int = _poke_contact_hand
+	if _xr_manager != null and hand >= 0 and _xr_manager.has_method("release_poke"):
+		_xr_manager.call("release_poke", hand, self)
+	if _poke_braking:
+		# Touch acted as a brake: settle any residual spin.
+		if _momentum_angular.length() < POKE_SWIPE_RESUME_SPEED:
+			_momentum_angular = Vector3.ZERO
+	else:
+		_momentum_angular = ManipulationMathScript.finalize_poke_release(_poke_accum_omega, _poke_max_speed, MOMENTUM_STOP_SPEED)
+	_poke_contact_active = false
+	_poke_contact_hand = -1
+	_poke_accum_omega = Vector3.ZERO
+	_poke_braking = false
+	_poke_travel_m = 0.0
+
+
+## Aborts an active poke contact without injecting momentum (grab/close/hide).
+func _cancel_poke_contact() -> void:
+	if _poke_contact_active and _xr_manager != null and _poke_contact_hand >= 0 and _xr_manager.has_method("release_poke"):
+		_xr_manager.call("release_poke", _poke_contact_hand, self)
+	_poke_contact_active = false
+	_poke_contact_hand = -1
+	_poke_accum_omega = Vector3.ZERO
+	_poke_braking = false
+	_poke_travel_m = 0.0
+
+
+func _apply_poke_follow(dt_s: float) -> void:
+	# Small immediate follow so dragging feels connected; the rest is released
+	# as inertia when the finger lifts.
+	var follow: Vector3 = _poke_accum_omega * POKE_FOLLOW_FRACTION
+	if snap_to_tabletop:
+		rotation.y = wrapf(rotation.y + follow.y * dt_s, -PI, PI)
+	else:
+		rotation.y = wrapf(rotation.y + follow.y * dt_s, -PI, PI)
+		rotation.x = clampf(rotation.x + follow.x * dt_s, deg_to_rad(-80.0), deg_to_rad(80.0))
+		rotation.z = wrapf(rotation.z + follow.z * dt_s, -PI, PI)
+
+
+## Momentum Poke: tangential index-finger pushes are accumulated during contact
+## (after a 2 cm travel threshold so poke-clicks never spin) and injected as
+## angular velocity on release. Re-touching slowly brakes; pinching stops it.
+func _update_poke_interaction(_delta: float) -> void:
+	if _xr_manager == null:
+		_poke_has_prev = [false, false]
+		_end_poke_contact()
+		return
+	var half_bounds: Vector3 = volume_bounds * 0.5
+	var margin: float = POKE_HOVER_MARGIN_M
+	var now_ms: int = Time.get_ticks_msec()
+	var contact_valid_now: bool = false
+	for hand: int in [0, 1]:
+		if not _is_poke_ready(hand):
+			_poke_has_prev[hand] = false
+			continue
+		if not _xr_manager.has_method("get_hand_index_tip_position"):
+			_poke_has_prev[hand] = false
+			continue
+		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+		if not bool(tip_info.get("active", false)):
+			_poke_has_prev[hand] = false
+			continue
+		var tip_world: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
+		if not tip_world.is_finite():
+			_poke_has_prev[hand] = false
+			continue
+		var local_tip: Vector3 = to_local(tip_world)
+		var near: bool = absf(local_tip.x) <= half_bounds.x + margin and absf(local_tip.y) <= half_bounds.y + margin and absf(local_tip.z) <= half_bounds.z + margin
+		if not near:
+			_poke_has_prev[hand] = false
+			continue
+		# Another hand already owns the poke: keep tracking its tip but ignore.
+		if _poke_contact_active and _poke_contact_hand != hand:
+			_poke_prev_tip[hand] = tip_world
+			_poke_prev_time[hand] = float(now_ms)
+			_poke_has_prev[hand] = true
+			continue
+		if not _poke_has_prev[hand]:
+			_poke_prev_tip[hand] = tip_world
+			_poke_prev_time[hand] = float(now_ms)
+			_poke_has_prev[hand] = true
+			continue
+		var local_clamped := Vector3(
+			clampf(local_tip.x, -half_bounds.x, half_bounds.x),
+			clampf(local_tip.y, -half_bounds.y, half_bounds.y),
+			clampf(local_tip.z, -half_bounds.z, half_bounds.z)
+		)
+		var outside_vec: Vector3 = local_tip - local_clamped
+		var local_normal := Vector3.ZERO
+		if outside_vec.length_squared() > 1e-8:
+			local_normal = outside_vec.normalized()
+		else:
+			var ax: float = absf(local_tip.x) / maxf(half_bounds.x, 0.001)
+			var ay: float = absf(local_tip.y) / maxf(half_bounds.y, 0.001)
+			var az: float = absf(local_tip.z) / maxf(half_bounds.z, 0.001)
+			if ax >= ay and ax >= az:
+				local_normal = Vector3(signf(local_tip.x), 0.0, 0.0)
+			elif ay >= az:
+				local_normal = Vector3(0.0, signf(local_tip.y), 0.0)
+			else:
+				local_normal = Vector3(0.0, 0.0, signf(local_tip.z))
+		if local_normal.length_squared() < 1e-8:
+			local_normal = Vector3.UP
+		var world_normal: Vector3 = (global_basis * local_normal).normalized()
+		var dt_s: float = clampf((float(now_ms) - _poke_prev_time[hand]) * 0.001, 0.004, 0.08)
+		var delta_pos: Vector3 = tip_world - _poke_prev_tip[hand]
+		_poke_prev_tip[hand] = tip_world
+		_poke_prev_time[hand] = float(now_ms)
+		_poke_has_prev[hand] = true
+		var v_t: Vector3 = ManipulationMathScript.compute_tangential_velocity(delta_pos, dt_s, world_normal)
+		var speed_t: float = v_t.length()
+		contact_valid_now = true
+		if not _poke_contact_active:
+			if _xr_manager.has_method("claim_poke") and not bool(_xr_manager.call("claim_poke", hand, self)):
+				contact_valid_now = false
+				continue
+			_poke_contact_active = true
+			_poke_contact_hand = hand
+			_poke_accum_omega = Vector3.ZERO
+			_poke_travel_m = 0.0
+			_poke_braking = ManipulationMathScript.poke_contact_should_brake(_momentum_angular.length(), speed_t, 0.15, POKE_SWIPE_RESUME_SPEED)
+			if not _poke_braking:
+				# Clear stale velocity when a new interaction starts (PICO note).
+				_momentum_angular = Vector3.ZERO
+		_poke_travel_m += speed_t * dt_s
+		var contact_world: Vector3 = global_transform * local_clamped
+		var r_world: Vector3 = contact_world - global_position
+		var world_scale: float = maxf(absf(scale.x), maxf(absf(scale.y), absf(scale.z)))
+		var radius: float = maxf(volume_bounds.x, maxf(volume_bounds.y, volume_bounds.z)) * 0.5 * world_scale
+		if _poke_braking:
+			_momentum_angular = _momentum_angular * exp(-POKE_BRAKE_DAMPING * dt_s)
+			if speed_t >= POKE_SWIPE_RESUME_SPEED:
+				# Real swipe after a braking touch: start a fresh accumulation.
+				_poke_braking = false
+				_momentum_angular = Vector3.ZERO
+				_poke_accum_omega = Vector3.ZERO
+				_poke_travel_m = 0.0
+			elif _momentum_angular.length() < MOMENTUM_STOP_SPEED:
+				_momentum_angular = Vector3.ZERO
+		elif speed_t >= POKE_CONTACT_SPEED_MIN and _poke_travel_m >= POKE_TRAVEL_THRESHOLD_M:
+			var omega_target: Vector3 = ManipulationMathScript.compute_poke_angular_velocity(r_world, v_t, radius, 0.18, _poke_max_speed) * POKE_PUSH_GAIN * _poke_sensitivity
+			_poke_accum_omega = ManipulationMathScript.accumulate_poke_angular_velocity(_poke_accum_omega, omega_target, dt_s, POKE_BLEND_TAU_SEC)
+			_apply_poke_follow(dt_s)
+			FaceUserScript.mark_explicit_intent(self)
+		elif speed_t < POKE_CONTACT_SPEED_MIN:
+			# Finger resting on the surface: friction decays the accumulated flick.
+			_poke_accum_omega = _poke_accum_omega * exp(-POKE_REST_DECAY * dt_s)
+			if _poke_accum_omega.length() < MOMENTUM_STOP_SPEED:
+				_poke_accum_omega = Vector3.ZERO
+	if _poke_contact_active and not contact_valid_now:
+		_end_poke_contact()
+
+
+func _update_momentum(delta: float) -> void:
+	if _dragging:
+		_momentum_angular = Vector3.ZERO
+		return
+	if _poke_contact_active and not _poke_braking:
+		# Spin is still being accumulated; only partial follow applies now.
+		return
+	if _momentum_angular.length_squared() <= 1e-8:
+		_momentum_angular = Vector3.ZERO
+		return
+	_momentum_angular = ManipulationMathScript.step_angular_momentum(_momentum_angular, delta, _poke_damping, MOMENTUM_STOP_SPEED)
+	if _momentum_angular.length_squared() <= 1e-8:
+		_momentum_angular = Vector3.ZERO
+		return
+	if snap_to_tabletop:
+		# Keep the platter level: only yaw spin (globe-like) survives while the
+		# volume rests on a tabletop; tilt decays back to level.
+		rotation.y = wrapf(rotation.y + _momentum_angular.y * delta, -PI, PI)
+		rotation.x = lerp_angle(rotation.x, 0.0, clampf(delta * 10.0, 0.0, 1.0))
+		rotation.z = lerp_angle(rotation.z, 0.0, clampf(delta * 10.0, 0.0, 1.0))
+		_momentum_angular.x *= exp(-POKE_BRAKE_DAMPING * delta)
+		_momentum_angular.z *= exp(-POKE_BRAKE_DAMPING * delta)
+	else:
+		rotation.y = wrapf(rotation.y + _momentum_angular.y * delta, -PI, PI)
+		rotation.x = clampf(rotation.x + _momentum_angular.x * delta, deg_to_rad(-80.0), deg_to_rad(80.0))
+		rotation.z = wrapf(rotation.z + _momentum_angular.z * delta, -PI, PI)
+	FaceUserScript.mark_explicit_intent(self)
+
+
+func is_body_hovered() -> bool:
+	return _body_hovered
+
+
+func get_hover_mix() -> float:
+	return _hover_mix
+
+
+func get_momentum_angular_velocity() -> Vector3:
+	return _momentum_angular
+
+
+func get_momentum_speed() -> float:
+	return _momentum_angular.length()
+
+
+func get_interaction_profile() -> String:
+	return _interaction_profile
+
+
+func get_poke_sensitivity() -> float:
+	return _poke_sensitivity
+
+
+func get_poke_damping() -> float:
+	return _poke_damping
+
+
+func get_poke_max_speed() -> float:
+	return _poke_max_speed
+
+
+func get_arcball_sensitivity() -> float:
+	return _arcball_sensitivity
+
+
+func get_rotation_snap_deg() -> float:
+	return _rotation_snap_deg
+
+
+## Links the second hand to the current drag and starts bimanual tracking.
+func _attach_second_hand(second_hand: int, use_pinch: bool, hit: Dictionary) -> void:
+	_second_hand = second_hand
+	_second_use_pinch = use_pinch
+	_direct_grab_mode = false
+	var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
+	var sec_depth: float = _xr_manager.get_aim_origin(second_hand).distance_to(hit_pos)
+	_depth[second_hand] = maxf(sec_depth, 0.2)
+	_offset[second_hand] = Vector3.ZERO
+	_begin_bimanual()
 
 
 func _current_pinch_point(hand: int, direct: bool, depth: float) -> Vector3:
@@ -814,8 +1315,8 @@ func _try_start_grab(hand: int) -> bool:
 	if _xr_manager == null:
 		return false
 
-	# Bare-hand pinch disambiguation (2.2 cm movement threshold on grab box only,
-	# leaving ornament bar controls free for click interaction).
+	# Pinch-drag is only allowed through the GrabBarCollider, with a 4.5 cm
+	# deadzone so a tap on the bar never yanks the volume.
 	if _pending_pinch_hand >= 0:
 		if hand != _pending_pinch_hand:
 			return false
@@ -823,9 +1324,9 @@ func _try_start_grab(hand: int) -> bool:
 			_pending_pinch_hand = -1
 			return false
 		var cur_pt: Vector3 = _current_pinch_point(hand, _pending_pinch_direct, _pending_pinch_depth)
-		var drag_thresh: float = PINCH_DRAG_THRESHOLD
-		if _xr_manager.has_method("get_pinch_drag_threshold_m"):
-			drag_thresh = float(_xr_manager.call("get_pinch_drag_threshold_m"))
+		var drag_thresh: float = DIRECT_PINCH_DRAG_THRESHOLD if _pending_pinch_direct else PINCH_DRAG_THRESHOLD
+		if not _pending_pinch_direct and _xr_manager.has_method("get_pinch_drag_threshold_m"):
+			drag_thresh = maxf(PINCH_DRAG_THRESHOLD, float(_xr_manager.call("get_pinch_drag_threshold_m")))
 		if cur_pt.distance_to(_pending_pinch_start) >= drag_thresh and _xr_manager.can_claim_pinch(hand, self):
 			if _xr_manager.claim_pinch(hand, self):
 				var p_hit := {"position": _pending_pinch_hit, "direct": _pending_pinch_direct}
@@ -834,8 +1335,14 @@ func _try_start_grab(hand: int) -> bool:
 				return true
 		return false
 
+	# Bare-hand pinch starts a drag via GrabBarCollider OR directly inside the
+	# 3D volume body (near-field reach), avoiding ornament clicks.
 	if _xr_manager.is_using_bare_hand(hand) and _xr_manager.can_claim_pinch_press(hand, self):
-		var pinch_hit := _hit_on_grab_area(hand)
+		var pinch_hit := _hit_on_grab_bar(hand)
+		if pinch_hit.is_empty() and not _is_ornament_hovered(hand):
+			var area_hit := _hit_on_grab_area(hand)
+			if bool(area_hit.get("direct", false)):
+				pinch_hit = area_hit
 		if not pinch_hit.is_empty():
 			var p_direct: bool = bool(pinch_hit.get("direct", false))
 			var p_pos: Vector3 = pinch_hit.get("position", global_position) as Vector3
@@ -846,8 +1353,12 @@ func _try_start_grab(hand: int) -> bool:
 			_pending_pinch_start = _current_pinch_point(hand, p_direct, _pending_pinch_depth)
 			return false
 
+	# Explicit grip: bottom bar first, then the volume body unless the hand is
+	# interacting with the ornament UI bar above it.
 	if _xr_manager.can_claim_grip_press(hand, self):
-		var hit := _hit_on_grab_area(hand)
+		var hit := _hit_on_grab_bar(hand)
+		if hit.is_empty() and not _is_ornament_hovered(hand):
+			hit = _hit_on_grab_area(hand)
 		if not hit.is_empty() and _xr_manager.claim_grip(hand, self):
 			_pending_pinch_hand = -1
 			_start_drag(hand, hit, bool(hit.get("direct", false)), false)
@@ -896,7 +1407,16 @@ func _start_drag(hand: int, hit: Dictionary = {}, direct: bool = false, use_pinc
 	_reel_start_depth = float(_depth.get(hand, 0.0))
 	if _reel_start_depth <= 0.0:
 		_reel_start_depth = maxf(_drag_start_hand_dist, 0.3)
+	_direct_grab_start_vol_yaw = rotation.y
+	if direct and _xr_manager != null and _xr_manager.has_method("get_hand_palm_transform"):
+		var start_palm: Dictionary = _xr_manager.call("get_hand_palm_transform", hand)
+		if bool(start_palm.get("active", false)):
+			var s_xf: Transform3D = start_palm.get("transform", Transform3D.IDENTITY) as Transform3D
+			_direct_grab_start_hand_yaw = atan2(s_xf.basis.z.x, s_xf.basis.z.z)
 	_hide_tabletop_preview()
+	_cancel_poke_contact()
+	_momentum_angular = Vector3.ZERO
+	_poke_has_prev = [false, false]
 	volume_focused.emit(self)
 	_update_bounds_visibility()
 	if _xr_manager.has_method("pulse_haptic"):
@@ -949,6 +1469,12 @@ func _end_drag() -> void:
 	_drag_start_hand_dist = 0.0
 	_reel_start_depth = 0.0
 	_hide_tabletop_preview()
+	_cancel_poke_contact()
+	_poke_has_prev = [false, false]
+	if _rotation_snap_deg > 0.0:
+		var snap_step: float = deg_to_rad(_rotation_snap_deg)
+		rotation.y = wrapf(roundf(rotation.y / snap_step) * snap_step, -PI, PI)
+		rotation.x = clampf(roundf(rotation.x / snap_step) * snap_step, deg_to_rad(-80.0), deg_to_rad(80.0))
 	_update_bounds_visibility()
 	if ended_hand >= 0 and _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 		_xr_manager.call("pulse_haptic", ended_hand, 110.0, 0.14, 0.028)
@@ -987,6 +1513,17 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 	var target_pos: Vector3 = point + offset
 	_apply_pd_spring_motion(target_pos, delta)
 
+	# 1:1 hand wrist yaw rotation while holding the volume directly.
+	if _direct_grab_mode and _xr_manager != null and _xr_manager.has_method("get_hand_palm_transform"):
+		var cur_palm: Dictionary = _xr_manager.call("get_hand_palm_transform", hand)
+		if bool(cur_palm.get("active", false)):
+			var c_xf: Transform3D = cur_palm.get("transform", Transform3D.IDENTITY) as Transform3D
+			var hand_yaw: float = atan2(c_xf.basis.z.x, c_xf.basis.z.z)
+			var yaw_delta: float = wrapf(hand_yaw - _direct_grab_start_hand_yaw, -PI, PI)
+			if absf(yaw_delta) > deg_to_rad(1.5):
+				rotation.y = lerp_angle(rotation.y, _direct_grab_start_vol_yaw + yaw_delta, clampf(delta * 18.0, 0.0, 1.0))
+				FaceUserScript.mark_explicit_intent(self)
+
 	# Virtual arcball rotation while in rotate grab mode.
 	if _grab_mode == "rotate":
 		if not _arcball_has_prev:
@@ -996,6 +1533,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			var arc_radius: float = maxf(0.18, maxf(volume_bounds.x, maxf(volume_bounds.y, volume_bounds.z)) * 0.5 * maxf(absf(scale.x), 0.1))
 			var rot_delta: Vector2 = ManipulationMathScript.compute_arcball_yaw_pitch(
 				global_position, arc_radius, _arcball_prev_pt, point, 15.0)
+			rot_delta *= _arcball_sensitivity
 			_arcball_prev_pt = point
 			rotation.y = wrapf(rotation.y + rot_delta.x, -PI, PI)
 			rotation.x = clampf(rotation.x + rot_delta.y, deg_to_rad(-85.0), deg_to_rad(85.0))
@@ -1139,34 +1677,17 @@ func _hide_tabletop_preview() -> void:
 ## Shows a snap preview disc beneath the volume while hovering a horizontal
 ## table/floor surface (layer 0x0001) during a drag.
 func _update_tabletop_preview() -> void:
-	if not _dragging or not snap_to_tabletop:
-		_hide_tabletop_preview()
-		return
-	if _tabletop_preview_mesh == null:
-		return
-	if get_world_3d() == null:
+	if not _dragging or not snap_to_tabletop or _tabletop_preview_mesh == null:
 		_hide_tabletop_preview()
 		return
 	var half: Vector3 = volume_bounds * 0.5
 	var base_y: float = -half.y + 0.02
 	var origin: Vector3 = global_position + global_basis * Vector3(0.0, base_y, 0.0)
-	var query := PhysicsRayQueryParameters3D.create(origin, origin + Vector3.DOWN * 6.0, ROOM_COLLISION_MASK)
-	query.collide_with_bodies = true
-	query.collide_with_areas = false
-	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
+	var snap: Dictionary = evaluate_space_tabletop_snap(origin, 6.0, SNAP_CLEARANCE, TABLETOP_NORMAL_THRESHOLD)
+	if not bool(snap.get("matched", false)):
 		_hide_tabletop_preview()
 		return
-	var hit_normal: Vector3 = (hit["normal"] as Vector3).normalized()
-	if hit_normal.y < TABLETOP_NORMAL_THRESHOLD:
-		_hide_tabletop_preview()
-		return
-	var hit_pos: Vector3 = hit["position"] as Vector3
-	var basis_out: Basis = Basis.IDENTITY
-	if hit_normal.y < 0.9995:
-		var align_q: Quaternion = Quaternion(Vector3.UP, hit_normal)
-		basis_out = Basis(align_q)
-	var xform := Transform3D(basis_out, hit_pos + hit_normal * 0.004)
+	var xform: Transform3D = snap.get("preview_transform", Transform3D.IDENTITY) as Transform3D
 	if is_inside_tree():
 		_tabletop_preview_mesh.global_transform = xform
 	else:
@@ -1219,6 +1740,7 @@ func _begin_bimanual() -> void:
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
 	_bimanual_scale_unlocked = false
 	_bimanual_rot_unlocked = false
+	_bimanual_rebaseline_needed = false
 	_pd_active = false
 	_arcball_has_prev = false
 	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
@@ -1233,8 +1755,17 @@ func _update_bimanual() -> void:
 		return
 	var pa: Vector3 = a["position"]
 	var pb: Vector3 = b["position"]
+	var span_m: float = pa.distance_to(pb)
+	if span_m < 0.13:
+		_bimanual_rebaseline_needed = true
+		return
+	if _bimanual_rebaseline_needed:
+		if span_m < 0.15:
+			return
+		_begin_bimanual()
+		return
 	if _bimanual_scale_enabled:
-		var distance := pa.distance_to(pb)
+		var distance := span_m
 		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
 		if not _bimanual_scale_unlocked:
 			_bimanual_scale_unlocked = absf(distance - _bimanual_start_distance) >= BIMANUAL_SCALE_DEADZONE_M \
@@ -1266,6 +1797,8 @@ func _yaw_between(a: Vector3, b: Vector3) -> float:
 func _hit_on_grab_area(hand: int) -> Dictionary:
 	if _grab_area == null or not is_instance_valid(_grab_area) or _xr_manager == null:
 		return {}
+	if _is_ornament_hovered(hand):
+		return {}
 	# Direct close-hand box check (within direct_grab_radius_m of bounds)
 	if _xr_manager.has_method("get_hand_grab_point"):
 		var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
@@ -1290,6 +1823,8 @@ func _hit_on_ornament(hand: int) -> Dictionary:
 
 func _raycast_area(area: Area3D, hand: int) -> Dictionary:
 	if area == null or not is_instance_valid(area) or _xr_manager == null:
+		return {}
+	if not is_inside_tree() or get_world_3d() == null:
 		return {}
 	var origin := _xr_manager.get_aim_origin(hand)
 	var direction := _xr_manager.get_aim_direction(hand)
@@ -1319,8 +1854,11 @@ func _point_on_drag_plane(hand: int) -> Dictionary:
 	var direction := _xr_manager.get_aim_direction(hand)
 	if direction.length_squared() < 0.0001:
 		return {}
-	var depth: float = _depth.get(hand, 0.0)
+	var depth: float = float(_depth.get(hand, 0.0))
 	if depth <= 0.0:
+		var bar_hit := _hit_on_grab_bar(hand)
+		if not bar_hit.is_empty():
+			return bar_hit
 		return _hit_on_grab_area(hand)
 	return {"position": origin + direction.normalized() * depth}
 
@@ -1341,24 +1879,17 @@ func _bimanual_point(hand: int) -> Dictionary:
 ## Casts a ray straight down from the bottom of the volume and rests the
 ## platter just above the surface it finds. Returns true when a snap happened.
 func snap_to_tabletop_surface() -> bool:
-	if get_world_3d() == null:
-		return false
 	var half := volume_bounds * 0.5
 	var base_local_y: float = -half.y + 0.02
 	var origin := global_position + global_basis * Vector3(0.0, base_local_y, 0.0)
-	var query := PhysicsRayQueryParameters3D.create(origin, origin + Vector3.DOWN * 6.0, ROOM_COLLISION_MASK)
-	query.collide_with_bodies = true
-	query.collide_with_areas = false
-	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
+	var snap: Dictionary = evaluate_space_tabletop_snap(origin, 6.0, SNAP_CLEARANCE, TABLETOP_NORMAL_THRESHOLD)
+	if not bool(snap.get("matched", false)):
 		return false
-	var hit_normal: Vector3 = (hit["normal"] as Vector3).normalized()
-	if hit_normal.y < TABLETOP_NORMAL_THRESHOLD:
-		return false
-	var hit_position: Vector3 = hit["position"]
-	var target_base: Vector3 = hit_position + hit_normal * SNAP_CLEARANCE
-	var current_base: Vector3 = global_position + global_basis * Vector3(0.0, base_local_y, 0.0)
-	global_position += (target_base - current_base)
+	var target_base: Vector3 = snap.get("target_base", origin) as Vector3
+	global_position += (target_base - origin)
+	var space_ctrl := get_space_controller()
+	if space_ctrl != null and space_ctrl.has_method("notify_surface_snapped"):
+		space_ctrl.call("notify_surface_snapped", name, "table", global_position)
 	return true
 
 

@@ -305,8 +305,9 @@ func _build_grid(node: Dictionary, parent: Control) -> Control:
 func _build_card(node: Dictionary, parent: Control) -> Control:
 	var card: PanelContainer = PanelContainer.new()
 	var accent: Color = _accent_of(node)
+	var tint: Color = VisionOSThemeScript.SURFACE_CARD.lerp(accent, 0.05)
 	var style: StyleBoxFlat = VisionOSThemeScript.make_glass_style(
-		Color(accent.r, accent.g, accent.b, 0.16), 0.62, 22)
+		tint, 0.92, 22)
 	card.add_theme_stylebox_override("panel", style)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(card)
@@ -410,8 +411,9 @@ func _build_text(node: Dictionary, parent: Control) -> Control:
 func _build_badge(node: Dictionary, parent: Control) -> Control:
 	var accent: Color = _accent_of(node)
 	var pill: PanelContainer = PanelContainer.new()
+	var tint: Color = Color(0.14, 0.16, 0.20).lerp(accent, 0.08)
 	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = Color(accent.r, accent.g, accent.b, 0.18)
+	style.bg_color = Color(tint.r, tint.g, tint.b, 0.74)
 	style.set_corner_radius_all(12)
 	style.content_margin_left = 10.0
 	style.content_margin_right = 10.0
@@ -421,14 +423,16 @@ func _build_badge(node: Dictionary, parent: Control) -> Control:
 	style.border_width_top = 1
 	style.border_width_left = 1
 	style.border_width_right = 1
-	style.border_color = Color(accent.r, accent.g, accent.b, 0.45)
+	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.0)
 	pill.add_theme_stylebox_override("panel", style)
 	parent.add_child(pill)
 
 	var label: Label = Label.new()
 	label.text = str(node.get("label", node.get("value", "")))
 	label.add_theme_font_size_override("font_size", 12)
-	label.add_theme_color_override("font_color", accent)
+	label.add_theme_color_override("font_color",
+		accent.lerp(VisionOSThemeScript.TEXT_PRIMARY, 0.55))
 	pill.add_child(label)
 	return pill
 
@@ -436,8 +440,9 @@ func _build_badge(node: Dictionary, parent: Control) -> Control:
 func _build_stat(node: Dictionary, parent: Control) -> Control:
 	var accent: Color = _accent_of(node)
 	var card: PanelContainer = PanelContainer.new()
+	var tint: Color = VisionOSThemeScript.SURFACE_CARD.lerp(accent, 0.06)
 	var style: StyleBoxFlat = VisionOSThemeScript.make_glass_style(
-		Color(accent.r, accent.g, accent.b, 0.14), 0.55, 20)
+		tint, 0.90, 20)
 	card.add_theme_stylebox_override("panel", style)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(card)
@@ -455,7 +460,8 @@ func _build_stat(node: Dictionary, parent: Control) -> Control:
 	var value: Label = Label.new()
 	value.text = str(node.get("value", ""))
 	value.add_theme_font_size_override("font_size", 28)
-	value.add_theme_color_override("font_color", accent)
+	value.add_theme_color_override("font_color",
+		accent.lerp(VisionOSThemeScript.TEXT_PRIMARY, 0.35))
 	inner.add_child(value)
 
 	var delta_text: String = str(node.get("delta", node.get("trend", "")))
@@ -474,6 +480,7 @@ func _build_progress(node: Dictionary, parent: Control) -> Control:
 	parent.add_child(box)
 
 	var value: float = _to_float(node.get("value", 0.0))
+	var accent: Color = _accent_of(node).lerp(VisionOSThemeScript.ACCENT, 0.45)
 	var bar: ProgressBar = ProgressBar.new()
 	if value <= 1.0:
 		bar.max_value = 1.0
@@ -483,6 +490,10 @@ func _build_progress(node: Dictionary, parent: Control) -> Control:
 		bar.value = value
 	bar.show_percentage = false
 	bar.custom_minimum_size = Vector2(0.0, 8.0)
+	bar.add_theme_stylebox_override("background", _make_pill_style(
+		Color(0.07, 0.08, 0.10, 0.72), Color(1.0, 1.0, 1.0, 0.14), 1, 8))
+	bar.add_theme_stylebox_override("fill", _make_pill_style(
+		Color(accent.r, accent.g, accent.b, 0.88), Color(1.0, 1.0, 1.0, 0.0), 0, 8))
 	box.add_child(bar)
 
 	var caption: String = str(node.get("label", ""))
@@ -567,7 +578,7 @@ func _build_table(node: Dictionary, parent: Control) -> Control:
 func _build_code_block(node: Dictionary, parent: Control) -> Control:
 	var card: PanelContainer = PanelContainer.new()
 	var style: StyleBoxFlat = VisionOSThemeScript.make_glass_style(
-		Color(0.08, 0.10, 0.16, 0.85), 0.8, 16)
+		Color(0.07, 0.08, 0.10), 0.72, 16)
 	card.add_theme_stylebox_override("panel", style)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(card)
@@ -580,7 +591,7 @@ func _build_code_block(node: Dictionary, parent: Control) -> Control:
 	if not language.is_empty():
 		var tag: Label = Label.new()
 		tag.text = language.to_upper()
-		tag.add_theme_font_size_override("font_size", 10)
+		tag.add_theme_font_size_override("font_size", 12) # PICO minimum 12 sp
 		tag.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_SECONDARY)
 		inner.add_child(tag)
 
@@ -681,13 +692,20 @@ func _build_chip_group(node: Dictionary, parent: Control) -> Control:
 		var chip: Button = Button.new()
 		chip.text = option_text
 		chip.toggle_mode = true
-		chip.focus_mode = Control.FOCUS_NONE
+		chip.focus_mode = Control.FOCUS_ALL
 		chip.button_pressed = selected.has(option_text)
-		chip.custom_minimum_size = Vector2(0.0, 30.0)
+		chip.custom_minimum_size = Vector2(0.0, 44.0)
 		chip.add_theme_stylebox_override("normal", VisionOSThemeScript.make_glass_style(
-			VisionOSThemeScript.LAVENDER, 0.5, 15))
+			VisionOSThemeScript.SURFACE_CARD, 0.90, 15))
 		chip.add_theme_stylebox_override("hover", VisionOSThemeScript.make_glass_style(
-			VisionOSThemeScript.MINT, 0.6, 15))
+			VisionOSThemeScript.SURFACE_MENU, 0.94, 15))
+		chip.add_theme_stylebox_override("pressed", VisionOSThemeScript.make_glass_style(
+			VisionOSThemeScript.ACCENT, 0.22, 15))
+		chip.add_theme_stylebox_override("focus", VisionOSThemeScript.make_focus_ring_style(VisionOSThemeScript.TEXT_PRIMARY, 15, 2, 3.0))
+		chip.add_theme_color_override("font_color", VisionOSThemeScript.TEXT_PRIMARY)
+		chip.add_theme_color_override("font_hover_color", VisionOSThemeScript.TEXT_PRIMARY)
+		chip.add_theme_color_override("font_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
+		chip.add_theme_color_override("font_hover_pressed_color", VisionOSThemeScript.TEXT_PRIMARY)
 		row.add_child(chip)
 		chips.append(chip)
 		_buttons.append(chip)
@@ -952,7 +970,7 @@ func _on_bar_chart_draw(chart: Control, bars: Array) -> void:
 	var size: Vector2 = chart.size
 	if size.x <= 0.0 or size.y <= 0.0 or bars.is_empty():
 		return
-	var accent: Color = VisionOSThemeScript.LAVENDER
+	var accent: Color = VisionOSThemeScript.ACCENT
 	var gap: float = 6.0
 	var bar_width: float = maxf(8.0, (size.x - gap * float(bars.size() - 1)) / float(bars.size()))
 	var max_value: float = 0.0
@@ -986,8 +1004,9 @@ func _on_radial_gauge_draw(gauge: Control, state: Dictionary) -> void:
 	var ratio: float = 0.0
 	if maximum > minimum:
 		ratio = clampf((value - minimum) / (maximum - minimum), 0.0, 1.0)
-	var accent: Color = state.get("accent", VisionOSThemeScript.MINT)
-	gauge.draw_arc(center, radius, -PI * 0.5, -PI * 0.5 + TAU, 48, Color(1, 1, 1, 0.10), 8.0, true)
+	var accent: Color = state.get("accent", VisionOSThemeScript.ACCENT)
+	accent = accent.lerp(VisionOSThemeScript.ACCENT, 0.35)
+	gauge.draw_arc(center, radius, -PI * 0.5, -PI * 0.5 + TAU, 48, Color(1, 1, 1, 0.12), 8.0, true)
 	gauge.draw_arc(center, radius, -PI * 0.5, -PI * 0.5 + TAU * ratio, 48, accent, 8.0, true)
 	gauge.draw_string(ThemeDB.fallback_font, Vector2(0.0, center.y + 6.0),
 		_format_number(value), HORIZONTAL_ALIGNMENT_CENTER, gauge.size.x, 20, accent)
@@ -1110,17 +1129,34 @@ func _highlight_node(node: Node, highlighted_label: String) -> void:
 		_highlight_node(child, highlighted_label)
 
 
-## Resolves the accent colour of a node.
+## Builds a compact rounded stylebox without extra content margins.
+func _make_pill_style(
+	bg: Color,
+	border: Color,
+	border_width: int,
+	radius: int
+) -> StyleBoxFlat:
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = bg
+	style.set_border_width_all(border_width)
+	style.border_color = border
+	style.set_corner_radius_all(radius)
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.0)
+	style.set_anti_aliased(true)
+	return style
+
+
+## Resolves the accent colour of a node (restrained silver-blue by default).
 func _accent_of(node: Dictionary) -> Color:
 	var accent: Variant = node.get("accent", null)
 	if accent is Color:
 		return accent as Color
 	if accent is String:
 		return _color_from_string(str(accent))
-	return VisionOSThemeScript.LAVENDER
+	return VisionOSThemeScript.ACCENT
 
 
-## Maps a colour name to a palette colour.
+## Maps a colour name to a restrained visionOS palette colour.
 func _color_from_string(name: String) -> Color:
 	var key: String = name.to_lower()
 	match key:
@@ -1133,17 +1169,17 @@ func _color_from_string(name: String) -> Color:
 		"sky":
 			return VisionOSThemeScript.SKY
 		"red", "danger":
-			return Color(1.0, 0.36, 0.42)
+			return Color(0.96, 0.46, 0.52, 1.0)
 		"orange", "warn":
-			return Color(1.0, 0.62, 0.25)
+			return Color(0.92, 0.78, 0.52, 1.0)
 		"yellow":
-			return Color(0.98, 0.85, 0.30)
+			return Color(0.88, 0.82, 0.58, 1.0)
 		"white":
-			return Color(1, 1, 1)
+			return VisionOSThemeScript.TEXT_PRIMARY
 		"black":
-			return Color(0.05, 0.05, 0.07)
+			return Color(0.07, 0.08, 0.10, 1.0)
 		_:
-			return VisionOSThemeScript.LAVENDER
+			return VisionOSThemeScript.ACCENT
 
 
 ## Loads a texture from a res:// or user:// path.

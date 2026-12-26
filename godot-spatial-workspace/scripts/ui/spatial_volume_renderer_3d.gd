@@ -551,8 +551,9 @@ func _build_openscad(node: Dictionary, _parent: Node3D) -> Node3D:
 	var host: Node3D = Node3D.new()
 	host.name = str(node.get("name", node.get("id", "OpenScad")))
 	_scad.add_child(host)
+	_add_openscad_loading_placeholder(host)
 	var sidecar: String = str(node.get("sidecar_url", ""))
-	var callback: Callable = _on_openscad_ready.bind(node)
+	var callback: Callable = _on_openscad_ready.bind(node, host)
 	_mesh_loader_script.call("request_openscad_compile", host, code, sidecar, callback)
 	return host
 
@@ -577,12 +578,143 @@ func _on_callout_input(event: InputEvent, callout_id: String, node: Dictionary) 
 			callout_clicked.emit(_part_id, callout_id, _payload_of(node))
 
 
-func _on_openscad_ready(_result: Variant = null, node: Dictionary = {}) -> void:
+func _add_openscad_loading_placeholder(host: Node3D) -> void:
+	if host == null or not is_instance_valid(host):
+		return
+	if host.get_node_or_null("OpenScadLoadingPlaceholder") != null:
+		return
+	var label := Label3D.new()
+	label.name = "OpenScadLoadingPlaceholder"
+	label.text = "Compilando OpenSCAD..."
+	label.font_size = 32
+	label.pixel_size = 0.0018
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.modulate = Color(0.62, 0.55, 0.98, 0.95)
+	label.outline_size = 6
+	label.outline_modulate = Color(0.04, 0.05, 0.10, 0.80)
+	label.position = Vector3(0.0, 0.12, 0.0)
+	label.set_meta("openscad_placeholder", true)
+	host.add_child(label)
+
+
+func _clear_openscad_placeholders(host: Node3D) -> void:
+	if host == null or not is_instance_valid(host):
+		return
+	for child in host.get_children():
+		if child is HTTPRequest:
+			continue
+		var lname: String = str(child.name).to_lower()
+		if child.has_meta("openscad_placeholder") or lname.contains("placeholder") or lname.contains("loading"):
+			host.remove_child(child)
+			child.queue_free()
+
+
+func _set_openscad_placeholder_text(host: Node3D, text: String) -> void:
+	if host == null or not is_instance_valid(host):
+		return
+	var ph := host.get_node_or_null("OpenScadLoadingPlaceholder") as Label3D
+	if ph == null or not is_instance_valid(ph):
+		_add_openscad_loading_placeholder(host)
+		ph = host.get_node_or_null("OpenScadLoadingPlaceholder") as Label3D
+	if ph != null and is_instance_valid(ph):
+		ph.text = text
+		ph.modulate = Color(1.0, 0.55, 0.58, 0.95)
+
+
+func _on_openscad_ready(result: Variant = null, node: Dictionary = {}, host_hint: Node3D = null) -> void:
 	var id: String = str(node.get("id", ""))
-	if id.is_empty():
+	var host: Node3D = null
+	if host_hint != null and is_instance_valid(host_hint):
+		host = host_hint
+	if host == null and not id.is_empty():
+		var by_id: Node = get_node_by_id(id)
+		if by_id is Node3D and is_instance_valid(by_id):
+			host = by_id as Node3D
+	if host == null or not is_instance_valid(host):
 		return
-	if get_node_by_id(id) == null:
+
+	var res: Dictionary = {}
+	if result is Dictionary:
+		res = result as Dictionary
+	if not bool(res.get("ok", false)):
+		_set_openscad_placeholder_text(host, "OpenSCAD: %s" % str(res.get("error", "error")))
+		host.set_meta("openscad_ready", false)
 		return
+
+	var mesh_v: Variant = res.get("node", null)
+	if not (mesh_v is Node3D) or not is_instance_valid(mesh_v as Node3D):
+		_set_openscad_placeholder_text(host, "OpenSCAD: malla vacia")
+		host.set_meta("openscad_ready", false)
+		return
+
+	var mesh_node: Node3D = mesh_v as Node3D
+	_clear_openscad_placeholders(host)
+	if mesh_node.get_parent() != null:
+		mesh_node.get_parent().remove_child(mesh_node)
+	host.add_child(mesh_node)
+	_fit_openscad_mesh_to_host(mesh_node, node)
+	host.set_meta("openscad_ready", true)
+
+
+func _fit_openscad_mesh_to_host(mesh_node: Node3D, node: Dictionary) -> void:
+	if mesh_node == null or not is_instance_valid(mesh_node):
+		return
+	var bounds: Dictionary = _subtree_relative_aabb(mesh_node)
+	if not bool(bounds.get("valid", false)):
+		return
+	var box: AABB = bounds.get("aabb", AABB())
+	var size: Vector3 = box.size
+	var longest: float = maxf(size.x, maxf(size.y, size.z))
+	if longest <= 0.0001:
+		return
+	var target_extent: float = clampf(_to_float(node.get("fit_size", 0.42)), 0.05, 5.0)
+	var fit_scale: float = clampf(target_extent / longest, 0.0001, 10000.0)
+	mesh_node.scale = Vector3.ONE * fit_scale
+	var center: Vector3 = box.position + size * 0.5
+	mesh_node.position = Vector3(
+		-center.x * fit_scale,
+		-box.position.y * fit_scale,
+		-center.z * fit_scale
+	)
+
+
+## Computes the AABB of a subtree relative to `root` (ignoring root transform).
+func _subtree_relative_aabb(root: Node3D) -> Dictionary:
+	var result := AABB()
+	var has_result: bool = false
+	var stack: Array = [[root, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var current: Node = item[0] as Node
+		var xf: Transform3D = item[1] as Transform3D
+		if current is VisualInstance3D:
+			var local_box: AABB = (current as VisualInstance3D).get_aabb()
+			if local_box.size.length_squared() > 0.0000001:
+				var p: Vector3 = local_box.position
+				var s: Vector3 = local_box.size
+				var corners: Array[Vector3] = [
+					p,
+					p + Vector3(s.x, 0.0, 0.0),
+					p + Vector3(0.0, s.y, 0.0),
+					p + Vector3(0.0, 0.0, s.z),
+					p + Vector3(s.x, s.y, 0.0),
+					p + Vector3(s.x, 0.0, s.z),
+					p + Vector3(0.0, s.y, s.z),
+					p + s,
+				]
+				for corner in corners:
+					var pt: Vector3 = xf * corner
+					if not has_result:
+						result = AABB(pt, Vector3.ZERO)
+						has_result = true
+					else:
+						result = result.expand(pt)
+		for child in current.get_children():
+			if child is Node3D:
+				stack.append([child, xf * (child as Node3D).transform])
+	if not has_result:
+		return {"valid": false, "aabb": AABB()}
+	return {"valid": true, "aabb": result}
 
 
 # --- Helpers ----------------------------------------------------------------

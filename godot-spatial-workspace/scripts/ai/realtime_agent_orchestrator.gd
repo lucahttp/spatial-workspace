@@ -98,7 +98,7 @@ func trigger_wake_word(phrase: String = "Hey Buddy") -> void:
 	if state == State.LISTENING or state == State.DELEGATING:
 		return
 	_set_state(State.LISTENING)
-	message_logged.emit("SISTEMA", "🎙️ Wake Word detectado: \"%s\"" % phrase, "#38bdf8")
+	message_logged.emit("Sistema", "Palabra de activación detectada: \"%s\"" % phrase, "#38bdf8")
 	orb_state_requested.emit(1) # State.LISTENING in ThinkingOrb
 
 
@@ -121,7 +121,7 @@ func submit_user_utterance(utterance: String) -> void:
 	var wake_phrases := ["hey buddy", "hello buddy", "hi buddy", "oye orbe", "computer"]
 	for wp in wake_phrases:
 		if lower.begins_with(wp):
-			message_logged.emit("HEYBUDDY", "🎙️ Wake Word detectado: \"%s\"" % wp, "#38bdf8")
+			message_logged.emit("HeyBuddy", "Palabra de activación detectada: \"%s\"" % wp, "#38bdf8")
 			cleaned = cleaned.substr(wp.length()).strip_edges().trim_prefix(",").strip_edges()
 			break
 
@@ -148,15 +148,15 @@ func _on_jev_decision_completed(decision: Dictionary) -> void:
 	var dest_prob: float = decision.get("destructive_probability", 0.0)
 
 	# Log JEV probabilistic reasoning
-	var jev_log := "⚖️ [JEV] Ruta: %s (%.0f%%) · Peligro: %.0f%%" % [
+	var jev_log := "Ruta: %s (%.0f%%). Peligro: %.0f%%" % [
 		route.to_upper(),
 		confidence * 100.0,
 		dest_prob * 100.0
 	]
-	message_logged.emit("FOUNDRY JEV", jev_log, "#a855f7")
+	message_logged.emit("Foundry JEV", jev_log, "#a855f7")
 
 	if is_dest:
-		message_logged.emit("GUARDRAIL", "⚠️ Acción potencialmente destructiva detectada. Requiere confirmación del usuario.", "#ef4444")
+		message_logged.emit("Guardrail", "Acción potencialmente destructiva detectada. Requiere confirmación del usuario.", "#ef4444")
 		orb_state_requested.emit(8) # State.SHAPING (alert)
 		_finish_with_speech("JEV GUARDRAIL", "Atención: La acción solicitada puede ser destructiva. Por favor confirma en la cápsula 3D.")
 		return
@@ -340,7 +340,7 @@ func _execute_expert_agent(agent_name: String, route: Dictionary) -> void:
 			result_data = {"success": true, "summary": "Tarea finalizada"}
 			final_voice_summary = "La tarea fue completada exitosamente."
 
-	message_logged.emit(agent_name.to_upper(), "✅ " + str(result_data.get("summary", "")), "#f59e0b")
+	message_logged.emit(agent_name, str(result_data.get("summary", "")), "#f59e0b")
 	delegation_finished.emit(agent_name, result_data)
 
 	# Return voice response via GPT-Live
@@ -386,7 +386,7 @@ func _try_handle_spatial_orchestrator_intent(utterance: String) -> bool:
 			var csum := provider_revolver.get_cost_summary()
 			mcp_registry.call("populate_artifact", "mcp.cost_telemetry.hud", {
 				"title": "Cost & Revolver Failover",
-				"subtitle": "%s · Failovers=%d" % [String(new_slot.get("model", "")), int(csum.get("failover_count", 0))],
+				"subtitle": "%s, %d cambios de proveedor" % [String(new_slot.get("model", "")), int(csum.get("failover_count", 0))],
 				"body": "Gasto: $%.4f / Tope $%.2f\nAhorro Free Tier: $%.4f" % [
 					float(csum.get("session_spent_usd", 0.0)),
 					float(csum.get("daily_budget_usd", 1.0)),

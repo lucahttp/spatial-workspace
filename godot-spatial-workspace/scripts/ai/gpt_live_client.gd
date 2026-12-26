@@ -376,7 +376,7 @@ func build_session_update_payload() -> Dictionary:
 			"input_audio_format": "pcm16",
 			"output_audio_format": "pcm16",
 			"input_audio_transcription": {
-				"model": "whisper-1",
+				"model": "gpt-4o-mini-transcribe",
 			},
 			"turn_detection": {
 				"type": "server_vad",
@@ -658,6 +658,32 @@ func build_session_update_payload() -> Dictionary:
 						"required": ["scad_code"],
 					},
 				},
+				{
+					"type": "function",
+					"name": "search_3d_models",
+					"description": "Busca modelos 3D reales CC0 (.glb) en internet y los coloca en un arco interactivo frente al usuario.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"query": {"type": "string", "description": "Descripción o tipo de modelo 3D a buscar (ej. silla, linterna, pato, modelos 3d)."},
+							"count": {"type": "integer", "description": "Cantidad de modelos a mostrar (1..4)."},
+						},
+					},
+				},
+				{
+					"type": "function",
+					"name": "create_3d_object",
+					"description": "Crea un objeto 3D multi-parte instantáneo (silla, mesa, lámpara, estantería, taza, pirámide, cubo, toroide, esfera) frente al usuario.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"description": {"type": "string", "description": "Descripción del objeto 3D a armar (ej. 'silla en 3D')."},
+							"title": {"type": "string", "description": "Título opcional."},
+							"use_openscad": {"type": "boolean", "description": "Intentar refinar via sidecar OpenSCAD si está disponible."},
+						},
+						"required": ["description"],
+					},
+				},
 			],
 			"tool_choice": "auto",
 		},
@@ -682,7 +708,7 @@ func _process(delta: float) -> void:
 				else:
 					_is_connecting = false
 					_session_ready = true
-					_status_text = "GPT Live conectado (%s · %s)" % [_model, _voice]
+					_status_text = "GPT Live conectado (%s, %s)" % [_model, _voice]
 					_send_json(build_session_update_payload())
 					connection_changed.emit(true, _status_text)
 
@@ -739,10 +765,10 @@ func handle_server_event(event: Dictionary) -> void:
 			_session_ready = true
 			_last_audio_sent_sec = 0.0
 			_transcript_idle_sec = 0.0
-			_status_text = "GPT Live activo (%s · %s)" % [_model, _voice]
+			_status_text = "GPT Live activo (%s, %s)" % [_model, _voice]
 			connection_changed.emit(true, _status_text)
 		"session.created", "session.updated":
-			_status_text = "GPT Live listo (%s · %s)" % [_model, _voice]
+			_status_text = "GPT Live listo (%s, %s)" % [_model, _voice]
 		"input_audio_buffer.speech_started", "session.input_audio.speech_started":
 			_assistant_text_acc = ""
 			_transcript_idle_sec = 0.0

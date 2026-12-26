@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://scripts/ui/spatial_window_3d.gd"
 ## A spatial panel: a QuadMesh textured with a SubViewport, plus the
 ## visionOS-style floating bottom bar.
 ##
@@ -24,6 +24,9 @@ extends Node3D
 signal close_requested()
 signal drag_ended()
 signal panel_focused(panel: Node3D)
+signal panel_clicked(panel: Node3D)
+signal dwell_state_changed(state_name: String)
+signal detail_expanded_changed(expanded: bool, reason: String)
 ## Emitted when the panel moves between floating, dragging and surface-locked.
 ## [param surface_meta] carries the anchor record for surface states and is
 ## empty for the floating ones.
@@ -37,6 +40,9 @@ const GRIP_MIN_DISTANCE := 0.05
 const DIRECT_GRAB_MARGIN := 0.14
 const BAR_PINCH_RADIUS := 0.09
 const CORNER_HIT_RADIUS := 0.055
+## Shared iteration order for the two hands: avoids allocating [0, 1] on every
+## per-frame call.
+const HANDS: Array[int] = [0, 1]
 
 # Magnetic surface snap: capture radius, detach hysteresis, dwell time and the
 # clearance left between the glass and the wall/table.
@@ -63,9 +69,10 @@ const VisionOSWindowControlsScript := preload("res://scripts/ui/window_controls.
 const VisionOSGlassShader := preload("res://scripts/ui/visionos_panel_glass.gdshader")
 const FaceUserScript := preload("res://scripts/xr/spatial_face_user.gd")
 const ManipulationMathScript := preload("res://scripts/ui/spatial_manipulation_math.gd")
+const HoverDwellScript := preload("res://scripts/ui/spatial_hover_dwell.gd")
 
-## Accent shared by the buttons and the window traffic lights.
-const ACCENT_COLOR := Color("#0ea5e9")
+## Accent shared by the panel buttons (unified VisionOSTheme brand accent).
+const ACCENT_COLOR := Color(1.0, 0.1882, 0.2824, 1.0)
 ## Height (meters) the panel rises while a control is hovered or focused.
 const HOVER_ELEVATION := 0.008
 ## Scale applied by the resize traffic light.
@@ -73,10 +80,10 @@ const RESIZE_SCALE := 1.12
 
 const WINDOW_CONTROLS_MARGIN := 12.0
 ## Traffic light size in SubViewport pixels. The panel viewport maps 940 px to
-## 0.94 m, so 56 px is a ~5.6 cm target: safe to hit with a controller.
-const WINDOW_CONTROLS_BUTTON := 56.0
-const WINDOW_CONTROLS_HEIGHT := 56.0
-const WINDOW_CONTROLS_WIDTH := 184.0
+## 0.94 m, so 60 px is a ~6 cm target (visionOS 60 pt / Meta 60 dp hand target).
+const WINDOW_CONTROLS_BUTTON := 60.0
+const WINDOW_CONTROLS_HEIGHT := 60.0
+const WINDOW_CONTROLS_WIDTH := 196.0
 
 # Internal meta keys used by VisionOSMotion to remember the resting height.
 const _ELEVATION_BASE_META := "_visionos_motion_base_y"
@@ -96,6 +103,7 @@ const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 @export var auto_face_user := true
 @export var orbit_shell_drag: bool = true
 @export var dynamic_angular_scaling: bool = true
+@export var allow_horizontal_tilt: bool = false
 
 var _surface: MeshInstance3D
 var _collider: Area3D
@@ -127,6 +135,29 @@ var _focus_dim_alpha: float = 0.82
 var _resize_base_scale := Vector3.ZERO
 var _visionos_ui_ready := false
 
+# MR Safeguard visual alpha (multiplied with focus_dim/hover_mix in shader via panel_alpha)
+var _mr_safeguard_alpha: float = 1.0
+
+# Viewport render gating: hidden panels never render, and visible idle panels
+# only pulse the texture occasionally instead of every frame. Hover, drag,
+# resize and live content keep the standard always-on path.
+# 0.5 s (2 Hz): the 2D UI of an idle panel barely changes, and four visible
+# project panels used to pulse ~1M px each at 10 Hz.
+const IDLE_VIEWPORT_REFRESH_SEC := 0.5
+var _viewport_shown_cached: bool = false
+var _viewport_active_cached: bool = false
+var _viewport_idle_timer: float = 0.0
+var _continuous_panel_render: bool = false
+## Set by SpatialVisibilityCuller while the panel is outside the camera frustum
+## (or otherwise culled). Colliders and logical visibility stay untouched.
+var _culling_suspended: bool = false
+# Cached node references: `get_node_or_null(viewport_path)` used to run every
+# frame per panel. Null means "not resolved yet"; a freed node is detected with
+# is_instance_valid() so the lookup is retried exactly once after it dies.
+var _panel_viewport_cache: SubViewport = null
+var _bar_viewport_cache: SubViewport = null
+var _bridge_cache: Node = null
+
 # Magnetic snap + persistent surface lock.
 var _placement_state: int = PlacementState.FLOATING_AUTO_FACE
 var _snap_capture_m: float = SNAP_CAPTURE_DEFAULT_M
@@ -153,9 +184,13 @@ var _user_scale_mult: float = 1.0
 var _dynamic_scale_mult: float = 1.0
 var _detach_pop_mult: float = 1.0
 var _resize_start_user_mult: float = 1.0
+var _drag_start_hand_dist: float = 0.0
+var _drag_start_view_distance: float = 1.25
+var _reel_start_depth: float = 1.2
+var _bimanual_rebaseline_needed: bool = false
 var _bimanual_start_user_mult: float = 1.0
 
-const SINGLE_DRAG_DEADZONE_M := 0.012
+const SINGLE_DRAG_DEADZONE_M := 0.015
 
 var _dragging := false
 var _dragging_hand := -1
@@ -181,11 +216,21 @@ var _close_trigger_consumed: Array[bool] = [false, false]
 
 # VisionOS glass surface, SDF shadow, focus dimming & corner resizers
 var _glass_material: ShaderMaterial = null
+var _panel_shape: String = "window"
+var _horizontal_flat: bool = false
+var _tilt_tween: Tween = null
+var _tilt_orb_mesh: MeshInstance3D = null
+var _tilt_orb_mat: StandardMaterial3D = null
+var _tilt_orb_area: Area3D = null
+var _tilt_orb_hovered := false
+var _tilt_consumed: Array[bool] = [false, false]
 var _shadow_mesh: MeshInstance3D = null
 var _panel_hovered := false
 var _corner_handles: Array[MeshInstance3D] = []
 var _corner_areas: Array[Area3D] = []
 var _resizing_corner := false
+var _hover_dwell = HoverDwellScript.new()
+var _dwell_metadata: Dictionary = {}
 var _resize_hand := -1
 var _resize_use_trigger := false
 var _resize_start_dist := 0.25
@@ -223,6 +268,8 @@ func _ready() -> void:
 		_setup_snap_preview()
 		_setup_corner_resizers()
 		_setup_grab_bar()
+	if _bottom_bar != null and _grab_bar_root != null:
+		_bottom_bar.visible = false
 	if _affordance != null:
 		_affordance.position.y = minf(_affordance.position.y, -panel_size.y * 0.5 - 0.092)
 		_affordance.position.z = maxf(_affordance.position.z, 0.024)
@@ -237,6 +284,13 @@ func _ready() -> void:
 			bridge.connect("hover_changed", _on_bridge_hover_changed)
 		if bridge.has_signal("clicked"):
 			bridge.connect("clicked", _on_bridge_clicked)
+	if _hover_dwell != null:
+		if not _hover_dwell.state_changed.is_connected(_on_dwell_state_changed):
+			_hover_dwell.state_changed.connect(_on_dwell_state_changed)
+		if not _hover_dwell.brief_hover_changed.is_connected(_on_brief_hover_changed):
+			_hover_dwell.brief_hover_changed.connect(_on_brief_hover_changed)
+		if not _hover_dwell.detail_expanded_changed.is_connected(_on_detail_expanded_changed):
+			_hover_dwell.detail_expanded_changed.connect(_on_detail_expanded_changed)
 	_setup_visionos_ui()
 	_sync_viewport_update_mode()
 	_sync_colliders_enabled()
@@ -247,6 +301,10 @@ func _notification(what: int) -> void:
 		_sync_viewport_update_mode()
 		_sync_colliders_enabled()
 		if is_inside_tree() and not is_visible_in_tree():
+			if _hover_dwell != null:
+				_hover_dwell.set_hovering(false)
+				if _hover_dwell.is_detail_expanded():
+					_hover_dwell.set_focused_detail(false, "hide")
 			if _dragging:
 				_end_drag()
 			if _resizing_corner:
@@ -260,22 +318,168 @@ func _notification(what: int) -> void:
 
 
 func _sync_viewport_update_mode() -> void:
+	_refresh_viewport_update_mode(0.0, true)
+
+
+## Cached panel SubViewport. Resolved lazily because subclasses assign
+## [member viewport_path] right before calling super._ready().
+func _get_panel_viewport() -> SubViewport:
+	if _panel_viewport_cache != null and is_instance_valid(_panel_viewport_cache):
+		return _panel_viewport_cache
+	_panel_viewport_cache = get_node_or_null(viewport_path) as SubViewport
+	return _panel_viewport_cache
+
+
+## Cached bottom bar SubViewport (the bar mirrors the panel render mode).
+func _get_bar_viewport() -> SubViewport:
+	if _bar_viewport_cache != null and is_instance_valid(_bar_viewport_cache):
+		return _bar_viewport_cache
+	_bar_viewport_cache = null
+	if _bottom_bar != null and is_instance_valid(_bottom_bar):
+		_bar_viewport_cache = _bottom_bar.get_node_or_null(^"BarViewport") as SubViewport
+	return _bar_viewport_cache
+
+
+## Cached "Bridge" child used by the hover dwell pointer queries.
+func _get_bridge() -> Node:
+	if _bridge_cache != null and is_instance_valid(_bridge_cache):
+		return _bridge_cache
+	_bridge_cache = get_node_or_null("Bridge")
+	return _bridge_cache
+
+
+func _refresh_viewport_update_mode(delta: float, force_apply: bool) -> void:
+	var vp := _get_panel_viewport()
+	if vp == null:
+		return
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
-	var mode: SubViewport.UpdateMode = SubViewport.UPDATE_ALWAYS if vis else SubViewport.UPDATE_DISABLED
-	var vp := get_node_or_null(viewport_path) as SubViewport
-	if vp != null:
+	if not vis:
+		if force_apply or _viewport_shown_cached or _viewport_active_cached:
+			_viewport_shown_cached = false
+			_viewport_active_cached = false
+			_viewport_idle_timer = 0.0
+			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
+		return
+	if _culling_suspended:
+		if force_apply or _viewport_shown_cached or _viewport_active_cached:
+			_viewport_shown_cached = false
+			_viewport_active_cached = false
+			_viewport_idle_timer = 0.0
+			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
+		return
+	var active: bool = _panel_needs_active_render()
+	if force_apply or not _viewport_shown_cached or active != _viewport_active_cached:
+		_viewport_shown_cached = true
+		_viewport_active_cached = active
+		_viewport_idle_timer = 0.0
+		_apply_viewport_update_mode(vp, SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_ONCE)
+		return
+	if active:
+		return
+	# Idle pulse: UPDATE_ONCE renders a single frame, then the SubViewport
+	# disables itself until the next pulse.
+	_viewport_idle_timer += delta
+	if _viewport_idle_timer >= IDLE_VIEWPORT_REFRESH_SEC:
+		_viewport_idle_timer = 0.0
+		_apply_viewport_update_mode(vp, SubViewport.UPDATE_ONCE)
+
+
+func _apply_viewport_update_mode(vp: SubViewport, mode: SubViewport.UpdateMode) -> void:
+	if vp != null and is_instance_valid(vp):
 		vp.render_target_update_mode = mode
-	if _bottom_bar != null:
-		var bar_vp := _bottom_bar.get_node_or_null(^"BarViewport") as SubViewport
-		if bar_vp != null:
-			bar_vp.render_target_update_mode = mode
+	var bar_vp := _get_bar_viewport()
+	if bar_vp != null:
+		bar_vp.render_target_update_mode = mode
+
+
+func _panel_needs_active_render() -> bool:
+	if _panel_requests_continuous_render():
+		return true
+	if _dragging or _resizing_corner or _second_hand >= 0:
+		return true
+	if _panel_hovered or not _hovered_buttons.is_empty():
+		return true
+	if _hover_dwell != null and (_hover_dwell.is_hovering() or _hover_dwell.is_detail_expanded()):
+		return true
+	# Typing (or any keyboard/trigger focus inside the panel) must stay smooth:
+	# a focused LineEdit/TextEdit would otherwise only repaint at the idle pulse.
+	var vp := _get_panel_viewport()
+	if vp != null and vp.gui_get_focus_owner() != null:
+		return true
+	if _is_near_field_pointer_active():
+		return true
+	return false
+
+
+## Overridden by live-content panels (video/WebGL/streaming previews) that
+## cannot be throttled to the idle refresh pulse.
+func _panel_requests_continuous_render() -> bool:
+	return _continuous_panel_render
+
+
+## Enables or disables unthrottled rendering for the panel while visible.
+func set_continuous_panel_render(enabled: bool) -> void:
+	if _continuous_panel_render == enabled:
+		return
+	_continuous_panel_render = enabled
+	_sync_viewport_update_mode()
+
+
+## Suspends/restores SubViewport rendering without changing colliders or
+## logical `visible`. Called by SpatialVisibilityCuller at ~8 Hz.
+func set_culling_suspended(suspended: bool) -> void:
+	if _culling_suspended == suspended:
+		return
+	_culling_suspended = suspended
+	if suspended:
+		var vp := _get_panel_viewport()
+		if vp != null:
+			_viewport_shown_cached = false
+			_viewport_active_cached = false
+			_viewport_idle_timer = 0.0
+			_apply_viewport_update_mode(vp, SubViewport.UPDATE_DISABLED)
+	else:
+		_sync_viewport_update_mode()
+
+
+func is_culling_suspended() -> bool:
+	return _culling_suspended
+
+
+## Hovered, focused or dragging panels stay live even during a culling pass.
+func is_culling_exempt() -> bool:
+	return _dragging or _resizing_corner or _second_hand >= 0 \
+		or _panel_hovered or not _hovered_buttons.is_empty()
+
+
+## Local-space bounds used by SpatialVisibilityCuller (metres).
+func get_culling_local_aabb() -> AABB:
+	var w: float = maxf(panel_size.x, 0.1)
+	var h: float = maxf(panel_size.y, 0.1)
+	return AABB(Vector3(-w * 0.5, -h * 0.5, -0.07), Vector3(w, h, 0.14))
+
+
+## Forces one fresh render of the panel texture (useful after content changes
+## while the panel is visible and idle).
+func request_panel_redraw() -> void:
+	if _culling_suspended:
+		return
+	if not is_inside_tree() or not is_visible_in_tree():
+		return
+	var vp := _get_panel_viewport()
+	if vp == null:
+		return
+	_viewport_idle_timer = 0.0
+	var active: bool = _panel_needs_active_render()
+	_viewport_active_cached = active
+	_apply_viewport_update_mode(vp, SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_ONCE)
 
 
 ## Instantiates the 2D content inside the panel viewport when one is set.
 func _build_content() -> void:
 	if content_scene == null:
 		return
-	var viewport := get_node_or_null(viewport_path) as SubViewport
+	var viewport := _get_panel_viewport()
 	if viewport == null:
 		return
 	var host := viewport.get_node_or_null("Content")
@@ -293,10 +497,10 @@ func _build_content() -> void:
 ## The ViewportTexture of a hand written .tscn cannot resolve its viewport
 ## at runtime, so the live texture is bound here.
 func _bind_viewport_texture() -> void:
-	var viewport := get_node_or_null(viewport_path) as SubViewport
+	var viewport := _get_panel_viewport()
 	if viewport == null:
 		return
-	viewport.msaa_2d = Viewport.MSAA_2X
+	viewport.msaa_2d = Viewport.MSAA_DISABLED
 	viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var mat := ShaderMaterial.new()
 	mat.shader = VisionOSGlassShader
@@ -305,17 +509,105 @@ func _bind_viewport_texture() -> void:
 	mat.set_shader_parameter("hover_mix", 0.0)
 	mat.set_shader_parameter("focus_dim", 1.0)
 	mat.set_shader_parameter("panel_alpha", 1.0)
+	var is_pure_circle := _panel_shape == "circle"
+	var is_round := is_pure_circle or _panel_shape == "oval"
+	mat.set_shader_parameter("pure_content_circle", 1.0 if is_pure_circle else 0.0)
+	mat.set_shader_parameter("circle_mask", 1.0 if is_round else 0.0)
+	if is_pure_circle:
+		mat.set_shader_parameter("border_width", 0.0)
+		mat.set_shader_parameter("border_color", Color(0.0, 0.0, 0.0, 0.0))
+	elif is_round:
+		mat.set_shader_parameter("border_width", 0.008)
+		mat.set_shader_parameter("border_color", Color(0.95, 0.94, 0.96, 0.28))
 	_surface.material_override = mat
 	_glass_material = mat
 
 
+func set_panel_shape(shape: String) -> void:
+	var norm := shape.strip_edges().to_lower()
+	if norm.is_empty():
+		norm = "window"
+	_panel_shape = norm
+	var is_pure_circle := norm == "circle"
+	var is_round := is_pure_circle or norm == "oval"
+	if _glass_material != null:
+		_glass_material.set_shader_parameter("pure_content_circle", 1.0 if is_pure_circle else 0.0)
+		_glass_material.set_shader_parameter("circle_mask", 1.0 if is_round else 0.0)
+		if is_pure_circle:
+			_glass_material.set_shader_parameter("border_width", 0.0)
+			_glass_material.set_shader_parameter("border_color", Color(0.0, 0.0, 0.0, 0.0))
+		else:
+			_glass_material.set_shader_parameter("border_width", 0.008 if is_round else 0.004)
+			_glass_material.set_shader_parameter("border_color", Color(0.95, 0.94, 0.96, 0.28) if is_round else Color(0.949, 0.941, 0.961, 0.14))
+	if _shadow_mesh != null:
+		_shadow_mesh.visible = not is_round
+	if is_pure_circle:
+		for h in _corner_handles:
+			h.visible = false
+	_sync_colliders_enabled()
+
+
+func get_panel_shape() -> String:
+	return _panel_shape
+
+
+func set_allow_horizontal_tilt(enabled: bool) -> void:
+	allow_horizontal_tilt = enabled
+	if _tilt_orb_mesh != null:
+		_tilt_orb_mesh.visible = enabled and _grab_bar_enabled
+	_sync_colliders_enabled()
+
+
+func is_horizontal_flat() -> bool:
+	return _horizontal_flat
+
+
+func set_horizontal_flat(flat: bool, animate: bool = true) -> void:
+	_horizontal_flat = flat
+	set_meta("horizontal_flat", flat)
+	var target_x := -PI * 0.5 if flat else 0.0
+	_animate_tilt_pitch(target_x, animate)
+	_update_tilt_orb_visuals()
+	drag_ended.emit()
+
+
+func toggle_horizontal_flat(animate: bool = true) -> bool:
+	set_horizontal_flat(not _horizontal_flat, animate)
+	return _horizontal_flat
+
+
+func set_tilt_pitch_deg(pitch_deg: float, animate: bool = true) -> void:
+	var clamped := clampf(pitch_deg, -90.0, 0.0)
+	_horizontal_flat = clamped <= -45.0
+	set_meta("horizontal_flat", _horizontal_flat)
+	_animate_tilt_pitch(deg_to_rad(clamped), animate)
+	_update_tilt_orb_visuals()
+	drag_ended.emit()
+
+
+func _animate_tilt_pitch(target_x: float, animate: bool) -> void:
+	if _tilt_tween != null and _tilt_tween.is_valid():
+		_tilt_tween.kill()
+		_tilt_tween = null
+	rotation.z = 0.0
+	if animate and is_inside_tree() and not VisionOSMotionScript.reduced_motion:
+		_tilt_tween = create_tween()
+		_tilt_tween.set_trans(Tween.TRANS_CUBIC)
+		_tilt_tween.set_ease(Tween.EASE_OUT)
+		_tilt_tween.tween_property(self, "rotation:x", target_x, 0.28)
+	else:
+		rotation.x = target_x
+
+
 func _process(delta: float) -> void:
+	_refresh_viewport_update_mode(delta, false)
 	if not is_visible_in_tree():
 		if _xr_manager != null and _dragging:
 			_end_drag()
 		return
 
 	_update_idle_facing(delta)
+	_update_hover_dwell(delta)
 
 	if _xr_manager == null:
 		return
@@ -327,7 +619,7 @@ func _process(delta: float) -> void:
 		return
 
 	if not _dragging:
-		for hand: int in [0, 1]:
+		for hand: int in HANDS:
 			if _try_start_corner_resize(hand):
 				return
 			var can_pinch_grab := _xr_manager.can_claim_pinch_press(hand, self)
@@ -341,16 +633,11 @@ func _process(delta: float) -> void:
 					elif can_grip_grab and _xr_manager.claim_grip(hand, self):
 						_start_drag(hand, bar_hit, bool(bar_hit.get("direct", false)), false)
 						return
-			if can_grip_grab:
-				var near_hit := _near_hand_grab_hit(hand)
-				if not near_hit.is_empty() and _xr_manager.claim_grip(hand, self):
-					_start_drag(hand, near_hit, true, false)
-					return
-				var bare_hand: bool = _xr_manager.is_using_bare_hand(hand)
-				if not bare_hand:
-					var ray_hit := _hit_on_panel(hand)
-					if not ray_hit.is_empty() and _xr_manager.claim_grip(hand, self):
-						_start_drag(hand, ray_hit, false, false)
+				# Physical PICO/XR controllers can also squeeze GRIP while aiming at the panel body.
+				if can_grip_grab and _xr_manager.is_physical_controller_active(hand):
+					var panel_hit := _hit_on_panel(hand)
+					if not panel_hit.is_empty() and _xr_manager.claim_grip(hand, self):
+						_start_drag(hand, panel_hit, false, false)
 						return
 		return
 
@@ -370,61 +657,58 @@ func _process(delta: float) -> void:
 			_update_single(_dragging_hand, delta)
 			return
 		else:
-			_update_bimanual()
+			_update_bimanual(delta)
 			return
 
 	# Single-hand dragging
 	if not _is_hand_holding(_dragging_hand, _pinch_bar_drag):
 		var other_hand: int = 1 - _dragging_hand
 		if _xr_manager.can_claim_grip_press(other_hand, self):
-			var hit := _near_hand_grab_hit(other_hand)
-			if hit.is_empty():
-				hit = _hit_on_grab_bar(other_hand)
-			if hit.is_empty() and not _xr_manager.is_using_bare_hand(other_hand):
+			var hit := _hit_on_grab_bar(other_hand)
+			if hit.is_empty() and _xr_manager.is_physical_controller_active(other_hand):
 				hit = _hit_on_panel(other_hand)
 			if not hit.is_empty() and _xr_manager.claim_grip(other_hand, self):
 				_release_hand_claim(_dragging_hand, _pinch_bar_drag)
 				_start_drag(other_hand, hit, bool(hit.get("direct", false)), false)
 				return
 		_end_drag()
+		# Handoff only via the grab bar or a corner handle, never the panel body.
+		if _try_start_corner_resize(other_hand):
+			return
 		return
 
-	# Check if other hand joins for bimanual manipulation (requires rising edge + hit on panel/bar)
+	# Second hand joins for bimanual manipulation. Level-based (not rising-edge:
+	# the second pinch may have started before or on the same frame as the first
+	# grab) and allowed on the grab bar or the panel body.
 	var candidate_second: int = 1 - _dragging_hand
-	if _xr_manager.can_claim_grip_press(candidate_second, self):
-		var sec_grip_hit := _near_hand_grab_hit(candidate_second)
-		if sec_grip_hit.is_empty():
-			sec_grip_hit = _hit_on_grab_bar(candidate_second)
+	if _xr_manager.can_claim_grip(candidate_second, self):
+		var sec_grip_hit := _hit_on_grab_bar(candidate_second)
 		if sec_grip_hit.is_empty():
 			sec_grip_hit = _hit_on_panel(candidate_second)
 		if not sec_grip_hit.is_empty() and _xr_manager.claim_grip(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = false
-			_direct_grab_mode = false
-			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-			if float(_depth[candidate_second]) <= 0.0:
-				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, false, sec_grip_hit)
 			return
-	elif _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch_press(candidate_second, self):
-		var sec_pinch_hit := _near_hand_grab_hit(candidate_second)
-		if sec_pinch_hit.is_empty():
-			sec_pinch_hit = _hit_on_grab_bar(candidate_second)
+	if _xr_manager.is_using_bare_hand(candidate_second) and _xr_manager.can_claim_pinch(candidate_second, self):
+		var sec_pinch_hit := _hit_on_grab_bar(candidate_second)
 		if sec_pinch_hit.is_empty():
 			sec_pinch_hit = _hit_on_panel(candidate_second)
 		if not sec_pinch_hit.is_empty() and _xr_manager.claim_pinch(candidate_second, self):
-			_second_hand = candidate_second
-			_second_use_pinch = true
-			_direct_grab_mode = false
-			_depth[candidate_second] = float(_depth.get(_dragging_hand, _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)))
-			if float(_depth[candidate_second]) <= 0.0:
-				_depth[candidate_second] = _xr_manager.get_aim_origin(candidate_second).distance_to(global_position)
-			_offset[candidate_second] = Vector3.ZERO
-			_begin_bimanual()
+			_attach_second_hand(candidate_second, true, sec_pinch_hit)
 			return
 
 	_update_single(_dragging_hand, delta)
+
+
+## Links the second hand to the current drag and starts bimanual tracking.
+func _attach_second_hand(second_hand: int, use_pinch: bool, hit: Dictionary) -> void:
+	_second_hand = second_hand
+	_second_use_pinch = use_pinch
+	_direct_grab_mode = false
+	var hit_pos: Vector3 = hit.get("position", global_position) as Vector3
+	var sec_depth: float = _xr_manager.get_aim_origin(second_hand).distance_to(hit_pos)
+	_depth[second_hand] = maxf(sec_depth, 0.2)
+	_offset[second_hand] = Vector3.ZERO
+	_begin_bimanual()
 
 
 # --- Dragging --------------------------------------------------------------
@@ -477,6 +761,17 @@ func _start_drag(hand: int, hit: Dictionary = {}, direct: bool = false, pinch_ba
 	_direct_grab_mode = direct
 	_pinch_bar_drag = pinch_bar
 	_depth[hand] = 0.0 if direct else maxf(_xr_manager.get_aim_origin(hand).distance_to(hit_position), 0.15)
+	_reel_start_depth = float(_depth[hand])
+	_drag_start_hand_dist = 0.0
+	_drag_start_view_distance = 1.25
+	var start_view_cam := FaceUserScript.camera_for(self)
+	if start_view_cam == null and is_inside_tree():
+		start_view_cam = get_viewport().get_camera_3d()
+	if start_view_cam != null:
+		_drag_start_view_distance = maxf(start_view_cam.global_position.distance_to(global_position), 0.42)
+	if not direct and start_view_cam != null:
+		_drag_start_hand_dist = start_view_cam.global_position.distance_to(_xr_manager.get_aim_origin(hand))
+	_bimanual_rebaseline_needed = false
 	_offset[hand] = global_position - hit_position
 	_single_drag_unlocked = direct or _placement_state == PlacementState.SURFACE_LOCKED
 	_single_drag_start_point = hit_position
@@ -556,8 +851,11 @@ func face_user() -> void:
 	if to_cam.length_squared() > 0.001:
 		var target_yaw := atan2(to_cam.x, to_cam.z)
 		var target_basis := Basis(Vector3.UP, target_yaw)
-		var tween := create_tween()
-		tween.tween_property(self, "basis", target_basis, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		if VisionOSMotionScript.reduced_motion:
+			transform.basis = target_basis
+		else:
+			var tween := create_tween()
+			tween.tween_property(self, "basis", target_basis, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		SpatialAudioScript.play_chime(get_tree(), global_position)
 
 
@@ -565,6 +863,14 @@ func face_user() -> void:
 ## spawned in the ambient arc, slides them back inside the field of view when
 ## the user turns away for a moment.
 func _update_idle_facing(delta: float) -> void:
+	if _horizontal_flat:
+		if auto_face_user and not _dragging and not _wall_snapped:
+			var flat_cam := FaceUserScript.camera_for(self)
+			if flat_cam != null and not FaceUserScript.is_suspended(self):
+				FaceUserScript.smooth_yaw(self, flat_cam, delta, FaceUserScript.DEFAULT_FOLLOW_SPEED)
+		rotation.x = -PI * 0.5
+		rotation.z = 0.0
+		return
 	if not auto_face_user or _dragging or _wall_snapped:
 		return
 	if _placement_state == PlacementState.SURFACE_LOCKED or _placement_state == PlacementState.ANCHORED_FALLBACK:
@@ -589,6 +895,12 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 		var stick: Vector2 = _xr_manager.call("get_thumbstick", hand)
 		if absf(stick.y) > 0.2:
 			_depth[hand] = clampf(float(_depth.get(hand, 1.2)) + stick.y * delta * _thumbstick_depth_speed, 0.42, 3.6)
+			_reel_start_depth = float(_depth[hand])
+	if not _direct_grab_mode and _xr_manager != null and _xr_manager.is_using_bare_hand(hand) and _drag_start_hand_dist > 0.0:
+		var reel_cam := FaceUserScript.camera_for(self)
+		if reel_cam != null:
+			var cur_hand_dist: float = reel_cam.global_position.distance_to(_xr_manager.get_aim_origin(hand))
+			_depth[hand] = ManipulationMathScript.compute_nonlinear_reel_depth(_reel_start_depth, cur_hand_dist - _drag_start_hand_dist, 0.42, 3.2, 1.65)
 
 	var point := Vector3.ZERO
 	if _direct_grab_mode and _xr_manager != null and _xr_manager.has_method("get_hand_grab_point"):
@@ -634,7 +946,7 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			var head_pos: Vector3 = shell_cam.global_position
 			var shell_radius: float = head_pos.distance_to(target_pos)
 			var shell_pose: Dictionary = ManipulationMathScript.compute_spherical_orbit_pose(
-				head_pos, target_pos, shell_radius, 0.85, 3.2)
+				head_pos, target_pos, shell_radius, 0.42, 3.2)
 			if shell_pose.has("position"):
 				var shell_position: Vector3 = shell_pose.get("position", target_pos) as Vector3
 				target_pos = shell_position
@@ -644,47 +956,53 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 	if snap_to_room_surfaces and _xr_manager != null and Time.get_ticks_msec() >= _snap_suppress_until_ms:
 		var origin := _xr_manager.get_aim_origin(hand)
 		var dir := _xr_manager.get_aim_direction(hand)
-		if dir.length_squared() > 0.0001 and get_world_3d() != null:
-			var room_q := PhysicsRayQueryParameters3D.create(origin, target_pos + dir.normalized() * 0.06, 0x0001)
-			room_q.collide_with_bodies = true
-			room_q.collide_with_areas = false
-			var room_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(room_q)
-			if not room_hit.is_empty():
-				var hit_pos: Vector3 = room_hit["position"]
-				var hit_normal: Vector3 = (room_hit["normal"] as Vector3).normalized()
-				var is_wall := absf(hit_normal.y) <= 0.5 and (hit_normal.x * hit_normal.x + hit_normal.z * hit_normal.z) > 0.01
-				var is_table := hit_normal.y >= 0.85
-				var plane_distance: float = absf((target_pos - hit_pos).dot(hit_normal))
-				if (is_wall or is_table) and plane_distance <= _snap_capture_m:
-					_snap_dwell_timer += delta
-					var snap_offset: float = WALL_SNAP_OFFSET_M if is_wall else TABLE_SNAP_OFFSET_M
-					if _snap_dwell_timer >= SNAP_DWELL_SEC:
-						_hide_snap_preview()
-						_locked_candidate = true
-						_locked_surface_kind = "wall" if is_wall else "table"
-						_locked_surface_pos = hit_pos
-						_locked_surface_normal = hit_normal
-						target_pos = hit_pos + hit_normal * snap_offset
-						if is_wall:
-							_locked_surface_yaw = atan2(hit_normal.x, hit_normal.z)
-							rotation.y = _locked_surface_yaw
-							snapped_to_wall = true
-						else:
-							rotation.x = 0.0
-							rotation.z = 0.0
-						if _snap_sound_armed:
-							_snap_sound_armed = false
-							_play_snap_lock_sound(target_pos)
-					else:
-						var preview_pos: Vector3 = hit_pos + hit_normal * snap_offset
-						var preview_yaw: float = rotation.y
-						if is_wall:
-							preview_yaw = atan2(hit_normal.x, hit_normal.z)
-						_show_snap_preview(preview_pos, preview_yaw)
+		var snap_eval: Dictionary = evaluate_space_wall_table_snap(
+			origin,
+			dir,
+			target_pos,
+			_snap_capture_m,
+			WALL_SNAP_OFFSET_M,
+			TABLE_SNAP_OFFSET_M
+		)
+		if bool(snap_eval.get("matched", false)):
+			var hit_pos: Vector3 = snap_eval.get("hit_pos", target_pos) as Vector3
+			var hit_normal: Vector3 = snap_eval.get("normal", Vector3.UP) as Vector3
+			var surface_kind: String = String(snap_eval.get("kind", "wall"))
+			var is_wall: bool = surface_kind == "wall"
+			var snap_pos: Vector3 = snap_eval.get("snap_pos", target_pos) as Vector3
+			var snap_yaw: float = float(snap_eval.get("yaw", rotation.y))
+			_snap_dwell_timer += delta
+			if _snap_dwell_timer >= SNAP_DWELL_SEC:
+				_hide_snap_preview()
+				_locked_candidate = true
+				_locked_surface_kind = surface_kind
+				_locked_surface_pos = hit_pos
+				_locked_surface_normal = hit_normal
+				target_pos = snap_pos
+				if is_wall:
+					_locked_surface_yaw = snap_yaw
+					rotation.y = _locked_surface_yaw
+					snapped_to_wall = true
 				else:
-					_reset_snap_candidate()
+					if allow_horizontal_tilt:
+						_horizontal_flat = true
+						set_meta("horizontal_flat", true)
+						rotation.x = -PI * 0.5
+						rotation.z = 0.0
+						_update_tilt_orb_visuals()
+					else:
+						rotation.x = 0.0
+						rotation.z = 0.0
+				if _snap_sound_armed:
+					_snap_sound_armed = false
+					_play_snap_lock_sound(target_pos)
+					var space_ctrl := get_space_controller()
+					if space_ctrl != null and space_ctrl.has_method("notify_surface_snapped"):
+						space_ctrl.call("notify_surface_snapped", name, surface_kind, target_pos)
 			else:
-				_reset_snap_candidate()
+				_show_snap_preview(snap_pos, snap_yaw if is_wall else rotation.y)
+		else:
+			_reset_snap_candidate()
 
 	if shell_pose_applied and not snapped_to_wall and not _locked_candidate:
 		rotation.y = lerp_angle(rotation.y, shell_pose_yaw, clampf(delta * _panel_drag_yaw_follow_speed, 0.0, 1.0))
@@ -695,10 +1013,31 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 			if scale_cam != null:
 				var view_distance: float = scale_cam.global_position.distance_to(target_pos)
 				_dynamic_scale_mult = ManipulationMathScript.compute_dynamic_angular_scale(
-					view_distance, 1.25, 0.68, 2.15)
+					view_distance, maxf(_drag_start_view_distance, 0.42), 0.68, 1.65)
 				_apply_total_scale()
 
-	global_position = target_pos
+	if allow_horizontal_tilt and not snapped_to_wall and _xr_manager != null:
+		var tilt_cam := FaceUserScript.camera_for(self)
+		var aim_d: Vector3 = _xr_manager.get_aim_direction(hand)
+		var drop_m: float = (tilt_cam.global_position.y - target_pos.y) if tilt_cam != null else 0.0
+		if not _horizontal_flat and ((drop_m >= 0.44 and aim_d.y <= -0.50) or drop_m >= 0.56):
+			_horizontal_flat = true
+			set_meta("horizontal_flat", true)
+			_update_tilt_orb_visuals()
+		elif _horizontal_flat and drop_m <= 0.24 and aim_d.y >= -0.28:
+			_horizontal_flat = false
+			set_meta("horizontal_flat", false)
+			_update_tilt_orb_visuals()
+		var desired_pitch := -PI * 0.5 if _horizontal_flat else 0.0
+		rotation.x = lerp_angle(rotation.x, desired_pitch, clampf(delta * 8.0, 0.0, 1.0))
+		rotation.z = 0.0
+
+	var step_dist: float = global_position.distance_to(target_pos)
+	if _locked_candidate or snapped_to_wall or step_dist > 0.6:
+		global_position = target_pos
+	else:
+		var follow_rate: float = lerpf(12.0, 28.0, clampf(step_dist / 0.08, 0.0, 1.0))
+		global_position = global_position.lerp(target_pos, clampf(1.0 - exp(-follow_rate * delta), 0.0, 1.0))
 	_wall_snapped = snapped_to_wall
 	_face_orbit_timer = 0.0
 	if _locked_candidate:
@@ -720,24 +1059,20 @@ func _update_single(hand: int, delta: float = 0.016) -> void:
 ## surface: more than [member _snap_detach_m] off the plane, or more than
 ## [constant SNAP_DETACH_ANGLE_DEG] of rotation around it.
 func _should_detach_surface(target_pos: Vector3) -> bool:
-	var dist_from_plane: float = absf((target_pos - _locked_surface_pos).dot(_locked_surface_normal))
-	if dist_from_plane > _snap_detach_m:
-		return true
-	# Orientation: how far the aim ray has swung since the panel was grabbed.
-	if _xr_manager != null and _dragging_hand >= 0 and _locked_aim_dir.length_squared() > 0.0001:
-		var aim_now: Vector3 = _xr_manager.get_aim_direction(_dragging_hand)
-		if aim_now.length_squared() > 0.0001:
-			var aim_angle: float = _locked_aim_dir.normalized().angle_to(aim_now.normalized())
-			if aim_angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
-				return true
-	var dir_now: Vector3 = target_pos - _locked_panel_pos
-	var start_flat: Vector3 = _locked_grab_dir - _locked_surface_normal * _locked_grab_dir.dot(_locked_surface_normal)
-	var now_flat: Vector3 = dir_now - _locked_surface_normal * dir_now.dot(_locked_surface_normal)
-	if start_flat.length_squared() > 0.0004 and now_flat.length_squared() > 0.0004:
-		var angle: float = start_flat.normalized().angle_to(now_flat.normalized())
-		if angle > deg_to_rad(SNAP_DETACH_ANGLE_DEG):
-			return true
-	return false
+	var aim_now := Vector3.ZERO
+	if _xr_manager != null and _dragging_hand >= 0:
+		aim_now = _xr_manager.get_aim_direction(_dragging_hand)
+	return should_detach_locked_surface(
+		target_pos,
+		_locked_surface_pos,
+		_locked_surface_normal,
+		_locked_panel_pos,
+		_locked_grab_dir,
+		_locked_aim_dir,
+		aim_now,
+		_snap_detach_m,
+		SNAP_DETACH_ANGLE_DEG
+	)
 
 
 ## Leaves the anchored surface with a short micro-pop and resumes free dragging.
@@ -766,6 +1101,8 @@ func _play_detach_pop() -> void:
 	_sync_user_scale_from_current()
 	_detach_pop_mult = 1.0
 	_apply_total_scale()
+	if VisionOSMotionScript.reduced_motion:
+		return
 	_detach_pop_tween = create_tween()
 	_detach_pop_tween.tween_method(_set_detach_pop_mult, 1.0, 1.03, 0.10).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	_detach_pop_tween.tween_method(_set_detach_pop_mult, 1.03, 1.0, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
@@ -796,6 +1133,8 @@ func _reset_detach_pop() -> void:
 func _restore_user_scale_after_drag() -> void:
 	var needs_apply: bool = not is_equal_approx(_dynamic_scale_mult, 1.0) \
 		or not is_equal_approx(_detach_pop_mult, 1.0)
+	if not is_equal_approx(_dynamic_scale_mult, 1.0):
+		_user_scale_mult = clampf(_user_scale_mult * _dynamic_scale_mult, 0.35, 3.0)
 	_reset_detach_pop()
 	_dynamic_scale_mult = 1.0
 	if needs_apply:
@@ -852,7 +1191,7 @@ func _setup_snap_preview() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	mat.albedo_color = Color(0.30, 0.86, 1.0, 0.26)
+	mat.albedo_color = Color(0.92, 0.96, 1.0, 0.24)
 	ghost.material_override = mat
 	ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ghost.top_level = true
@@ -1015,21 +1354,32 @@ func _begin_bimanual() -> void:
 	_bimanual_mid_offset = global_position - (pa + pb) * 0.5
 	_bimanual_scale_unlocked = false
 	_bimanual_rot_unlocked = false
+	_bimanual_rebaseline_needed = false
 	_reset_detach_pop()
 	if _xr_manager != null and _xr_manager.has_method("pulse_haptic"):
 		_xr_manager.call("pulse_haptic", _dragging_hand, 120.0, 0.22, 0.04)
 		_xr_manager.call("pulse_haptic", _second_hand, 120.0, 0.22, 0.04)
 
 
-func _update_bimanual() -> void:
+func _update_bimanual(delta: float = 0.016) -> void:
 	var a := _bimanual_point(_dragging_hand)
 	var b := _bimanual_point(_second_hand)
 	if a.is_empty() or b.is_empty():
 		return
 	var pa: Vector3 = a["position"]
 	var pb: Vector3 = b["position"]
+	var span_m: float = pa.distance_to(pb)
+	if span_m < 0.13:
+		_bimanual_rebaseline_needed = true
+		return
+	if _bimanual_rebaseline_needed:
+		if span_m < 0.15:
+			return
+		_bimanual_rebaseline_needed = false
+		_begin_bimanual()
+		return
 	if _bimanual_scale_enabled:
-		var distance := pa.distance_to(pb)
+		var distance := span_m
 		var ratio := distance / maxf(_bimanual_start_distance, GRIP_MIN_DISTANCE)
 		if not _bimanual_scale_unlocked:
 			_bimanual_scale_unlocked = absf(distance - _bimanual_start_distance) >= BIMANUAL_SCALE_DEADZONE_M \
@@ -1045,8 +1395,9 @@ func _update_bimanual() -> void:
 			_bimanual_rot_unlocked = absf(angle_delta) >= deg_to_rad(BIMANUAL_ROTATE_DEADZONE_DEG)
 		if _bimanual_rot_unlocked:
 			rotation.y = _bimanual_start_rotation + angle_delta
-	# The panel follows the midpoint of both grips seamlessly without popping.
-	global_position = ((pa + pb) * 0.5) + _bimanual_mid_offset
+	# The panel follows the midpoint of both grips smoothly without popping.
+	var mid_target: Vector3 = ((pa + pb) * 0.5) + _bimanual_mid_offset
+	global_position = global_position.lerp(mid_target, clampf(1.0 - exp(-18.0 * delta), 0.0, 1.0))
 
 
 ## Signed yaw angle of the vector between two grip points.
@@ -1102,18 +1453,25 @@ func set_bottom_bar_visible(value: bool) -> void:
 	if _bottom_bar == null:
 		return
 	_bottom_bar_visible = value
+	if _grab_bar_root != null:
+		_bottom_bar.visible = false
+		_sync_colliders_enabled()
+		return
 	if value:
 		_bottom_bar.visible = true
 		if _bar_root != null:
 			_bar_root.visible = true
 			VisionOSMotionScript.fade_in(_bar_root)
+		_sync_colliders_enabled()
 		return
 	if _bar_root == null:
 		_bottom_bar.visible = false
+		_sync_colliders_enabled()
 		return
 	var tween := VisionOSMotionScript.fade_out(_bar_root)
 	if tween == null:
 		_bottom_bar.visible = false
+		_sync_colliders_enabled()
 		return
 	tween.finished.connect(_on_bottom_bar_fade_out_finished)
 
@@ -1123,6 +1481,7 @@ func _on_bottom_bar_fade_out_finished() -> void:
 		return
 	if _bottom_bar != null:
 		_bottom_bar.visible = false
+	_sync_colliders_enabled()
 
 
 ## Emits close_requested; the workspace decides what to do with it.
@@ -1132,9 +1491,23 @@ func request_close() -> void:
 
 
 func _apply_surface_size() -> void:
-	var mesh := _surface.mesh
-	if mesh is QuadMesh:
-		(mesh as QuadMesh).size = panel_size
+	if _surface != null and _surface.mesh is QuadMesh:
+		if not _surface.mesh.has_meta("_spatial_unique"):
+			var dup_mesh: QuadMesh = (_surface.mesh as QuadMesh).duplicate() as QuadMesh
+			dup_mesh.set_meta("_spatial_unique", true)
+			_surface.mesh = dup_mesh
+		(_surface.mesh as QuadMesh).size = panel_size
+	if _collider != null and is_instance_valid(_collider):
+		for child in _collider.get_children():
+			if child is CollisionShape3D:
+				var cshape := child as CollisionShape3D
+				if cshape.shape is BoxShape3D:
+					if not cshape.shape.has_meta("_spatial_unique"):
+						var dup_box: BoxShape3D = (cshape.shape as BoxShape3D).duplicate() as BoxShape3D
+						dup_box.set_meta("_spatial_unique", true)
+						cshape.shape = dup_box
+					(cshape.shape as BoxShape3D).size = Vector3(panel_size.x, panel_size.y, 0.02)
+				break
 
 
 ## True while the panel is being dragged with grip or pinch.
@@ -1156,17 +1529,24 @@ func _setup_visionos_ui() -> void:
 	if _visionos_ui_ready:
 		return
 	_visionos_ui_ready = true
+	var panel_viewport := _get_panel_viewport()
+	if panel_viewport != null:
+		# Embedded popup menus (overflow "." buttons, selects) must draw inside
+		# the spatial panel SubViewport instead of spawning host OS windows.
+		panel_viewport.gui_embed_subwindows = true
 	_panel_root = _find_viewport_root()
 	_content_root = _find_content_root()
 	_bar_root = _find_bar_root()
 	_apply_visionos_theme()
 	_bind_control_feedback()
-	_mount_window_controls()
+	# Minimal visionOS chrome: GrabBar + CloseOrb (+ hover-only resize corners).
+	# The legacy traffic lights at the top-right duplicated close and exposed a
+	# no-op minimize button, so every window now owns only its content controls.
 
 
 ## Root Control of the panel SubViewport, when the scene exposes one.
 func _find_viewport_root() -> Control:
-	var viewport := get_node_or_null(viewport_path) as SubViewport
+	var viewport := _get_panel_viewport()
 	if viewport == null:
 		return null
 	var named := viewport.get_node_or_null("PanelRoot") as Control
@@ -1180,7 +1560,7 @@ func _find_viewport_root() -> Control:
 
 ## Host of the 2D content inside the panel SubViewport, when one is used.
 func _find_content_root() -> Control:
-	var viewport := get_node_or_null(viewport_path) as SubViewport
+	var viewport := _get_panel_viewport()
 	if viewport == null:
 		return null
 	return viewport.get_node_or_null("Content") as Control
@@ -1304,7 +1684,7 @@ func _update_elevation() -> void:
 func _is_near_field_pointer_active() -> bool:
 	if _xr_manager == null or not _xr_manager.has_method("is_near_field_interaction"):
 		return false
-	for hand: int in [0, 1]:
+	for hand: int in HANDS:
 		if bool(_xr_manager.call("is_near_field_interaction", hand)):
 			return true
 	return false
@@ -1327,17 +1707,16 @@ func _set_elevation(amount: float) -> void:
 ## height and no animation may fight with it.
 func _cancel_elevation() -> void:
 	_elevation_amount = 0.0
-	var tween := get_meta(_ELEVATION_TWEEN_META, null) as Tween
-	if tween != null and tween.is_valid():
-		tween.kill()
+	if has_meta(_ELEVATION_TWEEN_META):
+		var tween := get_meta(_ELEVATION_TWEEN_META) as Tween
+		if tween != null and tween.is_valid():
+			tween.kill()
+		remove_meta(_ELEVATION_TWEEN_META)
 	if has_meta(_ELEVATION_BASE_META):
 		var stored: Variant = get_meta(_ELEVATION_BASE_META)
 		if stored is float or stored is int:
 			position.y = float(stored)
-	if has_meta(_ELEVATION_BASE_META):
 		remove_meta(_ELEVATION_BASE_META)
-	if has_meta(_ELEVATION_TWEEN_META):
-		remove_meta(_ELEVATION_TWEEN_META)
 
 
 ## Mounts the visionOS traffic lights on top of the panel content and wires
@@ -1353,6 +1732,7 @@ func _mount_window_controls() -> void:
 	controls.name = "WindowControls"
 	controls.set_accent(ACCENT_COLOR)
 	controls.button_size = Vector2(WINDOW_CONTROLS_BUTTON, WINDOW_CONTROLS_BUTTON)
+	controls.apply_styles()
 	controls.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_panel_root.add_child(controls)
 	var width := controls.get_combined_minimum_size().x
@@ -1446,10 +1826,22 @@ func _set_area_enabled(area: Area3D, active: bool) -> void:
 func _sync_colliders_enabled() -> void:
 	var vis: bool = is_visible_in_tree() if is_inside_tree() else visible
 	var active: bool = vis and _panel_visible
+	if _grab_bar_root != null and _bottom_bar != null:
+		_bottom_bar.visible = false
 	_set_area_enabled(_collider, active)
 	_set_area_enabled(_grab_bar_area, active and _grab_bar_enabled)
 	_set_area_enabled(_close_orb_area, active and _grab_bar_enabled)
-	var corners_active := active and (_panel_hovered or _resizing_corner) and not _dragging
+	_set_area_enabled(_tilt_orb_area, active and _grab_bar_enabled and allow_horizontal_tilt)
+	if _tilt_orb_mesh != null:
+		_tilt_orb_mesh.visible = active and _grab_bar_enabled and allow_horizontal_tilt
+	var bottom_bar_collider: Area3D = null
+	if _bottom_bar != null:
+		bottom_bar_collider = _bottom_bar.get_node_or_null("BarCollider") as Area3D
+		if bottom_bar_collider == null:
+			bottom_bar_collider = _bottom_bar.find_child("BarCollider", true, false) as Area3D
+	var bottom_bar_active: bool = active and _bottom_bar != null and _bottom_bar.visible and _bottom_bar_visible
+	_set_area_enabled(bottom_bar_collider, bottom_bar_active)
+	var corners_active := active and (_panel_shape != "circle") and (_panel_hovered or _resizing_corner) and not _dragging
 	for area: Area3D in _corner_areas:
 		_set_area_enabled(area, corners_active)
 
@@ -1488,6 +1880,8 @@ func apply_interaction_rules(rules: Dictionary) -> void:
 		_snap_detach_m = clampf(float(rules.get("snap_detach_cm", SNAP_DETACH_DEFAULT_M * 100.0)) * 0.01, 0.14, 0.35)
 	if rules.has("hover_elevation_mm"):
 		_hover_elevation_m = clampf(float(rules.get("hover_elevation_mm", 8.0)) * 0.001, 0.0, 0.020)
+	if rules.has("hover_dwell_detail_sec") and _hover_dwell != null:
+		_hover_dwell.set_detail_delay_sec(float(rules.get("hover_dwell_detail_sec", 8.0)))
 	if rules.has("focus_dim_alpha"):
 		_focus_dim_alpha = clampf(float(rules.get("focus_dim_alpha", 0.82)), 0.45, 1.0)
 	if rules.has("orbit_shell_windows"):
@@ -1504,7 +1898,7 @@ func set_focus_dim(dimmed: bool) -> void:
 	var target := _focus_dim_alpha if dimmed else 1.0
 	if _focus_tween != null and _focus_tween.is_valid():
 		_focus_tween.kill()
-	if not is_inside_tree():
+	if not is_inside_tree() or VisionOSMotionScript.reduced_motion:
 		_glass_material.set_shader_parameter("focus_dim", target)
 		return
 	var cur: float = float(_glass_material.get_shader_parameter("focus_dim"))
@@ -1523,11 +1917,32 @@ func get_glass_material() -> ShaderMaterial:
 	return _glass_material
 
 
+## MR Safeguard visual alpha (clamped 0.05..1.0)
+## Applies to the glass shader's panel_alpha uniform, preserving focus_dim/hover_mix behavior.
+func set_mr_safeguard_alpha(alpha: float) -> void:
+	var clamped := clampf(alpha, 0.05, 1.0)
+	if is_equal_approx(_mr_safeguard_alpha, clamped):
+		return
+	_mr_safeguard_alpha = clamped
+	if _glass_material != null:
+		_glass_material.set_shader_parameter("panel_alpha", clamped)
+
+
+func get_mr_safeguard_alpha() -> float:
+	return _mr_safeguard_alpha
+
+
 func _on_bridge_hover_changed(hovering: bool) -> void:
 	_panel_hovered = hovering
+	if _hover_dwell != null:
+		var ptr_px: Vector2 = _current_bridge_pointer_px()
+		_hover_dwell.set_hovering(hovering, ptr_px)
 	_update_corner_visibility()
 	if hovering:
 		panel_focused.emit(self)
+	# Hover is an interaction: switch to the always-on path (or back to a
+	# single idle pulse) on the same event instead of waiting for _process.
+	_sync_viewport_update_mode()
 	if _glass_material == null:
 		return
 	var target := 1.0 if hovering else 0.0
@@ -1535,7 +1950,7 @@ func _on_bridge_hover_changed(hovering: bool) -> void:
 		_hover_mix_tween.kill()
 	if _shadow_mesh != null:
 		_shadow_mesh.position.z = -0.022 if (hovering or _dragging) else -0.014
-	if not is_inside_tree():
+	if not is_inside_tree() or VisionOSMotionScript.reduced_motion:
 		_glass_material.set_shader_parameter("hover_mix", target)
 		return
 	var cur: float = float(_glass_material.get_shader_parameter("hover_mix"))
@@ -1550,7 +1965,79 @@ func _on_bridge_hover_changed(hovering: bool) -> void:
 	)
 
 
+func _current_bridge_pointer_px() -> Vector2:
+	var bridge := _get_bridge()
+	if bridge != null and bridge.has_method("get_pointer_position"):
+		var pv: Variant = bridge.call("get_pointer_position")
+		if pv is Vector2:
+			return pv as Vector2
+	return Vector2(-1.0, -1.0)
+
+
+func _update_hover_dwell(delta: float) -> void:
+	if _hover_dwell == null or not _panel_hovered or _dragging or _resizing_corner:
+		return
+	_hover_dwell.step(delta, _current_bridge_pointer_px())
+
+
+func _on_dwell_state_changed(_new_state: int, _prev_state: int) -> void:
+	if _hover_dwell != null:
+		dwell_state_changed.emit(_hover_dwell.get_state_name())
+
+
+func _on_brief_hover_changed(_active: bool) -> void:
+	pass
+
+
+func _on_detail_expanded_changed(expanded: bool, reason: String) -> void:
+	if _content_root != null and is_instance_valid(_content_root):
+		for child in _content_root.get_children():
+			if child != null and is_instance_valid(child) and child.has_method("set_detail_expanded"):
+				child.call("set_detail_expanded", expanded)
+	detail_expanded_changed.emit(expanded, reason)
+
+
+func get_hover_dwell():
+	return _hover_dwell
+
+
+func get_dwell_state() -> String:
+	return _hover_dwell.get_state_name() if _hover_dwell != null else "rest"
+
+
+func is_detail_expanded() -> bool:
+	return _hover_dwell.is_detail_expanded() if _hover_dwell != null else false
+
+
+func get_dwell_progress() -> float:
+	return _hover_dwell.get_dwell_progress() if _hover_dwell != null else 0.0
+
+
+func set_detail_expanded(expanded: bool, reason: String = "api") -> void:
+	if _hover_dwell != null:
+		_hover_dwell.set_focused_detail(expanded, reason)
+
+
+func set_dwell_metadata(meta: Dictionary) -> void:
+	_dwell_metadata = meta.duplicate(true)
+
+
+func get_dwell_metadata() -> Dictionary:
+	return _dwell_metadata.duplicate(true)
+
+
+func advance_dwell_for_test(delta: float, pointer_px: Vector2 = Vector2(-1.0, -1.0)) -> String:
+	if _hover_dwell == null:
+		return "rest"
+	_panel_hovered = true
+	if not _hover_dwell.is_hovering():
+		_hover_dwell.set_hovering(true, pointer_px)
+	_hover_dwell.step(delta, pointer_px)
+	return _hover_dwell.get_state_name()
+
+
 func _on_bridge_clicked() -> void:
+	panel_clicked.emit(self)
 	panel_focused.emit(self)
 
 
@@ -1637,7 +2124,7 @@ func _setup_corner_resizers() -> void:
 
 
 func _update_corner_visibility() -> void:
-	var show_handles := (_panel_hovered or _resizing_corner) and not _dragging and _panel_visible
+	var show_handles := (_panel_shape != "circle") and (_panel_hovered or _resizing_corner) and not _dragging and _panel_visible
 	for h in _corner_handles:
 		h.visible = show_handles
 	_sync_colliders_enabled()
@@ -1648,184 +2135,115 @@ func _setup_grab_bar() -> void:
 		return
 	var bar_w := clampf(panel_size.x * 0.34, 0.18, 0.34)
 	_grab_bar_half_w = clampf(panel_size.x * 0.24, 0.14, 0.23)
-
-	_grab_bar_root = Node3D.new()
+	var col_w := maxf(bar_w + 0.06, clampf(panel_size.x * 0.50, 0.28, 0.48))
+	var chrome := get_surface_chrome()
+	chrome.attach(self, Vector3(0.0, -panel_size.y * 0.5 - 0.044, 0.016), bar_w, col_w, true, 0.0075, 0.042)
+	chrome.half_width = _grab_bar_half_w
+	_grab_bar_root = chrome.root
 	_grab_bar_root.name = "GrabBar"
-	_grab_bar_root.position = Vector3(0.0, -panel_size.y * 0.5 - 0.044, 0.016)
-	add_child(_grab_bar_root)
+	_grab_bar_mesh = chrome.grab_bar_mesh
+	_grab_bar_mat = chrome.grab_bar_mat
+	_grab_bar_area = chrome.grab_bar_area
+	_close_orb_mesh = chrome.close_orb_mesh
+	_close_orb_mat = chrome.close_orb_mat
+	_close_orb_area = chrome.close_orb_area
+	_setup_tilt_orb(bar_w)
 
-	_grab_bar_mesh = MeshInstance3D.new()
-	_grab_bar_mesh.name = "GrabBarPill"
-	var pill := CapsuleMesh.new()
-	pill.radius = 0.0075
-	pill.height = bar_w
-	pill.radial_segments = 12
-	pill.rings = 4
-	_grab_bar_mesh.mesh = pill
-	_grab_bar_mesh.rotation = Vector3(0.0, 0.0, PI * 0.5)
-	_grab_bar_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_grab_bar_mat = StandardMaterial3D.new()
-	_grab_bar_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_grab_bar_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_grab_bar_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_grab_bar_mat.albedo_color = Color(0.88, 0.94, 1.0, 0.68)
-	_grab_bar_mesh.material_override = _grab_bar_mat
-	_grab_bar_root.add_child(_grab_bar_mesh)
+func _setup_tilt_orb(bar_w: float) -> void:
+	if _grab_bar_root == null or _tilt_orb_mesh != null:
+		return
+	var orb := MeshInstance3D.new()
+	orb.name = "TiltOrb"
+	var sp := SphereMesh.new()
+	sp.radius = 0.013
+	sp.height = 0.026
+	sp.radial_segments = 16
+	sp.rings = 8
+	orb.mesh = sp
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.95, 0.94, 0.96, 0.50)
+	orb.material_override = mat
+	orb.position = Vector3(bar_w * 0.5 + 0.042, 0.0, 0.0)
+	orb.visible = allow_horizontal_tilt and _grab_bar_enabled
+	_grab_bar_root.add_child(orb)
+	_tilt_orb_mesh = orb
+	_tilt_orb_mat = mat
 
-	_grab_bar_area = Area3D.new()
-	_grab_bar_area.name = "GrabBarCollider"
-	_grab_bar_area.collision_layer = 2
-	_grab_bar_area.collision_mask = 0
-	_grab_bar_area.monitorable = true
-	var bar_shape := CollisionShape3D.new()
-	var bar_box := BoxShape3D.new()
-	bar_box.size = Vector3(clampf(panel_size.x * 0.48, 0.28, 0.46), 0.072, 0.048)
-	bar_shape.shape = bar_box
-	_grab_bar_area.add_child(bar_shape)
-	_grab_bar_root.add_child(_grab_bar_area)
+	var area := Area3D.new()
+	area.name = "TiltOrbCollider"
+	area.collision_layer = 2 if orb.visible else 0
+	area.collision_mask = 0
+	area.monitorable = orb.visible
+	var sh := CollisionShape3D.new()
+	var b := BoxShape3D.new()
+	b.size = Vector3(0.056, 0.056, 0.036)
+	sh.shape = b
+	area.add_child(sh)
+	orb.add_child(area)
+	_tilt_orb_area = area
+	_update_tilt_orb_visuals()
 
-	_close_orb_mesh = MeshInstance3D.new()
-	_close_orb_mesh.name = "CloseOrb"
-	var orb_sp := SphereMesh.new()
-	orb_sp.radius = 0.015
-	orb_sp.height = 0.030
-	orb_sp.radial_segments = 16
-	orb_sp.rings = 8
-	_close_orb_mesh.mesh = orb_sp
-	_close_orb_mesh.position = Vector3(-bar_w * 0.5 - 0.042, 0.0, 0.0)
-	_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
-	_close_orb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	_close_orb_mat = StandardMaterial3D.new()
-	_close_orb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_close_orb_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
-	_close_orb_mesh.material_override = _close_orb_mat
-	_grab_bar_root.add_child(_close_orb_mesh)
-
-	var x_lbl := Label3D.new()
-	x_lbl.name = "CloseGlyph"
-	x_lbl.text = "x"
-	x_lbl.font_size = 32
-	x_lbl.pixel_size = 0.00055
-	x_lbl.position = Vector3(-bar_w * 0.5 - 0.042, 0.0, 0.008)
-	x_lbl.modulate = Color(0.96, 0.98, 1.0, 0.94)
-	x_lbl.outline_size = 0
-	x_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_grab_bar_root.add_child(x_lbl)
-
-	_close_orb_area = Area3D.new()
-	_close_orb_area.name = "CloseOrbCollider"
-	_close_orb_area.collision_layer = 2
-	_close_orb_area.collision_mask = 0
-	_close_orb_area.monitorable = true
-	var orb_shape := CollisionShape3D.new()
-	var orb_box := BoxShape3D.new()
-	orb_box.size = Vector3(0.055, 0.055, 0.04)
-	orb_shape.shape = orb_box
-	_close_orb_area.add_child(orb_shape)
-	_close_orb_area.position = Vector3(-bar_w * 0.5 - 0.042, 0.0, 0.0)
-	_grab_bar_root.add_child(_close_orb_area)
+func _update_tilt_orb_visuals() -> void:
+	if _tilt_orb_mat == null:
+		return
+	if _horizontal_flat:
+		_tilt_orb_mat.albedo_color = Color(0.38, 0.88, 0.78, 1.0 if _tilt_orb_hovered else 0.90)
+	else:
+		_tilt_orb_mat.albedo_color = Color(0.95, 0.94, 0.96, 0.95 if _tilt_orb_hovered else 0.50)
 
 
 func _update_grab_bar_and_close() -> void:
 	if _grab_bar_root == null or _xr_manager == null:
 		return
-	var hovered_bar := false
-	var hovered_close := false
-	for hand: int in [0, 1]:
-		if not hovered_bar and not _hit_on_grab_bar(hand).is_empty():
-			hovered_bar = true
-		var on_close := _hit_on_close_orb(hand)
-		if on_close:
-			hovered_close = true
-			if _xr_manager.is_trigger_just_pressed(hand):
-				if not _close_trigger_consumed[hand]:
-					_close_trigger_consumed[hand] = true
-					request_close()
-					return
-			elif not _xr_manager.is_trigger_pressed(hand):
-				_close_trigger_consumed[hand] = false
-		else:
-			if not _xr_manager.is_trigger_pressed(hand):
-				_close_trigger_consumed[hand] = false
-
-	_grab_bar_hovered = hovered_bar
-	_close_orb_hovered = hovered_close
-
-	if _grab_bar_mat != null and _grab_bar_mesh != null:
-		if _dragging and _pinch_bar_drag:
-			_grab_bar_mat.albedo_color = Color(0.30, 1.0, 0.65, 1.0)
-			_grab_bar_mesh.scale = Vector3(1.10, 1.15, 1.15)
-		elif _dragging:
-			_grab_bar_mat.albedo_color = Color(1.0, 0.78, 0.25, 1.0)
-			_grab_bar_mesh.scale = Vector3(1.10, 1.15, 1.15)
-		elif _grab_bar_hovered:
-			_grab_bar_mat.albedo_color = Color(0.45, 0.96, 1.0, 0.98)
-			_grab_bar_mesh.scale = Vector3(1.08, 1.12, 1.12)
-		else:
-			_grab_bar_mat.albedo_color = Color(0.88, 0.94, 1.0, 0.68)
-			_grab_bar_mesh.scale = Vector3.ONE
-
-	if _close_orb_mat != null and _close_orb_mesh != null:
-		if _close_orb_hovered:
-			_close_orb_mat.albedo_color = Color(1.0, 0.36, 0.38, 0.98)
-			_close_orb_mesh.scale = Vector3(1.18, 1.18, 0.42)
-		else:
-			_close_orb_mat.albedo_color = Color(0.92, 0.32, 0.35, 0.72)
-			_close_orb_mesh.scale = Vector3(1.0, 1.0, 0.35)
-
-
-func _hit_on_grab_bar(hand: int) -> Dictionary:
-	if _grab_bar_root != null:
-		if _xr_manager.has_method("get_hand_index_tip_position"):
-			var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-			if bool(tip_info.get("active", false)):
-				var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-				var local_tip := _grab_bar_root.to_local(tip_pos)
-				if absf(local_tip.x) <= _grab_bar_half_w and absf(local_tip.y) <= 0.048 and absf(local_tip.z) <= 0.065:
-					return {"position": tip_pos, "direct": true}
-		if _xr_manager.has_method("get_hand_grab_point"):
-			var grab_info: Dictionary = _xr_manager.call("get_hand_grab_point", hand)
-			if bool(grab_info.get("active", false)):
-				var g_pos: Vector3 = grab_info.get("position", Vector3.ZERO) as Vector3
-				var local_g := _grab_bar_root.to_local(g_pos)
-				if absf(local_g.x) <= _grab_bar_half_w and absf(local_g.y) <= 0.055 and absf(local_g.z) <= 0.075:
-					return {"position": g_pos, "direct": true}
-		if _grab_bar_area != null and get_world_3d() != null:
-			var origin := _xr_manager.get_aim_origin(hand)
-			var dir := _xr_manager.get_aim_direction(hand)
-			if dir.length_squared() > 0.0001:
-				var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
-				q.collide_with_areas = true
-				q.collide_with_bodies = false
-				var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-				if not hit.is_empty() and hit.get("collider") == _grab_bar_area:
-					return {"position": hit["position"] as Vector3, "direct": false}
-	return _is_pinch_on_bottom_bar(hand)
-
-
-func _hit_on_close_orb(hand: int) -> bool:
-	if _close_orb_mesh == null or _xr_manager == null:
-		return false
-	if _xr_manager.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			if tip_pos.distance_to(_close_orb_mesh.global_position) <= 0.038:
-				return true
-	if _close_orb_area != null and get_world_3d() != null:
+	var state: Dictionary = get_surface_chrome().update_interaction(_xr_manager, self, _dragging, true)
+	_grab_bar_hovered = bool(state.get("hovered_bar", false))
+	_close_orb_hovered = bool(state.get("hovered_close", false))
+	if bool(state.get("close_requested", false)):
+		request_close()
+		return
+	if not allow_horizontal_tilt or _tilt_orb_area == null or _tilt_orb_area.collision_layer == 0:
+		return
+	var hovered := false
+	for hand: int in HANDS:
+		if not _xr_manager.is_trigger_pressed(hand):
+			_tilt_consumed[hand] = false
+		var hit_orb := false
 		var origin := _xr_manager.get_aim_origin(hand)
 		var dir := _xr_manager.get_aim_direction(hand)
-		if dir.length_squared() > 0.0001:
+		if dir.length_squared() > 0.0001 and get_world_3d() != null:
 			var q := PhysicsRayQueryParameters3D.create(origin, origin + dir.normalized() * 10.0, 0x0002)
 			q.collide_with_areas = true
 			q.collide_with_bodies = false
-			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-			if not hit.is_empty() and hit.get("collider") == _close_orb_area:
-				return true
-	return false
+			var res: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+			if not res.is_empty() and res.get("collider") == _tilt_orb_area:
+				hit_orb = true
+		if not hit_orb and _xr_manager.has_method("get_hand_index_tip_position"):
+			var tip_i: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
+			if bool(tip_i.get("active", false)):
+				var tp: Vector3 = tip_i.get("position", Vector3.ZERO) as Vector3
+				if tp.distance_to(_tilt_orb_mesh.global_position) <= 0.036:
+					hit_orb = true
+		if hit_orb:
+			hovered = true
+			if _xr_manager.is_trigger_just_pressed(hand) and not _tilt_consumed[hand]:
+				_tilt_consumed[hand] = true
+				toggle_horizontal_flat(true)
+				SpatialAudioScript.play_mode_switch(get_tree(), global_position)
+	if hovered != _tilt_orb_hovered:
+		_tilt_orb_hovered = hovered
+		_update_tilt_orb_visuals()
+
+
+func _hit_on_grab_bar(hand: int) -> Dictionary:
+	return get_surface_chrome().hit_grab_bar(_xr_manager, hand, self, true, 0.032, 0.055, 0.070)
+
+
+func _hit_on_close_orb(hand: int) -> bool:
+	return get_surface_chrome().hit_close_orb(_xr_manager, hand, self)
 
 
 func _near_hand_grab_hit(hand: int) -> Dictionary:
@@ -1846,23 +2264,7 @@ func _near_hand_grab_hit(hand: int) -> Dictionary:
 	return {}
 
 
-func _is_pinch_on_bottom_bar(hand: int) -> Dictionary:
-	if _affordance == null or not is_instance_valid(_affordance):
-		return {}
-	if _xr_manager.has_method("get_hand_index_tip_position"):
-		var tip_info: Dictionary = _xr_manager.call("get_hand_index_tip_position", hand)
-		if bool(tip_info.get("active", false)):
-			var tip_pos: Vector3 = tip_info.get("position", Vector3.ZERO) as Vector3
-			if tip_pos.distance_to(_affordance.global_position) <= BAR_PINCH_RADIUS:
-				return {"position": tip_pos, "direct": true}
-	var origin := _xr_manager.get_aim_origin(hand)
-	var dir := _xr_manager.get_aim_direction(hand)
-	if dir.length_squared() > 0.0001:
-		var bar_pos := _affordance.global_position
-		var dist := origin.distance_to(bar_pos)
-		var closest := origin + dir.normalized() * dist
-		if closest.distance_to(bar_pos) <= BAR_PINCH_RADIUS:
-			return {"position": bar_pos, "direct": false}
+func _is_pinch_on_bottom_bar(_hand: int) -> Dictionary:
 	return {}
 
 

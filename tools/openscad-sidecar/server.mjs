@@ -1,4 +1,5 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { readFile, writeFile, unlink } from "node:fs/promises";
 import os from "node:os";
@@ -13,8 +14,28 @@ function execFileAsync(cmd, args, opts) {
   });
 }
 
+function isLoopbackHost(host) {
+  const value = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (value === "localhost" || value === "::1" || value === "::ffff:127.0.0.1") return true;
+  return /^127(?:\.\d{1,3}){3}$/.test(value);
+}
+
+function tokenMatches(candidate, expected) {
+  if (!candidate || !expected) return false;
+  const a = Buffer.from(String(candidate));
+  const b = Buffer.from(String(expected));
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 const PORT = Number(process.env.OPENSCAD_PORT || 4120);
-const HOST = "0.0.0.0";
+const HOST = String(process.env.OPENSCAD_HOST || "127.0.0.1").trim() || "127.0.0.1";
+const LAN_TOKEN = String(
+  process.env.SPATIAL_LAN_TOKEN || process.env.OPENSCAD_LAN_TOKEN || ""
+).trim();
+const ALLOW_UNAUTH_LAN =
+  process.env.OPENSCAD_ALLOW_UNAUTH_LAN === "1" ||
+  process.env.OPENSCAD_ALLOW_UNAUTH_LAN === "true";
 const COMPILE_TIMEOUT_MS = 15000;
 
 let wasmFactory = null;
@@ -113,7 +134,7 @@ async function compileWithCli(scadText) {
 function setCorsHeaders(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, X-OpenSCAD-Token");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
 
@@ -150,12 +171,24 @@ async function handleRequest(req, res) {
     sendJson(res, 200, {
       ok: true,
       backend: backendInfo,
-      port: PORT
+      port: PORT,
+      host: HOST,
+      auth_required: Boolean(LAN_TOKEN)
     });
     return;
   }
   
   if (method === "POST" && url === "/compile") {
+    if (LAN_TOKEN) {
+      const authHeader = String(req.headers.authorization || "");
+      const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      const bearer = match ? match[1].trim() : "";
+      const alt = String(req.headers["x-openscad-token"] || "").trim();
+      if (!tokenMatches(bearer, LAN_TOKEN) && !tokenMatches(alt, LAN_TOKEN)) {
+        sendJson(res, 401, { error: "Unauthorized: Bearer token required" });
+        return;
+      }
+    }
     const chunks = [];
     let totalSize = 0;
     const maxSize = 512 * 1024;
@@ -232,6 +265,13 @@ async function handleRequest(req, res) {
 }
 
 async function main() {
+  if (!isLoopbackHost(HOST) && !LAN_TOKEN && !ALLOW_UNAUTH_LAN) {
+    console.error(
+      `[openscad-sidecar] Refusing to bind non-loopback host "${HOST}" without authentication. ` +
+        "Set SPATIAL_LAN_TOKEN or OPENSCAD_ALLOW_UNAUTH_LAN=1."
+    );
+    process.exit(1);
+  }
   const wasmOk = await initWasm();
   
   if (!wasmOk) {
@@ -251,8 +291,9 @@ async function main() {
   server.listen(PORT, HOST, () => {
     console.log(`[openscad-sidecar] Listening on http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`);
     console.log(`[openscad-sidecar] Backend: ${backendInfo}`);
-    console.log(`[openscad-sidecar] Health: http://127.0.0.1:${PORT}/health`);
-    console.log(`[openscad-sidecar] Compile: POST http://127.0.0.1:${PORT}/compile`);
+    console.log(`[openscad-sidecar] Auth: ${LAN_TOKEN ? "Bearer token required (SPATIAL_LAN_TOKEN)" : "disabled (loopback only)"}`);
+    console.log(`[openscad-sidecar] Health: http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}/health`);
+    console.log(`[openscad-sidecar] Compile: POST http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}/compile`);
   });
   
   server.on("error", (e) => {

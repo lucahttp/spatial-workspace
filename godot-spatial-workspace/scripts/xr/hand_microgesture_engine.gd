@@ -381,118 +381,15 @@ func classify_features(features: PackedFloat32Array) -> Dictionary:
 
 
 static func _finger_curl(joints: Array[Vector3], meta: int, prox: int, inter: int, distal: int, tip: int) -> float:
-	var p_meta: Vector3 = joints[meta]
-	var p_prox: Vector3 = joints[prox]
-	var p_inter: Vector3 = joints[inter]
-	var p_distal: Vector3 = joints[distal]
-	var p_tip: Vector3 = joints[tip]
-	var d0: Vector3 = p_prox - p_meta
-	var d1: Vector3 = p_inter - p_prox
-	var d2: Vector3 = p_distal - p_inter
-	var d3: Vector3 = p_tip - p_distal
-	if d0.length_squared() < 1e-8 or d1.length_squared() < 1e-8 or d2.length_squared() < 1e-8 or d3.length_squared() < 1e-8:
-		return 0.0
-	var v0: Vector3 = d0.normalized()
-	var v1: Vector3 = d1.normalized()
-	var v2: Vector3 = d2.normalized()
-	var v3: Vector3 = d3.normalized()
-	var b0: float = clampf((1.0 - v0.dot(v1)) * 0.5, 0.0, 1.0)
-	var b1: float = clampf((1.0 - v1.dot(v2)) * 0.5, 0.0, 1.0)
-	var b2: float = clampf((1.0 - v2.dot(v3)) * 0.5, 0.0, 1.0)
-	var overall: float = clampf((1.0 - v0.dot(v3)) * 0.5, 0.0, 1.0)
-	return clampf((b0 + b1 + b2) * 0.28 + overall * 0.32, 0.0, 1.0)
+	return XRHandGeometry.compute_finger_curl_chain(joints, meta, prox, inter, distal, tip)
 
 
 static func _thumb_curl(joints: Array[Vector3]) -> float:
-	var p_meta: Vector3 = joints[XRHandTracker.HAND_JOINT_THUMB_METACARPAL]
-	var p_prox: Vector3 = joints[XRHandTracker.HAND_JOINT_THUMB_PHALANX_PROXIMAL]
-	var p_distal: Vector3 = joints[XRHandTracker.HAND_JOINT_THUMB_PHALANX_DISTAL]
-	var p_tip: Vector3 = joints[XRHandTracker.HAND_JOINT_THUMB_TIP]
-	var d0: Vector3 = p_prox - p_meta
-	var d1: Vector3 = p_distal - p_prox
-	var d2: Vector3 = p_tip - p_distal
-	if d0.length_squared() < 1e-8 or d1.length_squared() < 1e-8 or d2.length_squared() < 1e-8:
-		return 0.0
-	var v0: Vector3 = d0.normalized()
-	var v1: Vector3 = d1.normalized()
-	var v2: Vector3 = d2.normalized()
-	var b0: float = clampf((1.0 - v0.dot(v1)) * 0.5, 0.0, 1.0)
-	var b1: float = clampf((1.0 - v1.dot(v2)) * 0.5, 0.0, 1.0)
-	var overall: float = clampf((1.0 - v0.dot(v2)) * 0.5, 0.0, 1.0)
-	return clampf((b0 + b1) * 0.34 + overall * 0.32, 0.0, 1.0)
+	return XRHandGeometry.compute_thumb_curl(joints)
 
 
 static func _compute_geometry(joints: Array[Vector3], palm_span: float) -> Dictionary:
-	if joints.size() < JOINT_COUNT:
-		return {"valid": false}
-	for i in range(JOINT_COUNT):
-		if not joints[i].is_finite():
-			return {"valid": false}
-
-	var span: float = palm_span
-	if not is_finite(span) or span < 0.01:
-		span = DEFAULT_PALM_SPAN
-
-	var i_meta: int = XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL
-	var i_prox: int = XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL
-	var i_inter: int = XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_INTERMEDIATE
-	var i_distal: int = XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_DISTAL
-	var i_tip: int = XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP
-	var thumb_tip: Vector3 = joints[XRHandTracker.HAND_JOINT_THUMB_TIP]
-	var p_prox: Vector3 = joints[i_prox]
-	var axis_vec: Vector3 = joints[i_tip] - p_prox
-	var index_len: float = axis_vec.length()
-	if index_len < 1e-4:
-		return {"valid": false}
-	var axis: Vector3 = axis_vec / index_len
-
-	var rel: Vector3 = thumb_tip - p_prox
-	var proj_m: float = rel.dot(axis)
-	var along_norm: float = proj_m / index_len
-	var ortho_vec: Vector3 = rel - axis * proj_m
-	var ortho_gap_m: float = ortho_vec.length()
-
-	# Lateral direction in the palm plane (index proximal -> pinky proximal),
-	# orthogonalized against the index axis.
-	var lat_raw: Vector3 = joints[XRHandTracker.HAND_JOINT_PINKY_FINGER_PHALANX_PROXIMAL] - p_prox
-	lat_raw = lat_raw - axis * lat_raw.dot(axis)
-	var lateral_dir: Vector3 = Vector3.RIGHT
-	if lat_raw.length_squared() > 1e-8:
-		lateral_dir = lat_raw.normalized()
-	else:
-		var alt_lat: Vector3 = axis.cross(Vector3.UP)
-		if alt_lat.length_squared() > 1e-8:
-			lateral_dir = alt_lat.normalized()
-	var lateral_m: float = rel.dot(lateral_dir)
-
-	var d_prox: float = thumb_tip.distance_to(p_prox)
-	var d_inter: float = thumb_tip.distance_to(joints[i_inter])
-	var d_distal: float = thumb_tip.distance_to(joints[i_distal])
-
-	var features: PackedFloat32Array = PackedFloat32Array()
-	features.resize(FEATURE_COUNT)
-	features[0] = d_prox / span
-	features[1] = d_inter / span
-	features[2] = d_distal / span
-	features[3] = clampf(along_norm, -1.5, 2.5)
-	features[4] = ortho_gap_m / span
-	features[5] = _thumb_curl(joints)
-	features[6] = _finger_curl(joints, i_meta, i_prox, i_inter, i_distal, i_tip)
-	features[7] = clampf(proj_m / span, -2.0, 4.0)
-
-	return {
-		"valid": true,
-		"features": features,
-		"span": span,
-		"thumb_tip": thumb_tip,
-		"index_axis": axis,
-		"lateral_dir": lateral_dir,
-		"index_len": index_len,
-		"proj_m": proj_m,
-		"lateral_m": lateral_m,
-		"along_norm": along_norm,
-		"ortho_gap_m": ortho_gap_m,
-	}
+	return XRHandGeometry.compute_feature_geometry(joints, palm_span)
 
 
 static func extract_features(joints: Array[Vector3], palm_span: float = 0.088) -> PackedFloat32Array:

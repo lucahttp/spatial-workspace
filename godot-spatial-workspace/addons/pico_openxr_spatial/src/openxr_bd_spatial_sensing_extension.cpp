@@ -470,6 +470,12 @@ bool OpenXRBdSpatialSensingExtension::start_spatial_mesh(int p_lod, bool p_enabl
 
 void OpenXRBdSpatialSensingExtension::stop_spatial_mesh() {
 	mesh_dirty = false;
+	last_error = "";
+	// A live query future may still be in flight when a scan freezes or the
+	// provider is recreated. Cancel and drop it *before* stopping the provider;
+	// otherwise the runtime later returns XR_ERROR_RUNTIME_FAILURE from
+	// xrQuerySenseDataCompleteBD on a dead provider.
+	_cancel_pending_futures_for_provider(mesh_provider, true, false, false);
 	if (mesh_provider != XR_NULL_HANDLE && funcs_initialized) {
 		xrStopSenseDataProviderBD(mesh_provider);
 		mesh_provider_state = STATE_STOPPED;
@@ -554,6 +560,7 @@ bool OpenXRBdSpatialSensingExtension::start_spatial_scene() {
 
 void OpenXRBdSpatialSensingExtension::stop_spatial_scene() {
 	scene_dirty = false;
+	_cancel_pending_futures_for_provider(scene_provider, false, true, false);
 	if (scene_provider != XR_NULL_HANDLE && funcs_initialized) {
 		xrStopSenseDataProviderBD(scene_provider);
 		scene_provider_state = STATE_STOPPED;
@@ -661,6 +668,7 @@ bool OpenXRBdSpatialSensingExtension::start_spatial_plane() {
 
 void OpenXRBdSpatialSensingExtension::stop_spatial_plane() {
 	plane_dirty = false;
+	_cancel_pending_futures_for_provider(plane_provider, false, false, true);
 	if (plane_provider != XR_NULL_HANDLE && funcs_initialized) {
 		xrStopSenseDataProviderBD(plane_provider);
 		plane_provider_state = STATE_STOPPED;
@@ -783,6 +791,7 @@ void OpenXRBdSpatialSensingExtension::_complete_future(const PendingFuture &p_pf
 			request_plane_query();
 		}
 
+		last_error = "";
 		emit_signal("provider_started", kind_str, true, (int)XR_SUCCESS);
 		return;
 	}
@@ -810,10 +819,27 @@ void OpenXRBdSpatialSensingExtension::_complete_future(const PendingFuture &p_pf
 	completion.next = nullptr;
 	completion.snapshot = XR_NULL_HANDLE;
 
-	XrResult res = xrQuerySenseDataCompleteBD(p_pf.provider, p_pf.future, &completion);
+		XrResult res = xrQuerySenseDataCompleteBD(p_pf.provider, p_pf.future, &completion);
 	if (XR_FAILED(res) || XR_FAILED(completion.futureResult)) {
 		XrResult code = XR_FAILED(res) ? res : completion.futureResult;
-		_set_error("xrQuerySenseDataCompleteBD failed", code);
+		// A provider that was stopped/recreated while its query future was in
+		// flight can complete with XR_ERROR_RUNTIME_FAILURE. That is a stale
+		// future, not a permanent provider failure: drop it quietly and leave
+		// the cached/snapshot mesh usable.
+		bool provider_still_running =
+				(p_pf.kind == FUTURE_QUERY_MESH && mesh_provider_state == STATE_RUNNING) ||
+				((p_pf.kind == FUTURE_QUERY_SCENE || p_pf.kind == FUTURE_CAPTURE_SCENE) && scene_provider_state == STATE_RUNNING) ||
+				(p_pf.kind == FUTURE_QUERY_PLANE && plane_provider_state == STATE_RUNNING);
+		if (provider_still_running) {
+			_set_error("xrQuerySenseDataCompleteBD failed", code);
+			if (p_pf.kind == FUTURE_QUERY_MESH) {
+				mesh_dirty = true;
+			} else if (p_pf.kind == FUTURE_QUERY_SCENE || p_pf.kind == FUTURE_CAPTURE_SCENE) {
+				scene_dirty = true;
+			} else if (p_pf.kind == FUTURE_QUERY_PLANE) {
+				plane_dirty = true;
+			}
+		}
 		if (completion.snapshot != XR_NULL_HANDLE) {
 			xrDestroySenseDataSnapshotBD(completion.snapshot);
 		}
@@ -825,10 +851,13 @@ void OpenXRBdSpatialSensingExtension::_complete_future(const PendingFuture &p_pf
 	}
 
 	if (p_pf.kind == FUTURE_QUERY_MESH) {
+		last_error = "";
 		_process_mesh_snapshot(completion.snapshot);
 	} else if (p_pf.kind == FUTURE_QUERY_SCENE) {
+		last_error = "";
 		_process_generic_entity_snapshot(completion.snapshot, true);
 	} else if (p_pf.kind == FUTURE_QUERY_PLANE) {
+		last_error = "";
 		_process_generic_entity_snapshot(completion.snapshot, false);
 	}
 
@@ -1605,6 +1634,43 @@ void OpenXRBdSpatialSensingExtension::_cancel_all_futures() {
 		}
 	}
 	pending_futures.clear();
+}
+
+void OpenXRBdSpatialSensingExtension::_cancel_pending_futures_for_provider(
+		XrSenseDataProviderBD p_provider,
+		bool p_is_mesh,
+		bool p_is_scene,
+		bool p_is_plane) {
+	Ref<OpenXRAPIExtension> api = get_openxr_api();
+	XrInstance instance = XR_NULL_HANDLE;
+	if (api.is_valid()) {
+		instance = (XrInstance)api->get_instance();
+	}
+	bool can_cancel = funcs_initialized && xrCancelFutureEXT_ptr && instance != XR_NULL_HANDLE;
+	for (int64_t i = (int64_t)pending_futures.size() - 1; i >= 0; --i) {
+		PendingFuture pf = pending_futures[i];
+		bool matches = p_provider != XR_NULL_HANDLE && pf.provider == p_provider;
+		if (p_is_mesh) {
+			matches = matches || pf.kind == FUTURE_START_MESH || pf.kind == FUTURE_QUERY_MESH;
+		}
+		if (p_is_scene) {
+			matches = matches || pf.kind == FUTURE_START_SCENE || pf.kind == FUTURE_QUERY_SCENE || pf.kind == FUTURE_CAPTURE_SCENE;
+		}
+		if (p_is_plane) {
+			matches = matches || pf.kind == FUTURE_START_PLANE || pf.kind == FUTURE_QUERY_PLANE;
+		}
+		if (!matches) {
+			continue;
+		}
+		if (can_cancel) {
+			XrFutureCancelInfoEXT cancel_info{};
+			cancel_info.type = XR_TYPE_FUTURE_CANCEL_INFO_EXT;
+			cancel_info.next = nullptr;
+			cancel_info.future = pf.future;
+			xrCancelFutureEXT(instance, &cancel_info);
+		}
+		pending_futures.remove_at(i);
+	}
 }
 
 bool OpenXRBdSpatialSensingExtension::_has_pending_future(FutureKind p_kind) const {

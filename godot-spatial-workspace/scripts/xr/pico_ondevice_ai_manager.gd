@@ -13,6 +13,7 @@ const DemoSimulator := preload("res://scripts/spatial_ai/spatial_demo_simulator.
 const Tracker3DScript := preload("res://scripts/spatial_ai/semantic_object_tracker_3d.gd")
 
 signal camera_started(success: bool, xr_result: int)
+signal camera_started_at(position: int, success: bool, xr_result: int)
 signal keyframe_captured(frame_data: Dictionary)
 signal npu_tensor_received(tensor_name: String, data: PackedByteArray, meta: Dictionary)
 signal depth_map_ready(image: Image, stats: Dictionary)
@@ -69,9 +70,11 @@ var _markers_root: Node3D = null
 # When enabled the manager simulates the PICO camera and the SecureMR NPU
 # readback so the whole pipeline can be exercised on Desktop, without the
 # native PICO extensions and without the QNN `.serialized.bin` models.
+var _stereo_mode: bool = false
 var _demo_mode: bool = false
 var _demo_time: float = 0.0
 var _demo_camera_on: bool = false
+var _demo_stereo: bool = false
 var _demo_cam_elapsed: float = 0.0
 var _demo_cam_interval: float = DEMO_CAMERA_INTERVAL_SEC
 var _demo_frame_width: int = DemoSimulator.CAMERA_FRAME_WIDTH
@@ -88,6 +91,8 @@ func _ready() -> void:
 	if enable_raw_camera_image and Engine.has_singleton("OpenXRBdCameraImageExtension"):
 		_camera_ext = Engine.get_singleton("OpenXRBdCameraImageExtension")
 		_camera_ext.connect("camera_started", _on_camera_started)
+		if _camera_ext.has_signal("camera_started_at") and not _camera_ext.is_connected("camera_started_at", _on_camera_started_at):
+			_camera_ext.connect("camera_started_at", _on_camera_started_at)
 		_camera_ext.connect("frame_received", _on_frame_received)
 	if Engine.has_singleton("OpenXRPicoSecureMrExtension"):
 		_securemr_ext = Engine.get_singleton("OpenXRPicoSecureMrExtension")
@@ -125,6 +130,8 @@ func _exit_tree() -> void:
 			_camera_ext.disconnect("camera_started", _on_camera_started)
 		if _camera_ext.is_connected("frame_received", _on_frame_received):
 			_camera_ext.disconnect("frame_received", _on_frame_received)
+		if _camera_ext.has_signal("camera_started_at") and _camera_ext.is_connected("camera_started_at", _on_camera_started_at):
+			_camera_ext.disconnect("camera_started_at", _on_camera_started_at)
 		_camera_ext.call("stop_camera")
 	if _securemr_ext != null:
 		if _securemr_ext.is_connected("tensor_readback_ready", _on_tensor_readback_ready):
@@ -194,6 +201,7 @@ func get_diagnostics() -> Dictionary:
 		"active_model_path": _active_model_path,
 		"available_models": list_available_models(),
 		"keyframes_cached": _keyframes.size(),
+		"stereo_capturing": is_stereo_capturing(),
 		"detections_count": _last_detections.size(),
 		"semantic_tracks_count": get_tracked_3d_objects().size(),
 		"demo_mode": _demo_mode,
@@ -224,6 +232,8 @@ func set_demo_mode(enabled: bool) -> void:
 	_last_track_update_ms = 0
 	if _tracker_3d != null:
 		_tracker_3d.clear()
+	_demo_stereo = false
+	_stereo_mode = false
 	if not enabled:
 		_demo_camera_on = false
 		stop_npu()
@@ -247,6 +257,9 @@ func _process_demo(delta: float) -> void:
 
 
 func _emit_demo_camera_frame() -> void:
+	if _demo_stereo:
+		_emit_demo_stereo_frames()
+		return
 	var period: float = float(DEMO_CACHE_SLOTS) * DEMO_CAMERA_INTERVAL_SEC
 	var slot: int = int(floor(fposmod(_demo_time, period) / DEMO_CAMERA_INTERVAL_SEC)) % DEMO_CACHE_SLOTS
 	var cache_key: String = "%d_%dx%d" % [slot, _demo_frame_width, _demo_frame_height]
@@ -261,6 +274,29 @@ func _emit_demo_camera_frame() -> void:
 		_demo_cam_cache[cache_key] = frame
 	_demo_frames_acquired += 1
 	_on_frame_received(frame)
+
+
+func _emit_demo_stereo_frames() -> void:
+	# Two simulated eyes for the Sensor Lab stereo test. They are explicitly
+	# tagged with position/slot so GDScript can present them side by side; the
+	# simulator is not a calibrated stereo pair.
+	var left_frame: Dictionary = DemoSimulator.generate_demo_camera_frame(
+		_demo_time, _demo_frame_width, _demo_frame_height
+	)
+	var right_frame: Dictionary = DemoSimulator.generate_demo_camera_frame(
+		_demo_time + 0.17, _demo_frame_width, _demo_frame_height
+	)
+	if not left_frame.is_empty():
+		left_frame["position"] = 2
+		left_frame["slot"] = 0
+	if not right_frame.is_empty():
+		right_frame["position"] = 3
+		right_frame["slot"] = 1
+	_demo_frames_acquired += 2
+	if not left_frame.is_empty():
+		_on_frame_received(left_frame)
+	if not right_frame.is_empty():
+		_on_frame_received(right_frame)
 
 
 func _emit_demo_npu_tensor() -> void:
@@ -341,10 +377,13 @@ func start_camera_stream(position: int = 2, width: int = 640, height: int = 480,
 		error_reported.emit("Raw camera image extension disabled; SecureMR NPU and demo mode remain available.")
 		return false
 	if not is_camera_supported():
-		error_reported.emit("XR_BD_camera_image not supported on this device/OS (requires PICO OS >= 5.15.0).")
+		error_reported.emit("Camera image extension (XR_PICO_camera_image / XR_BD_camera_image) not supported on this device/OS (requires PICO OS >= 5.15.0).")
 		return false
 	if not _ensure_camera_permission(func() -> void: start_camera_stream(position, width, height, fps, auto_emit)):
 		return false
+	# Single-camera stream: stop any stereo pair first.
+	_camera_ext.call("stop_camera")
+	_stereo_mode = false
 	_camera_ext.call("set_auto_emit_frames", auto_emit)
 	var ok := bool(_camera_ext.call("start_camera", position, width, height, fps))
 	if not ok:
@@ -352,7 +391,58 @@ func start_camera_stream(position: int = 2, width: int = 640, height: int = 480,
 	return ok
 
 
+func start_stereo_stream(position_left: int = 2, position_right: int = 3, width: int = 640, height: int = 480, fps: int = 15, auto_emit: bool = true) -> bool:
+	"""Starts LEFT + RIGHT simultaneously on the native extension (each side
+	gets its own device/capture session). Returns true when at least one side
+	was accepted; per-eye state is reported by the extension diagnostics."""
+	if _demo_mode:
+		return _start_demo_stereo_stream(width, height, fps)
+	if not enable_raw_camera_image:
+		error_reported.emit("Raw camera image extension disabled; SecureMR NPU and demo mode remain available.")
+		return false
+	if not is_camera_supported():
+		error_reported.emit("Camera image extension (XR_PICO_camera_image / XR_BD_camera_image) not supported on this device/OS (requires PICO OS >= 5.15.0).")
+		return false
+	if not _ensure_camera_permission(func() -> void: start_stereo_stream(position_left, position_right, width, height, fps, auto_emit)):
+		return false
+	_stereo_mode = true
+	_camera_ext.call("stop_camera")
+	_camera_ext.call("set_auto_emit_frames", auto_emit)
+	if _camera_ext.has_method("set_min_frame_interval_ms"):
+		_camera_ext.call("set_min_frame_interval_ms", 66)
+	var ok_l := bool(_camera_ext.call("start_camera", position_left, width, height, fps))
+	var ok_r := bool(_camera_ext.call("start_camera", position_right, width, height, fps))
+	if not ok_l or not ok_r:
+		error_reported.emit(String(_camera_ext.call("get_last_error")))
+	if not ok_l and not ok_r:
+		_stereo_mode = false
+		return false
+	return true
+
+
+func stop_stereo_stream() -> void:
+	if _demo_mode:
+		_demo_camera_on = false
+		_demo_stereo = false
+		return
+	if _camera_extension_active():
+		_camera_ext.call("stop_camera")
+	_stereo_mode = false
+
+
+func is_stereo_capturing() -> bool:
+	if _demo_mode:
+		return _demo_camera_on and _demo_stereo
+	if not _camera_extension_active():
+		return false
+	if _camera_ext.has_method("is_stereo_capturing"):
+		return bool(_camera_ext.call("is_stereo_capturing"))
+	return false
+
+
 func _start_demo_camera_stream(width: int, height: int, fps: int) -> bool:
+	_demo_stereo = false
+	_stereo_mode = false
 	_demo_frame_width = clampi(width, 64, 640)
 	_demo_frame_height = clampi(height, 64, 480)
 	# The demo room is simulated at a calm, readable pace: never faster than
@@ -364,12 +454,27 @@ func _start_demo_camera_stream(width: int, height: int, fps: int) -> bool:
 	return true
 
 
+func _start_demo_stereo_stream(width: int, height: int, fps: int) -> bool:
+	_demo_frame_width = clampi(width, 64, 640)
+	_demo_frame_height = clampi(height, 64, 480)
+	_demo_cam_interval = maxf(1.0 / float(maxi(1, fps)), DEMO_CAMERA_INTERVAL_SEC)
+	_demo_cam_elapsed = 0.0
+	_demo_camera_on = true
+	_demo_stereo = true
+	_stereo_mode = true
+	camera_started.emit(true, 0)
+	return true
+
+
 func stop_camera_stream() -> void:
 	if _demo_mode:
 		_demo_camera_on = false
+		_demo_stereo = false
+		_stereo_mode = false
 		return
 	if _camera_extension_active():
 		_camera_ext.call("stop_camera")
+	_stereo_mode = false
 
 
 func capture_keyframe() -> Dictionary:
@@ -672,6 +777,10 @@ func _on_camera_started(success: bool, xr_result: int) -> void:
 	camera_started.emit(success, xr_result)
 
 
+func _on_camera_started_at(position: int, success: bool, xr_result: int) -> void:
+	camera_started_at.emit(position, success, xr_result)
+
+
 func _on_frame_received(frame: Dictionary) -> void:
 	_cache_keyframe(frame)
 	keyframe_captured.emit(frame)
@@ -879,7 +988,7 @@ func _update_yolo_3d_markers(detections: Array[Dictionary]) -> void:
 			var pct := int(round(float(det.get("confidence", 0.0)) * 100.0))
 			var dist := float(det.get("distance", 0.0))
 			var src := "mesh" if bool(det.get("hit_mesh", false)) else "est"
-			lbl.text = "%s %d%% · %.1fm (%s)" % [String(det.get("label", "obj")), pct, dist, src]
+			lbl.text = "%s %d%%, %.1fm (%s)" % [String(det.get("label", "obj")), pct, dist, src]
 
 
 # --- Local 3D semantic tracking --------------------------------------------

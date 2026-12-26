@@ -44,12 +44,15 @@ openxr/extensions/hand_tracking=true
 openxr/extensions/hand_tracking_unobstructed_data_source=true
 openxr/extensions/hand_tracking_controller_data_source=false
 openxr/extensions/hand_interaction_profile=true
-openxr/extensions/spatial_entity/enabled=false
+; PICO OS 5.15.7 rechaza la instancia OpenXR con `(createInfo->enabledExtensionNames[4]) conflict`
+; si se activa `enable_plane_tracking` (XR_EXT_spatial_plane_tracking). Los planos usan el provider
+; XR_BD_spatial_plane del GDExtension; las anclas/persistencia EXT quedan activas.
+openxr/extensions/spatial_entity/enabled=true
 openxr/extensions/spatial_entity/enable_plane_tracking=false
 openxr/extensions/spatial_entity/enable_builtin_plane_detection=false
-openxr/extensions/spatial_entity/enable_spatial_anchors=false
-openxr/extensions/spatial_entity/enable_persistent_anchors=false
-openxr/extensions/spatial_entity/enable_builtin_anchor_detection=false
+openxr/extensions/spatial_entity/enable_spatial_anchors=true
+openxr/extensions/spatial_entity/enable_persistent_anchors=true
+openxr/extensions/spatial_entity/enable_builtin_anchor_detection=true
 shaders/enabled=true
 
 [physics]

@@ -43,8 +43,12 @@ const HOVER_DURATION := 0.28
 const HOVER_BORDER_BOOST := 0.35
 ## Multiplier applied to the label while hovering.
 const HOVER_LABEL_BOOST := 1.2
+## Understated visionOS smoked-glass pill colors (idle -> hover -> dragging).
+const IDLE_COLOR := Color(0.95, 0.97, 1.0, 0.55)
+const HOVER_COLOR := Color(1.0, 1.0, 1.0, 0.88)
+const DRAGGING_COLOR := Color(1.0, 1.0, 1.0, 1.0)
 ## Color used while the host is dragging the object.
-const DRAG_COLOR := Color(0.22, 0.65, 0.95)
+const DRAG_COLOR := Color(1.0, 1.0, 1.0, 1.0)
 ## Reduced motion budget, same value VisionOSMotion uses.
 const REDUCED_MOTION_DURATION := 0.12
 
@@ -55,7 +59,7 @@ const _ELEVATION_TWEEN_META := "_visionos_motion_tween_elevate"
 @export var label_text := "MOVER"
 @export var target_path: NodePath
 @export var hover_collider_path: NodePath
-@export var accent_color := Color(0.62, 0.45, 0.96)
+@export var accent_color := IDLE_COLOR
 
 var _dwell := 0.0
 var _hovered := false
@@ -288,9 +292,10 @@ func _set_hover_mix(value: float) -> void:
 ## brighten to the material and to the label. Single source of truth.
 func _apply_appearance() -> void:
 	if _material != null:
-		var base := DRAG_COLOR if _dragging else accent_color
-		var lit := base.lerp(Color(1.0, 1.0, 1.0, base.a), _hover_mix * HOVER_BORDER_BOOST)
-		_material.albedo_color = Color(lit.r, lit.g, lit.b, base.a * _fade_alpha)
+		var base: Color = DRAG_COLOR if _dragging else accent_color
+		var hover_target: Color = DRAGGING_COLOR if _dragging else HOVER_COLOR
+		var lit: Color = base.lerp(hover_target, clampf(_hover_mix, 0.0, 1.0))
+		_material.albedo_color = Color(lit.r, lit.g, lit.b, lit.a * _fade_alpha)
 
 	if _label != null:
 		var boost := lerpf(1.0, HOVER_LABEL_BOOST, _hover_mix)
@@ -349,7 +354,7 @@ static func _get_capsule_texture() -> ImageTexture:
 			var d := Vector2(maxf(absf(p.x) - inner.x, 0.0), maxf(absf(p.y) - inner.y, 0.0)).length() - radius
 			var alpha := clampf(0.5 - d, 0.0, 1.0)
 			var border := absf(d) < 2.0
-			var rgb := Color(1, 1, 1) if border else Color(0.14, 0.14, 0.14)
+			var rgb := Color(1.0, 1.0, 1.0) if border else Color(0.10, 0.11, 0.14)
 			img.set_pixel(x, y, Color(rgb.r, rgb.g, rgb.b, alpha))
 	_capsule_texture = ImageTexture.create_from_image(img)
 	return _capsule_texture

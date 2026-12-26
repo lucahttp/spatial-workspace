@@ -78,9 +78,9 @@ var _vfs_files: Dictionary = {}
 var _last_provider_preview: Dictionary = {}
 
 const VFS_FILES: Dictionary = {
-	"index.js": "[color=#60a5fa]// Punto de entrada wZed Spatial App[/color]\n[color=#c084fc]import[/color] { SpatialAnchor, SceneNode } [color=#c084fc]from[/color] [color=#34d399]'wzed/spatial'[/color];\n\n[color=#c084fc]export default[/color] [color=#f59e0b]function[/color] [color=#38bdf8]initSpace[/color]() {\n  [color=#f59e0b]const[/color] anchor = [color=#c084fc]new[/color] SpatialAnchor({ position: [0, 1.4, -1.2] });\n  anchor.attach([color=#c084fc]new[/color] SceneNode([color=#34d399]'ReactiveCard'[/color]));\n  [color=#38bdf8]console[/color].log([color=#34d399]'[deno:v8] 3 anclajes compilados'[/color]);\n}",
-	"spatial-card.js": "[color=#60a5fa]// Generador de Tarjetas Reactivas 3D[/color]\n[color=#c084fc]import[/color] { defineComponent } [color=#c084fc]from[/color] [color=#34d399]'wzed/dom'[/color];\n\n[color=#c084fc]export const[/color] SpatialCard = defineComponent({\n  name: [color=#34d399]'InteractiveCounter'[/color],\n  state: { count: 0 },\n  render(state) {\n    [color=#c084fc]return[/color] [color=#34d399]`<div class=\"glass-card\">Clicks: ${state.count}</div>`[/color];\n  }\n});",
-	"index.html": "<!DOCTYPE html>\n<html>\n  <head><title>Deno Spatial WebXR App</title></head>\n  <body style=\"background:#0b0d19;color:#fff;\">\n    <div id=\"root\"></div>\n    <script type=\"module\" src=\"/index.js\"></script>\n  </body>\n</html>",
+	"index.js": "[color=#7c8798]// Punto de entrada wZed Spatial App[/color]\n[color=#b6a8e0]import[/color] { SpatialAnchor, SceneNode } [color=#b6a8e0]from[/color] [color=#9ec9b5]'wzed/spatial'[/color];\n\n[color=#b6a8e0]export default[/color] [color=#cfd8e6]function[/color] [color=#9ec9b5]initSpace[/color]() {\n  [color=#b6a8e0]const[/color] anchor = [color=#b6a8e0]new[/color] SpatialAnchor({ position: [0, 1.4, -1.2] });\n  anchor.attach([color=#b6a8e0]new[/color] SceneNode([color=#9ec9b5]'ReactiveCard'[/color]));\n  [color=#cfd8e6]console[/color].log([color=#9ec9b5]'[deno:v8] 3 anclajes compilados'[/color]);\n}",
+	"spatial-card.js": "[color=#7c8798]// Generador de Tarjetas Reactivas 3D[/color]\n[color=#b6a8e0]import[/color] { defineComponent } [color=#b6a8e0]from[/color] [color=#9ec9b5]'wzed/dom'[/color];\n\n[color=#b6a8e0]export const[/color] SpatialCard = defineComponent({\n  name: [color=#9ec9b5]'InteractiveCounter'[/color],\n  state: { count: 0 },\n  render(state) {\n    [color=#b6a8e0]return[/color] [color=#9ec9b5]`<div class=\"glass-card\">Clicks: ${state.count}</div>`[/color];\n  }\n});",
+	"index.html": "<!DOCTYPE html>\n<html>\n  <head><title>Spatial App</title></head>\n  <body style=\"background:#0f1115;color:#fff;\">\n    <div id=\"root\"></div>\n    <script type=\"module\" src=\"/index.js\"></script>\n  </body>\n</html>",
 	"deno.json": "{\n  \"name\": \"deno-spatial-workspace\",\n  \"version\": \"2.0.0\",\n  \"compilerOptions\": { \"jsx\": \"react-jsx\" },\n  \"tasks\": { \"dev\": \"deno run --allow-net --allow-read index.js\" }\n}",
 }
 
@@ -149,22 +149,22 @@ func _setup_interactive_widget() -> void:
 	if _reset_counter_btn != null:
 		_reset_counter_btn.pressed.connect(func() -> void:
 			_counter_value = 0
-			_refresh_counter_ui("Contador reiniciado")
+			_refresh_counter_ui("Reiniciado")
 		)
 
 
 func _update_counter(delta: int) -> void:
 	SpatialAudioScript.play_click(get_tree())
 	_counter_value += delta
-	_refresh_counter_ui("Estado actualizado: %d" % _counter_value)
-	_log_console("[color=#38bdf8][deno:state][/color] Counter modificado -> [b]%d[/b]" % _counter_value)
+	_refresh_counter_ui("%d" % _counter_value)
+	_log_console("[color=#94a3b8][state][/color] Counter -> [b]%d[/b]" % _counter_value)
 
 
 func _refresh_counter_ui(state_msg: String) -> void:
 	if _count_display != null:
 		_count_display.text = "Clicks: %d" % _counter_value
 	if _widget_state != null:
-		_widget_state.text = "Estado: %s" % state_msg
+		_widget_state.text = state_msg
 
 
 func _setup_quick_links() -> void:
@@ -188,13 +188,13 @@ func _setup_console() -> void:
 	if _restart_dev_btn != null:
 		_restart_dev_btn.pressed.connect(func() -> void:
 			SpatialAudioScript.play_click(get_tree())
-			_log_console("[color=#f59e0b][deno:isolate][/color] Reiniciando V8 isolate en memfs...")
-			_log_console("[color=#34d399][deno:ready][/color] Isolate listo en 3.1ms · HMR escuchando en :5173")
+			_log_console("[color=#94a3b8][deno][/color] Reiniciando…")
+			_log_console("[color=#cbd5e1][deno][/color] Listo en :5173")
 		)
 
-	_log_console("[color=#34d399][deno:v8][/color] V8 Isolate arrancado en 2.8ms")
-	_log_console("[color=#60a5fa][celld:daemon][/color] Actor Celld sincronizado con SQLite memfs")
-	_log_console("[color=#c084fc][deno:serve][/color] Servidor HTTP escuchando en http://localhost:5173")
+	_log_console("[color=#cbd5e1][deno][/color] V8 iniciado en 2.8ms")
+	_log_console("[color=#94a3b8][celld][/color] Sync activo")
+	_log_console("[color=#94a3b8][deno][/color] http://localhost:5173")
 
 
 func _log_console(bbcode_line: String) -> void:
@@ -209,7 +209,7 @@ func _setup_vfs() -> void:
 	if _vfs_file_list != null:
 		_vfs_file_list.clear()
 		for file_key: String in _vfs_files.keys():
-			_vfs_file_list.add_item("📄 " + file_key)
+			_vfs_file_list.add_item(file_key)
 		if not _vfs_file_list.item_selected.is_connected(_on_vfs_file_selected):
 			_vfs_file_list.item_selected.connect(_on_vfs_file_selected)
 		if _vfs_file_list.item_count > 0:
@@ -223,15 +223,15 @@ func _setup_vfs() -> void:
 func _on_execute_vfs_pressed() -> void:
 	SpatialAudioScript.play_click(get_tree())
 	run_file_requested.emit(_selected_vfs_file)
-	display_runner_output(_selected_vfs_file, "Ejecutado %s en visor espacial" % _selected_vfs_file)
+	display_runner_output(_selected_vfs_file, "Ejecutado %s" % _selected_vfs_file)
 
 
 func _on_vfs_file_selected(index: int) -> void:
 	if _vfs_file_list == null or _vfs_preview_text == null:
 		return
-	var item_text: String = _vfs_file_list.get_item_text(index).trim_prefix("📄 ")
+	var item_text: String = _vfs_file_list.get_item_text(index)
 	_selected_vfs_file = item_text
-	var info: String = String(_vfs_files.get(item_text, "Sin información disponible."))
+	var info: String = String(_vfs_files.get(item_text, "Sin información."))
 	_vfs_preview_text.text = "[b]%s:[/b]\n\n%s" % [item_text, info]
 
 
@@ -248,68 +248,81 @@ func _navigate_to(url: String, record_history := true, play_audio := true) -> vo
 	if _url_edit != null:
 		_url_edit.text = url
 
+	if _lock_icon != null:
+		_lock_icon.visible = false
 	if url.begins_with("https://"):
-		if _lock_icon != null:
-			_lock_icon.text = "🔒"
 		if _live_badge != null:
-			_live_badge.text = "🌐 WebXR"
+			_live_badge.text = "Web"
 	elif url.contains("localhost:5173"):
-		if _lock_icon != null:
-			_lock_icon.text = "⚡"
 		if _live_badge != null:
-			_live_badge.text = "🟢 Deno :5173"
+			_live_badge.text = "Local"
 	else:
-		if _lock_icon != null:
-			_lock_icon.text = "📄"
 		if _live_badge != null:
-			_live_badge.text = "📦 VFS"
+			_live_badge.text = "Archivo"
 
 	_update_content_for_url(url)
-	_log_console("[color=#38bdf8][browser:nav][/color] Navegando a %s" % url)
+	_log_console("[color=#94a3b8][nav][/color] %s" % url)
 
 	if _status != null:
-		_status.text = "Cargado: %s" % url
+		_status.text = "Listo"
 
 	url_changed.emit(url)
 
 
 func _update_content_for_url(url: String) -> void:
 	if url.contains("localhost:5173"):
+		var fps := int(Engine.get_frames_per_second())
+		var open_wins := 0
+		var scene_objs := 0
+		var tree := get_tree()
+		if tree != null and tree.root != null:
+			var coord := tree.root.find_child("Coordinator", true, false)
+			if coord != null:
+				if coord.has_method("_xr_layout_panels"):
+					var pmap_var: Variant = coord.call("_xr_layout_panels")
+					if pmap_var is Dictionary:
+						for p_node in (pmap_var as Dictionary).values():
+							if p_node is Node3D and is_instance_valid(p_node as Node3D) and (p_node as Node3D).visible:
+								open_wins += 1
+				if coord.has_method("get_scene_registry"):
+					var reg_var: Variant = coord.call("get_scene_registry")
+					if reg_var != null and reg_var.has_method("list_objects"):
+						scene_objs = (reg_var.call("list_objects", false) as Array).size()
 		if _title != null:
-			_title.text = "Deno Spatial App (TypeScript + WebXR)"
+			_title.text = "Resumen Espacial"
 		if _summary != null:
-			_summary.text = "Servidor Deno Web y Celld V8 activo en VFS. Aplicación reactiva lista para interactuar."
+			_summary.text = "FPS %d. %d ventanas abiertas. %d objetos 3D.\nElegí una tarjeta en la Bandeja o abrí Sensor Lab desde la palma izquierda." % [fps, open_wins, scene_objs]
 		if _progress != null:
 			_progress.value = 100
 	elif url.contains("wolvic"):
 		if _title != null:
 			_title.text = "Wolvic & WebXR Layers"
 		if _summary != null:
-			_summary.text = "Integración de navegador espacial multi-ventana, composición de capas WebXR y puente SystemBridge."
+			_summary.text = "Capas WebXR y multi-ventana."
 		if _progress != null:
 			_progress.value = 85
 	elif url.contains("deepseek"):
 		if _title != null:
-			_title.text = "DeepSeek Harness Architecture"
+			_title.text = "DeepSeek Harness"
 		if _summary != null:
-			_summary.text = "Meta-framework agéntico: Agent = Model + Harness. Ejecución desacoplada, tool-calling y sandbox seguro."
+			_summary.text = "Agente, modelo y herramientas."
 		if _progress != null:
 			_progress.value = 95
 	elif url.contains("docs"):
 		if _title != null:
-			_title.text = "Documentación wZed & Deno VFS"
+			_title.text = "Documentación wZed"
 		if _summary != null:
-			_summary.text = "Guía completa de arquitectura de ejecución espacial, anclajes 3D y orquestación con MiniMax."
+			_summary.text = "Guía de ejecución espacial."
 		if _progress != null:
 			_progress.value = 100
 	elif url.contains("duckduckgo.com") or url.contains("google.com") or url.contains("search") or url.contains("?q="):
-		var q := "Búsqueda Web"
+		var q := "Búsqueda"
 		if url.contains("?q="):
 			q = url.split("?q=")[1].split("&")[0].uri_decode()
 		if _title != null:
-			_title.text = "🔍 Búsqueda: \"%s\"" % q
+			_title.text = "Búsqueda: \"%s\"" % q
 		if _summary != null:
-			_summary.text = "Resultados web para \"%s\". Explora documentación técnica, repositorios y guías en el navegador espacial." % q
+			_summary.text = "Resultados para \"%s\"." % q
 		if _progress != null:
 			_progress.value = 100
 
@@ -332,7 +345,7 @@ func _on_forward_pressed() -> void:
 
 func _on_reload_pressed() -> void:
 	var current := get_url()
-	_log_console("[color=#f59e0b][browser:reload][/color] Recargando %s..." % current)
+	_log_console("[color=#94a3b8][nav][/color] Recargando")
 	_navigate_to(current, false)
 
 
@@ -361,7 +374,7 @@ func display_document(doc_title: String, doc_summary: String, url: String = "") 
 	if _summary != null:
 		_summary.text = doc_summary
 	if _status != null:
-		_status.text = "Visualizando: %s" % doc_title
+		_status.text = doc_title
 	if _progress != null:
 		_progress.value = 100
 
@@ -372,21 +385,21 @@ func display_runner_output(file_name: String, summary: String) -> void:
 	_navigate_to(runner_url)
 
 	if _title != null:
-		_title.text = "⚡ Deno Web Live: %s" % file_name
+		_title.text = "Vista previa: %s" % file_name
 	if _summary != null:
 		_summary.text = summary
 	if _widget_state != null:
-		_widget_state.text = "HMR Activo: %s actualizado" % file_name
+		_widget_state.text = "Actualizado: %s" % file_name
 	if _status != null:
-		_status.text = "✅ Compilado y recargado con Deno/Celld VFS"
+		_status.text = "Compilado"
 	if _progress != null:
 		_progress.value = 100
 
-	_log_console("[color=#34d399][deno:hmr][/color] Hot-reloaded [b]%s[/b] desde wZed CodeStudio" % file_name)
-	_log_console("[color=#60a5fa][deno:runner][/color] %s" % summary)
+	_log_console("[color=#94a3b8][hmr][/color] [b]%s[/b]" % file_name)
+	_log_console("[color=#94a3b8][run][/color] %s" % summary)
 
 	if _hmr_status != null:
-		_hmr_status.text = "⚡ Deno HMR: %s" % file_name
+		_hmr_status.text = "HMR: %s" % file_name
 
 
 ## Displays a web search query and renders search results in the browser window.
@@ -396,21 +409,20 @@ func display_search_results(query: String, custom_summary: String = "") -> void:
 	_navigate_to(search_url)
 
 	if _title != null:
-		_title.text = "🔍 Búsqueda: \"%s\"" % query
+		_title.text = "Búsqueda: \"%s\"" % query
 	if _summary != null:
 		if not custom_summary.is_empty():
 			_summary.text = custom_summary
 		else:
-			_summary.text = "Resultados web para \"%s\". Explora documentación técnica, repositorios y guías en el navegador espacial." % query
+			_summary.text = "Resultados para \"%s\"." % query
 	if _widget_state != null:
-		_widget_state.text = "Búsqueda activa: %s" % query
+		_widget_state.text = "Búsqueda: %s" % query
 	if _status != null:
-		_status.text = "Resultados encontrados para: %s" % query
+		_status.text = "Resultados: %s" % query
 	if _progress != null:
 		_progress.value = 100
 
-	_log_console("[color=#38bdf8][browser:search][/color] Consulta web: [b]%s[/b]" % query)
-	_log_console("[color=#34d399][browser:results][/color] Desplegados resultados para \"%s\" vía DuckDuckGo / WebXR" % query)
+	_log_console("[color=#94a3b8][search][/color] [b]%s[/b]" % query)
 
 
 ## Displays structured output / summaries / previews returned by T3Code, OpenCode, or Orca APIs.
@@ -425,21 +437,21 @@ func display_provider_preview(
 	_navigate_to(url_to_show, true, false)
 
 	if _live_badge != null:
-		_live_badge.text = "🤖 %s" % provider_name
+		_live_badge.text = "%s" % provider_name
 	if _title != null:
 		_title.text = title
 	if _summary != null:
 		_summary.text = body_text
 	if _widget_state != null:
-		_widget_state.text = "Proveedor: %s" % provider_name
+		_widget_state.text = provider_name
 	if _hmr_status != null:
-		_hmr_status.text = "📡 %s Preview" % provider_name
+		_hmr_status.text = "%s" % provider_name
 	if _status != null:
-		_status.text = "Preview de %s actualizado" % provider_name
+		_status.text = "%s, listo" % provider_name
 	if _progress != null:
 		_progress.value = 100
 
-	_log_console("[color=#38bdf8][%s][/color] [b]%s[/b]" % [provider_name, title])
+	_log_console("[color=#94a3b8][%s][/color] [b]%s[/b]" % [provider_name, title])
 	if not body_text.is_empty():
 		_log_console(body_text.substr(0, 420))
 
@@ -448,7 +460,7 @@ func display_provider_preview(
 		for f_item: Variant in file_list:
 			var p: String = str(f_item).strip_edges()
 			if not p.is_empty():
-				file_map[p] = "Archivo reportado por %s.\nSelecciona este archivo en el Visor (CodeStudio) para inspeccionarlo." % provider_name
+				file_map[p] = "Archivo de %s." % provider_name
 		if not file_map.is_empty():
 			set_provider_files(file_map, provider_name)
 
@@ -467,12 +479,12 @@ func set_provider_files(files_map: Dictionary, provider_name: String = "") -> vo
 	if _vfs_file_list != null:
 		_vfs_file_list.clear()
 		for file_key: String in _vfs_files.keys():
-			_vfs_file_list.add_item("📄 " + file_key)
+			_vfs_file_list.add_item(file_key)
 		if _vfs_file_list.item_count > 0:
 			_vfs_file_list.select(0)
 			_on_vfs_file_selected(0)
 	if not provider_name.is_empty() and _hmr_status != null:
-		_hmr_status.text = "📦 Archivos: %s (%d)" % [provider_name, _vfs_files.size()]
+		_hmr_status.text = "%s, %d archivos" % [provider_name, _vfs_files.size()]
 
 
 func get_last_provider_preview() -> Dictionary:

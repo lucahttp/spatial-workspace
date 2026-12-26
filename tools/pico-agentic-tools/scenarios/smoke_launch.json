@@ -1,0 +1,12 @@
+{
+  "name": "smoke_launch",
+  "description": "Verify Spatial Workspace boots cleanly, inspect scene, open Right-Hand Apps & Spotlight buttons, and capture screenshot.",
+  "steps": [
+    { "name": "telemetry", "tool": "xr_test_telemetry" },
+    { "name": "scene_dump", "tool": "xr_test_scene_dump" },
+    { "name": "click_right_apps", "tool": "xr_test_click_hand_menu", "args": { "hand": "right", "action": "apps" } },
+    { "name": "click_right_spotlight", "tool": "xr_test_click_hand_menu", "args": { "hand": "right", "action": "spotlight" } },
+    { "name": "wait_ui", "wait_ms": 600 },
+    { "name": "capture_spotlight", "action": "capture", "out": "smoke_launch_spotlight.png", "args": { "width": 960, "height": 540 } }
+  ]
+}

@@ -1,0 +1,264 @@
+{
+  "schema": "spatial-workspace/v1",
+  "revision": 11,
+  "project_id": "caba-locales",
+  "title": "CABA Locales · Cantina All-Day",
+  "subtitle": "48 barrios · 254 locales reales · 7 modelos",
+  "updated_at": "2026-12-20T00:00:00Z",
+  "space": {
+    "mode": "shared_mr",
+    "anchor_ref": "desk_primary"
+  },
+  "data_sources": {
+    "barrios": {
+      "kind": "full_data_html",
+      "asset": "assets/caba_48_barrios_oportunidades.html",
+      "description": "JSON full-data embebido en el explorador de 48 barrios (polígonos, scores, alquileres, locales y 7 modelos)."
+    }
+  },
+  "selection": {
+    "barrio_key": "villa crespo",
+    "local_id": "cdp-3756"
+  },
+  "items": [
+    {
+      "id": "orbe",
+      "type": "orb",
+      "title": "Orbe · Freefall",
+      "externally_managed": true,
+      "transform": {
+        "pos": [-0.58, 1.54, -1.02],
+        "rot": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "data": {
+        "hint": "Hablá o tocá el orbe: lee el proyecto activo y ejecuta acciones seguras."
+      }
+    },
+    {
+      "id": "map_main",
+      "type": "map",
+      "title": "Mapa CABA · MapLibre",
+      "transform": {
+        "pos": [0.02, 1.28, -1.28],
+        "rot": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "size": [0.68, 0.68],
+      "shape": "circle",
+      "allow_horizontal_tilt": true,
+      "flat": false,
+      "open": true,
+      "data": {
+        "title": "Mapa CABA · 48 barrios",
+        "data_source": "barrios",
+        "default_mode": "nuestra",
+        "geojson_asset": "assets/caba_barrios.geojson",
+        "locals_asset": "assets/locales20.json",
+        "style_assets": {
+          "nuestra": "assets/map_style_nuestra.json",
+          "alt": "assets/map_style_alt.json",
+          "alq": "assets/map_style_alq.json",
+          "dens": "assets/map_style_dens.json"
+        },
+        "web_html_asset": "assets/web/map.html",
+        "display_url": "https://caba.local/mapa-48-barrios",
+        "center": {
+          "lat": -34.594,
+          "lon": -58.4584,
+          "zoom": 11.2
+        }
+      }
+    },
+    {
+      "id": "dynui_insights",
+      "type": "web",
+      "title": "DynUI · Historial y señales",
+      "transform": {
+        "pos": [-0.68, 1.06, -1.12],
+        "rot": [0.0, 22.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "size": [0.56, 0.56],
+      "open": true,
+      "data": {
+        "title": "DynUI · Historial y señales",
+        "html_asset": "assets/web/dynui.html",
+        "display_url": "https://caba.local/dynui"
+      }
+    },
+    {
+      "id": "chat_inmo",
+      "type": "web",
+      "title": "Web Chat · WhatsApp Web",
+      "transform": {
+        "pos": [0.92, 1.72, -1.06],
+        "rot": [0.0, -20.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "size": [0.56, 0.30],
+      "open": true,
+      "data": {
+        "title": "Web Chat · WhatsApp Web",
+        "url": "https://web.whatsapp.com/",
+        "display_url": "https://web.whatsapp.com/",
+        "messages": [
+          {
+            "role": "inmo",
+            "text": "Buenas tardes. El local está habilitado para elaboración de comidas; el contrato nuevo requiere nueva habilitación a nombre del titular."
+          },
+          {
+            "role": "me",
+            "text": "¿La campana está incluida? ¿Aceptan Finaer?"
+          },
+          {
+            "role": "inmo",
+            "text": "La campana + motor del inquilino anterior quedó instalada por $700.000. Se puede garantía propietaria o Finaer."
+          }
+        ]
+      }
+    },
+    {
+      "id": "listing_cdp",
+      "type": "web",
+      "title": "Website Inmobiliaria · Grecia 3580",
+      "transform": {
+        "pos": [0.92, 1.30, -1.08],
+        "rot": [0.0, -20.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "size": [0.62, 0.40],
+      "open": true,
+      "data": {
+        "title": "Website Inmobiliaria · Grecia 3580",
+        "url": "https://www.zonaprop.com.ar/propiedades/clasificado/alcllcin-local.-grecia-3580-46789665.html",
+        "display_url": "https://www.zonaprop.com.ar/propiedades/clasificado/alcllcin-local.-grecia-3580-46789665.html",
+        "source_url": "https://www.zonaprop.com.ar/propiedades/clasificado/alcllcin-local.-grecia-3580-46789665.html",
+        "photos": [
+          "assets/cdp-3756-01.photo",
+          "assets/cdp-3756-02.photo",
+          "assets/cdp-3756-03.photo",
+          "assets/cdp-3756-04.photo",
+          "assets/cdp-3756-05.photo",
+          "assets/cdp-3756-06.photo"
+        ]
+      }
+    },
+    {
+      "id": "doc_hab",
+      "type": "pdf",
+      "title": "PDF · Habilitación y planos",
+      "transform": {
+        "pos": [0.92, 0.84, -1.06],
+        "rot": [0.0, -20.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "size": [0.56, 0.34],
+      "open": true,
+      "data": {
+        "title": "PDF · Habilitación y planos",
+        "path": "assets/habilitacion-3756.pdf",
+        "page": 0,
+        "display_url": "https://caba.local/docs/habilitacion-3756.pdf"
+      }
+    },
+    {
+      "id": "gallery_tabs",
+      "type": "gallery",
+      "title": "Bandeja",
+      "transform": {
+        "pos": [-0.68, 1.88, -1.16],
+        "rot": [0.0, 18.0, 0.0],
+        "scale": [1.0, 1.0, 1.0]
+      },
+      "open": true,
+      "data": {
+        "title": "Bandeja espacial",
+        "stowed": [],
+        "cards": [
+          {
+            "id": "map_main",
+            "title": "Mapa CABA",
+            "kind": "map",
+            "badge": "48 barrios",
+            "summary": "Mapa de CABA"
+          },
+          {
+            "id": "dynui_insights",
+            "title": "Señales",
+            "kind": "dynui",
+            "badge": "Señales",
+            "summary": "Historial y comparador de barrios"
+          },
+          {
+            "id": "listing_cdp",
+            "title": "Ficha web",
+            "kind": "web",
+            "badge": "Inmobiliaria",
+            "summary": "Local en Ciudad de la Paz 3756"
+          },
+          {
+            "id": "chat_inmo",
+            "title": "Chat web",
+            "kind": "chat",
+            "badge": "Consultas",
+            "summary": "Chat con la inmobiliaria"
+          },
+          {
+            "id": "doc_hab",
+            "title": "PDF",
+            "kind": "pdf",
+            "badge": "Habilitación",
+            "summary": "Habilitación y planos"
+          }
+        ]
+      }
+    }
+  ],
+  "idea_map": {
+    "title": "CABA Locales · Cantina All-Day",
+    "transform": {
+      "pos": [0.02, 1.94, -1.24],
+      "rot": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    "nodes": [
+      {
+        "id": "n_core",
+        "core": true,
+        "label": "Cantina All-Day",
+        "subtitle": "CABA · 254 locales · 7 modelos",
+        "color": "#7dd3fc",
+        "targets": ["map_main", "dynui_insights", "listing_cdp"]
+      },
+      {
+        "id": "n_barrio",
+        "label": "Villa Crespo",
+        "subtitle": "score 87 · 31 locales",
+        "color": "#5eead4",
+        "targets": ["map_main", "dynui_insights"]
+      },
+      {
+        "id": "n_local",
+        "label": "Local CdP 3756",
+        "subtitle": "$1.9M/mes · gas + 4v",
+        "color": "#fbbf24",
+        "targets": ["listing_cdp", "chat_inmo"]
+      },
+      {
+        "id": "n_doc",
+        "label": "Habilitación + 4v",
+        "subtitle": "revisar titular · campana $700k",
+        "color": "#f87171",
+        "targets": ["doc_hab", "dynui_insights"]
+      },
+      {
+        "id": "n_chat",
+        "label": "Consulta inmobiliaria",
+        "subtitle": "campana · Finaer",
+        "color": "#c4b5fd",
+        "targets": ["chat_inmo"]
+      }
+    ]
+  }
+}

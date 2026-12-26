@@ -1,0 +1,80 @@
+{
+  "name": "chrome_map_check",
+  "description": "Verify minimal PDF/Web/Spotlight chrome, pure circular map with Plum vector style, and map capture.",
+  "steps": [
+    {
+      "name": "wait_ready",
+      "wait_ms": 1200
+    },
+    {
+      "name": "scene_dump",
+      "tool": "xr_test_scene_dump",
+      "args": {}
+    },
+    {
+      "name": "project_state",
+      "tool": "project_get_state",
+      "args": {}
+    },
+    {
+      "name": "capture_map",
+      "action": "capture",
+      "out": "verify_map_chrome_new.png",
+      "args": {
+        "width": 960,
+        "height": 960,
+        "fov": 32,
+        "pos": [
+          0.02,
+          1.28,
+          0.2
+        ],
+        "look_at": [
+          0.02,
+          1.28,
+          -1.28
+        ]
+      }
+    },
+    {
+      "name": "capture_pdf",
+      "action": "capture",
+      "out": "verify_pdf_chrome_new.png",
+      "args": {
+        "width": 960,
+        "height": 640,
+        "fov": 34,
+        "pos": [
+          0.5,
+          0.84,
+          0.12
+        ],
+        "look_at": [
+          0.92,
+          0.84,
+          -1.06
+        ]
+      }
+    },
+    {
+      "name": "capture_workspace",
+      "action": "capture",
+      "out": "verify_workspace_chrome_new.png",
+      "args": {
+        "width": 1280,
+        "height": 720,
+        "fov": 65,
+        "pos": [
+          0.0,
+          1.55,
+          0.45
+        ],
+        "look_at": [
+          0.0,
+          1.35,
+          -1.1
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Spatial Workspace — Arquitectura y User Flow</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground);
+    line-height: 1.4;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+    margin: 0 0 8px 2px;
+  }
+  .arch-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 600px) {
+    .arch-grid { grid-template-columns: 1fr; }
+  }
+  .zone {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 12px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .zone-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .zone-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--card-foreground, var(--foreground));
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground, var(--foreground));
+    white-space: nowrap;
+  }
+  .pill.info { background: var(--accent-surface, var(--secondary)); color: var(--info, var(--primary)); border-color: var(--info, var(--border)); }
+  .pill.ok { background: var(--accent-surface, var(--secondary)); color: var(--success, var(--primary)); border-color: var(--success, var(--border)); }
+  .pill.warn { background: var(--warning-surface, var(--secondary)); color: var(--warning, var(--foreground)); border-color: var(--warning, var(--border)); }
+
+  .module {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 12px) - 3px);
+    padding: 10px 12px;
+  }
+  .module-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .module-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 6px;
+  }
+  .chip {
+    font-size: 10.5px;
+    font-family: var(--font-mono, monospace);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--code-background, var(--card));
+    border: 1px solid var(--border);
+    color: var(--foreground);
+  }
+
+  .hands-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  @media (max-width: 480px) {
+    .hands-split { grid-template-columns: 1fr; }
+  }
+  .hand-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .hand-box strong {
+    display: block;
+    font-size: 11.5px;
+    margin-bottom: 4px;
+  }
+
+  /* Transport bridge strip */
+  .bridge-strip {
+    background: var(--card);
+    border: 1px dashed var(--primary, var(--border));
+    border-radius: var(--radius, 12px);
+    padding: 12px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .bridge-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .bridge-item code {
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    background: var(--code-background, var(--secondary));
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+  }
+
+  /* User flow */
+  .flow-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 12px);
+    padding: 16px;
+  }
+  .flow-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .flow-grid { grid-template-columns: 1fr; }
+  }
+  .step {
+    position: relative;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 12px) - 3px);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--primary);
+    color: var(--primary-foreground, var(--background));
+    flex-shrink: 0;
+  }
+  .step-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .step-desc {
+    font-size: 11.2px;
+    color: var(--muted-foreground);
+  }
+
+  /* STT 3-tier bar */
+  .stt-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .stt-grid { grid-template-columns: 1fr; }
+  }
+  .stt-tier {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 12px);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .stt-tier-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .stt-meta {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="section-label">1. Arquitectura del Sistema (PICO 4 Ultra ↔ Host PC + MCP + OpenCode v2)</div>
+    <div class="arch-grid">
+      <!-- LEFT: PICO 4 ULTRA -->
+      <div class="zone">
+        <div class="zone-head">
+          <span class="zone-title">PICO 4 Ultra · Godot 4.3+ OpenXR</span>
+          <span class="pill info">Frosted Glass MR</span>
+        </div>
+
+        <div class="hands-split">
+          <div class="hand-box">
+            <strong>🤚 Mano Izquierda</strong>
+            <div class="chip-row">
+              <span class="chip">Menú</span>
+              <span class="chip">Spotlight</span>
+              <span class="chip">Mic IA</span>
+              <span class="chip">Escritorio</span>
+              <span class="chip">Recentrar</span>
+            </div>
+          </div>
+          <div class="hand-box">
+            <strong>✋ Mano Derecha (Sin diales)</strong>
+            <div class="chip-row">
+              <span class="chip">↶ Atrás</span>
+              <span class="chip">↷ Adelante</span>
+              <span class="chip">Timeline</span>
+              <span class="chip">Pin</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>Spotlight + AgentStudio + Superficies T3 Code</span>
+            <span class="pill">Windows &amp; Volumes</span>
+          </div>
+          <div class="module-sub">Búsqueda/acciones rápidas (Apple Spotlight), chat streaming OpenCode y superficies 3D/2D:</div>
+          <div class="chip-row">
+            <span class="chip">Browser (WebView)</span>
+            <span class="chip">Files</span>
+            <span class="chip">Diff</span>
+            <span class="chip">Terminal</span>
+            <span class="chip">3D OpenSCAD</span>
+            <span class="chip">Side Chat</span>
+            <span class="chip">Subagents</span>
+          </div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>Núcleo Freefall + Historial Unificado</span>
+            <span class="pill ok">Safe &amp; Reversible</span>
+          </div>
+          <div class="module-sub">
+            <code>SpatialElementTable (#N + stale_target)</code> · <code>SpatialSafetyGate (dry_run / guide / drive)</code> · <code>User-Hands-Win</code> · <code>&lt;untrusted_scene_data&gt;</code> · <code>SpatialActionHistory</code>
+          </div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>Clientes Red + Audio 16 kHz</span>
+            <span class="pill">Outbound</span>
+          </div>
+          <div class="chip-row">
+            <span class="chip">OpenCodeV2Client (REST+SSE)</span>
+            <span class="chip">SpatialMcpWsClient (WS)</span>
+            <span class="chip">SttClient (ES/EN)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: HOST WINDOWS PC -->
+      <div class="zone">
+        <div class="zone-head">
+          <span class="zone-title">Host PC Windows · RX 6800 XT + Ryzen 9900X</span>
+          <span class="pill ok">Local / LAN</span>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>opencode serve (v2.6.5)</span>
+            <span class="pill info">:4096</span>
+          </div>
+          <div class="module-sub">Agente OpenAI-compatible + <code>opencode-go/deepseek-v4.1-flash</code>, sesiones, SSE <code>/api/event</code>, <code>/api/fs/*</code>, <code>/diff</code>, <code>/shell</code> y permisos.</div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>Spatial Workspace MCP Bridge</span>
+            <span class="pill info">:4130</span>
+          </div>
+          <div class="module-sub">
+            <strong>Norte:</strong> Streamable-HTTP <code>/mcp</code> (OpenCode, T3 Code o cualquier agente MCP).<br/>
+            <strong>Sur:</strong> WebSocket <code>/ws/godot</code> + caché <code>ElementTable</code> + despacho de tools.
+          </div>
+          <div class="chip-row">
+            <span class="chip">spatial_observe</span>
+            <span class="chip">spatial_act</span>
+            <span class="chip">spatial_guide</span>
+            <span class="chip">surface_open_*</span>
+            <span class="chip">create_3d_openscad</span>
+          </div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>OpenSCAD Sidecar (WASM Manifold + CLI)</span>
+            <span class="pill">:4120</span>
+          </div>
+          <div class="module-sub">Compila <code>.scad → STL binario</code> y lo monta en <code>SpatialVolume3D</code> manipulable.</div>
+        </div>
+
+        <div class="module">
+          <div class="module-title">
+            <span>STT Sidecar ES/EN + Spatial AI VLM</span>
+            <span class="pill">:8178 / :8765</span>
+          </div>
+          <div class="module-sub"><code>/v1/audio/transcriptions</code> (Vulkan 6800 XT / ONNX CPU) + VLM/SpatialLM para escaneo del espacio.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TRANSPORT STRIP -->
+  <div class="bridge-strip">
+    <div class="bridge-item"><strong>Transporte USB/LAN:</strong> <code>adb reverse</code> puertos <code>4096</code> · <code>4130</code> · <code>4120</code> · <code>8178</code> · <code>8765</code></div>
+    <div class="bridge-item"><strong>Seguridad:</strong> <code>127.0.0.1</code> por defecto · Basic/Bearer Auth en LAN</div>
+  </div>
+
+  <!-- USER FLOW -->
+  <div>
+    <div class="section-label">2. User Flow de Punta a Punta (Manos + Spotlight + Voz/STT + OpenCode MCP + Undo)</div>
+    <div class="flow-card">
+      <div class="flow-grid">
+        <div class="step">
+          <div class="step-head"><span class="step-num">1</span><span>Mirás Mano Izquierda</span></div>
+          <div class="step-desc">Dock frosted glass aparece sin oclusión 2M: tocás <strong>Spotlight</strong>, <strong>Menú</strong> o <strong>Mic IA</strong> (mute/unmute sin cortar sesión).</div>
+        </div>
+        <div class="step">
+          <div class="step-head"><span class="step-num">2</span><span>Dictás ES/EN o Buscás</span></div>
+          <div class="step-desc">En <strong>Spotlight</strong> o <strong>AgentStudio</strong> dictás en español+inglés: <em>"abrí docs de OpenXR y creame un soporte 3D de 40 mm"</em>.</div>
+        </div>
+        <div class="step">
+          <div class="step-head"><span class="step-num">3</span><span>OpenCode v2 Planifica</span></div>
+          <div class="step-desc"><code>deepseek-v4.1-flash</code> streamea por SSE, llama <code>spatial_observe</code> (tabla <code>#N</code>) y despacha tools MCP en <code>:4130/mcp</code>.</div>
+        </div>
+        <div class="step">
+          <div class="step-head"><span class="step-num">4</span><span>Freefall SafetyGate</span></div>
+          <div class="step-desc">Valida <code>stale_target</code>, respeta <em>user-hands-win</em>, aísla datos web/archivo y pide <code>Once/Always/Reject</code> solo si es destructivo.</div>
+        </div>
+        <div class="step">
+          <div class="step-head"><span class="step-num">5</span><span>Superficies 3D en Vivo</span></div>
+          <div class="step-desc">Aparecen <strong>Browser (WebView real)</strong>, <strong>Volumen OpenSCAD</strong>, <strong>Files/Diff/Terminal</strong> o flechas 3D en <strong>Guide Mode</strong>.</div>
+        </div>
+        <div class="step">
+          <div class="step-head"><span class="step-num">6</span><span>Control Total Mano Derecha</span></div>
+          <div class="step-desc">Mirás mano derecha: ves el historial con actor (<code>🤖 OpenCode</code> / <code>✋ Mano</code>) y hacés <strong>↶ Atrás / ↷ Adelante</strong> en 1 toque (o gesto <code>stop</code> para abortar).</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3-TIER STT -->
+  <div>
+    <div class="section-label">3. Estrategia STT Bilingüe ES/EN en 3 Niveles (Open ASR Leaderboard v1.20.0 + On-Device PICO)</div>
+    <div class="stt-grid">
+      <div class="stt-tier">
+        <div class="stt-tier-head"><span>Tier 1 · On-Device PICO</span><span class="pill ok">Offline</span></div>
+        <div class="stt-meta"><strong>Parakeet TDT 0.6B v3 INT8</strong> vía Sherpa-ONNX (Snapdragon XR2 Gen 2 CPU/NPU) en <code>SpatialAndroidSurfaceBridge.kt</code> (~250–400 ms, 0 red).</div>
+      </div>
+      <div class="stt-tier">
+        <div class="stt-tier-head"><span>Tier 2 · Host PC LAN</span><span class="pill info">$0/min</span></div>
+        <div class="stt-meta"><strong>whisper-server Vulkan (RX 6800 XT)</strong> con <code>large-v3-turbo-q8_0</code> o <strong>Cohere Transcribe 2.0 Nano / Parakeet ONNX</strong> en <code>:8178/v1/audio/transcriptions</code>.</div>
+      </div>
+      <div class="stt-tier">
+        <div class="stt-tier-head"><span>Tier 3 · Cloud Fallback</span><span class="pill warn">Failover</span></div>
+        <div class="stt-meta"><strong>OpenAI <code>gpt-4o-mini-transcribe</code></strong> ($0.003/min, top Spanglish AR) o <strong>Groq <code>whisper-large-v3-turbo</code></strong> ($0.04/hr) con el mismo cliente HTTP.</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

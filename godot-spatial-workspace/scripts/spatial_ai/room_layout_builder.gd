@@ -79,6 +79,14 @@ func load_saved_layout() -> bool:
 	return false
 
 
+func clear_saved_layout() -> bool:
+	var removed := false
+	if FileAccess.file_exists(SAVED_LAYOUT_PATH):
+		removed = DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVED_LAYOUT_PATH)) == OK
+	clear_layout()
+	return removed
+
+
 func clear_layout() -> void:
 	if is_instance_valid(_layout_root):
 		_layout_root.queue_free()
@@ -138,7 +146,12 @@ func apply_tracked_objects(objects: Array, merge_with_layout: bool = true) -> in
 		var confidence: float = clampf(float(obj.get("confidence", 1.0)), 0.0, 1.0)
 		var source: String = String(obj.get("source", "cloud_grounding"))
 		var surface_kind: String = String(obj.get("surface_kind", "object"))
-		var key: String = String(obj.get("id", obj.get("uuid", obj.get("object_id", "")))).strip_edges()
+		var key_v: Variant = obj.get("id", null)
+		if key_v == null:
+			key_v = obj.get("uuid", null)
+		if key_v == null:
+			key_v = obj.get("object_id", "")
+		var key: String = str(key_v).strip_edges()
 		if key.is_empty():
 			key = "%s_%d" % [label, i]
 

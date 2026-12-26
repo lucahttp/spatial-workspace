@@ -231,6 +231,7 @@ private:
 	bool _initialize_bd_functions();
 	void _destroy_all_providers();
 	void _cancel_all_futures();
+	void _cancel_pending_futures_for_provider(XrSenseDataProviderBD p_provider, bool p_is_mesh, bool p_is_scene, bool p_is_plane);
 	bool _has_pending_future(FutureKind p_kind) const;
 	void _set_error(const String &p_msg, XrResult p_result = XR_SUCCESS);
 	bool _start_provider(XrSenseDataProviderBD p_provider, FutureKind p_start_kind, const String &p_label);

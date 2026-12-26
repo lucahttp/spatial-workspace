@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>Mapa CABA · 48 barrios</title>
+<link href="https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.css" rel="stylesheet"/>
+<script src="https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js"></script>
+<style>
+  :root{--bg:#0C0A0E;--panel:#1C1820;--panel-2:#26222A;--txt:#F3EEF5;--muted:#A99FB4;--accent:#FF3048;--accent-ink:#FF8A98;--line:rgba(255,255,255,.10)}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;width:100%;height:100%;background:var(--bg);color:var(--txt);overflow:hidden;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  #map{position:absolute;inset:0;background:var(--bg)}
+  .glass{background:linear-gradient(160deg,rgba(28,24,32,.90),rgba(12,10,14,.86));border:1px solid var(--line);border-radius:14px;backdrop-filter:blur(12px);box-shadow:0 10px 28px rgba(0,0,0,.45)}
+  .topbar{position:absolute;left:12px;right:12px;top:10px;z-index:20;padding:9px 11px;display:flex;flex-direction:column;gap:7px;pointer-events:auto}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .title{font-weight:800;font-size:14px;letter-spacing:.2px;margin-right:auto}
+  .chip{font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(28,24,32,.78);color:#E9E0EF;white-space:nowrap}
+  .pill{cursor:pointer;font-size:11px;font-weight:700;padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(28,24,32,.76);color:#E4DBEB}
+  .pill.active{background:rgba(255,48,72,.26);border-color:rgba(255,48,72,.82);color:#fff}
+  .pill:hover{border-color:var(--accent)}
+  .selected-chip{border-color:rgba(255,48,72,.55);background:rgba(255,48,72,.16);color:#FFE3E7}
+  .legend{position:absolute;left:12px;bottom:12px;z-index:20;padding:8px 10px;display:flex;flex-wrap:wrap;gap:4px 9px;font-size:10px;color:#CDC3D6;max-width:430px}
+  .legend .li{display:flex;align-items:center;gap:4px;white-space:nowrap}
+  .sw{width:9px;height:9px;border-radius:2px;display:inline-block}
+  .infocard{position:absolute;right:12px;bottom:12px;z-index:20;padding:9px 11px;display:flex;flex-direction:column;gap:3px;min-width:190px;max-width:320px;pointer-events:none}
+  .infocard b{font-size:13px;color:#FAF6FC}
+  .infocard span{font-size:10.5px;color:#CDC3D6;line-height:1.35}
+  .infocard .sub{color:var(--muted)}
+  .maplibregl-ctrl-bottom-right{margin-bottom:86px}
+  .maplibregl-ctrl-top-right{margin-top:108px}
+  .loc-dot{width:13px;height:13px;border-radius:50%;background:#38bdf8;border:2px solid #fff;box-shadow:0 0 8px rgba(56,189,248,.8);cursor:pointer}
+  .loc-dot.hot{width:19px;height:19px;background:#f59e0b;box-shadow:0 0 14px rgba(245,158,11,.95)}
+  .loc-label{font-size:9.5px;font-weight:800;color:#111827;background:#fde68a;border:1px solid #f59e0b;border-radius:6px;padding:1px 4px;margin-top:2px;white-space:nowrap;box-shadow:0 3px 8px rgba(0,0,0,.35)}
+  .maplibregl-popup-content{background:#1C1820;color:#F3EEF5;border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:9px 10px;font-size:11px;line-height:1.4;max-width:230px}
+  .maplibregl-popup-content a{color:var(--accent-ink);font-weight:700}
+  .maplibregl-popup-tip{border-top-color:#1C1820!important;border-bottom-color:#1C1820!important}
+  body.pure-circle{background:transparent!important}
+  body.pure-circle #map{border-radius:50%;overflow:hidden}
+  body.pure-circle .topbar,body.pure-circle .legend,body.pure-circle .infocard,body.pure-circle .maplibregl-ctrl{display:none!important}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="topbar glass">
+  <div class="row">
+    <div class="title">Mapa CABA · 48 barrios</div>
+    <div id="selChip" class="chip selected-chip">—</div>
+  </div>
+  <div class="row" id="pills"></div>
+</div>
+<div id="legend" class="legend glass"></div>
+<div id="infocard" class="infocard glass">
+  <b id="infoName">—</b>
+  <span id="infoLine1"></span>
+  <span id="infoLine2" class="sub"></span>
+</div>
+<script>
+const DATA = __MAP_DATA_JSON__;
+const COLORS = ["#15803d","#22c55e","#eab308","#f97316","#94a3b8"];
+const state = {
+  mode: "nuestra",
+  selected: "villa crespo",
+  map: null,
+  loaded: false,
+  layersReady: false,
+  pendingSelected: null,
+  styleKind: "none",
+  fallbackApplied: false,
+  vectorTileSeen: false,
+  vectorErrors: 0,
+  watchdog: null,
+  markersAdded: false,
+  barrioEventsBound: false,
+  webReadyPosted: false,
+  layerGroups: { buildings: true, transport: true, parks: true, streets: true, labels: true }
+};
+
+/* ---------------------------------------------------------------------------
+ * Estilo propio "Plum Obsidian" sobre vector tiles (OpenFreeMap / OpenMapTiles)
+ * Paleta: #0C0A0E (fondo), #1C1820, #26222A, acento #FF3048, texto claro.
+ * Proveedor: OpenFreeMap (https://openfreemap.org) - instancia publica gratuita,
+ * sin API key ni registro. Atribucion obligatoria (se muestra via MapLibre):
+ *   OpenFreeMap (c) OpenMapTiles - Data from OpenStreetMap
+ *   https://openfreemap.org - https://www.openmaptiles.org - https://www.openstreetmap.org/copyright
+ * Fuente vectorial: https://tiles.openfreemap.org/planet (TileJSON, esquema OpenMapTiles)
+ * Glifos: https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf
+ * Fallback: raster OSM (https://tile.openstreetmap.org/{z}/{x}/{y}.png) oscurecido
+ * via paint de raster; si tambien falla, quedan fondo + barrios (GeoJSON embebido).
+ *
+ * Capas activables (window.setMapLayer / window.toggleMapLayer / window.setMapLayers
+ * / window.getMapLayers, o window.postMessage({ type: "set_layers", layers: {...} })):
+ *   "buildings" (edificios 3D + huellas), "transport" (tren/subte),
+ *   "parks" (parques, plazas, arbolado), "streets" (calles jerarquicas),
+ *   "labels" (barrios, localidades, calles, agua).
+ * Ejemplo desde Godot: panel.eval_js("window.setMapLayer('buildings', false);")
+ * ------------------------------------------------------------------------- */
+const VECTOR_TILEJSON_URL = "https://tiles.openfreemap.org/planet";
+const VECTOR_GLYPHS_URL = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
+const ATTRIBUTION_VECTOR = '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> · Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
+const ATTRIBUTION_RASTER = '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
+const OM = "openmaptiles";
+const GEO_POLY = ["Polygon", "MultiPolygon"];
+const GEO_LINE = ["LineString", "MultiLineString"];
+const GEO_POINT = ["Point", "MultiPoint"];
+const VECTOR_LOAD_TIMEOUT_MS = 9000;
+
+function geomFilter(types) {
+  return ["match", ["geometry-type"], types, true, false];
+}
+function lineClassFilter(classes) {
+  return ["all", geomFilter(GEO_LINE), ["match", ["get", "class"], classes, true, false]];
+}
+function pointClassFilter(classes) {
+  return ["all", geomFilter(GEO_POINT), ["match", ["get", "class"], classes, true, false]];
+}
+function placeName() {
+  return ["coalesce", ["get", "name:es"], ["get", "name"]];
+}
+
+function buildVectorStyle() {
+  const width = (stops) => {
+    const out = ["interpolate", ["exponential", 1.35], ["zoom"]];
+    for (const [z, w] of stops) { out.push(z, w); }
+    return out;
+  };
+  const fs = (stops) => {
+    const out = ["interpolate", ["linear"], ["zoom"]];
+    for (const [z, s] of stops) { out.push(z, s); }
+    return out;
+  };
+  const haloDark = "#0C0A0E";
+  return {
+    version: 8,
+    name: "CABA Plum Obsidian",
+    glyphs: VECTOR_GLYPHS_URL,
+    sources: {
+      openmaptiles: {
+        type: "vector",
+        url: VECTOR_TILEJSON_URL,
+        attribution: ATTRIBUTION_VECTOR
+      }
+    },
+    layers: [
+      // --- Base obsidian ---
+      { id: "background", type: "background", paint: { "background-color": "#0C0A0E" } },
+      { id: "landuse-residential", type: "fill", source: OM, "source-layer": "landuse",
+        filter: ["all", geomFilter(GEO_POLY), ["==", ["get", "class"], "residential"]],
+        paint: { "fill-color": "#131017", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.35, 13, 0.8] } },
+      { id: "landuse-urban", type: "fill", source: OM, "source-layer": "landuse",
+        filter: ["all", geomFilter(GEO_POLY), ["match", ["get", "class"], ["commercial", "industrial", "retail", "construction", "railway", "hospital", "school", "university", "cemetery", "stadium"], true, false]],
+        paint: { "fill-color": "#1A1620", "fill-opacity": 0.65 } },
+
+      // --- Parques y plazas ---
+      { id: "parks-wood", type: "fill", source: OM, "source-layer": "landcover",
+        filter: ["all", geomFilter(GEO_POLY), ["match", ["get", "class"], ["wood", "forest"], true, false]],
+        paint: { "fill-color": "#112018", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.25, 12, 0.85], "fill-antialias": false } },
+      { id: "parks-grass", type: "fill", source: OM, "source-layer": "landcover",
+        filter: ["all", geomFilter(GEO_POLY), ["match", ["get", "class"], ["grass", "farmland"], true, false]],
+        paint: { "fill-color": "#15241D", "fill-opacity": 0.55, "fill-antialias": false } },
+      { id: "parks-fill", type: "fill", source: OM, "source-layer": "park",
+        filter: geomFilter(GEO_POLY),
+        paint: { "fill-color": "#192B22", "fill-opacity": 0.9, "fill-outline-color": "#2C4A3A" } },
+      { id: "parks-outline", type: "line", source: OM, "source-layer": "park",
+        filter: geomFilter(GEO_POLY),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#32553F", "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.4, 14, 1.1], "line-opacity": 0.7 } },
+
+      // --- Agua ---
+      { id: "water", type: "fill", source: OM, "source-layer": "water",
+        filter: ["!", ["has", "brunnel"]],
+        paint: { "fill-color": "#0F1A2B" } },
+      { id: "waterway", type: "line", source: OM, "source-layer": "waterway",
+        filter: geomFilter(GEO_LINE),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#1E3048", "line-width": width([[10, 0.4], [15, 1.3], [19, 3.2]]), "line-opacity": 0.8 } },
+
+      // --- Edificios (huellas + extrusion 3D) ---
+      { id: "building-foot", type: "fill", source: OM, "source-layer": "building", minzoom: 13,
+        filter: geomFilter(GEO_POLY),
+        paint: { "fill-color": "#1D1923", "fill-opacity": 0.9, "fill-outline-color": "#2C2633" } },
+      { id: "building-3d", type: "fill-extrusion", source: OM, "source-layer": "building", minzoom: 13.5,
+        filter: ["!", ["has", "hide_3d"]],
+        paint: {
+          "fill-extrusion-base": ["to-number", ["get", "render_min_height"], 0],
+          "fill-extrusion-height": ["to-number", ["get", "render_height"], 8],
+          "fill-extrusion-color": ["interpolate", ["linear"], ["to-number", ["get", "render_height"], 6],
+            0, "#241E2B", 10, "#2E2636", 30, "#413246", 80, "#5E3B4C", 160, "#7D3F51"],
+          "fill-extrusion-opacity": 0.84,
+          "fill-extrusion-vertical-gradient": true
+        } },
+
+      // --- Calles con jerarquia ---
+      { id: "streets-path", type: "line", source: OM, "source-layer": "transportation", minzoom: 13,
+        filter: lineClassFilter(["path"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#2E2935", "line-width": width([[13, 0.3], [16, 1.0], [20, 4.0]]), "line-dasharray": [1.5, 1.5], "line-opacity": 0.8 } },
+      { id: "streets-minor", type: "line", source: OM, "source-layer": "transportation", minzoom: 9,
+        filter: lineClassFilter(["minor", "service", "track"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#2A2530", "line-width": width([[9, 0.25], [12, 0.9], [15, 3.5], [18, 11], [20, 22]]), "line-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.55, 12, 0.95] } },
+      { id: "streets-secondary", type: "line", source: OM, "source-layer": "transportation", minzoom: 8,
+        filter: lineClassFilter(["secondary", "tertiary"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#3B3343", "line-width": width([[8, 0.25], [11, 0.75], [14, 2.8], [17, 8.5], [20, 20]]) } },
+      { id: "streets-primary-casing", type: "line", source: OM, "source-layer": "transportation", minzoom: 8,
+        filter: lineClassFilter(["primary", "trunk"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#120F17", "line-width": width([[8, 1.1], [11, 1.9], [14, 5.4], [17, 12.8], [20, 28]]) } },
+      { id: "streets-primary", type: "line", source: OM, "source-layer": "transportation", minzoom: 8,
+        filter: lineClassFilter(["primary", "trunk"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#634E60", "line-width": width([[8, 0.5], [11, 1.05], [14, 3.8], [17, 9.8], [20, 24]]) } },
+      { id: "streets-motorway-casing", type: "line", source: OM, "source-layer": "transportation", minzoom: 6,
+        filter: lineClassFilter(["motorway"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#1F0E14", "line-width": width([[6, 1.0], [9, 1.8], [12, 4.4], [15, 10.8], [18, 24], [20, 40]]) } },
+      { id: "streets-motorway", type: "line", source: OM, "source-layer": "transportation", minzoom: 6,
+        filter: lineClassFilter(["motorway"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#C22B40", "line-width": width([[6, 0.45], [9, 1.0], [12, 2.8], [15, 7.8], [18, 19], [20, 33]]) } },
+
+      // --- Transporte (tren / subte) ---
+      { id: "transport-rail", type: "line", source: OM, "source-layer": "transportation", minzoom: 9,
+        filter: lineClassFilter(["rail"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#7A6C8A", "line-width": width([[9, 0.5], [13, 1.3], [17, 3.6]]), "line-dasharray": [4, 2], "line-opacity": 0.85 } },
+      { id: "transport-transit", type: "line", source: OM, "source-layer": "transportation", minzoom: 9,
+        filter: lineClassFilter(["transit"]),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#E04258", "line-width": width([[9, 0.55], [13, 1.5], [17, 4.2]]), "line-dasharray": [2, 1.6], "line-opacity": 0.85 } },
+
+      // --- Limite administrativo (sutil, siempre visible) ---
+      { id: "boundary", type: "line", source: OM, "source-layer": "boundary", minzoom: 5,
+        filter: ["==", ["get", "admin_level"], 4],
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#4A3F55", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 12, 1.4, 18, 3], "line-dasharray": [3, 2], "line-opacity": 0.55 } },
+
+      // --- Etiquetas: localidades y barrios ---
+      { id: "place-city", type: "symbol", source: OM, "source-layer": "place", minzoom: 4, maxzoom: 15,
+        filter: pointClassFilter(["city"]),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Bold"],
+          "text-size": fs([[4, 11], [8, 14], [12, 17]]),
+          "text-letter-spacing": 0.02, "text-max-width": 8
+        },
+        paint: { "text-color": "#F5F0F8", "text-halo-color": haloDark, "text-halo-width": 1.6, "text-halo-blur": 0.4 } },
+      { id: "place-town", type: "symbol", source: OM, "source-layer": "place", minzoom: 7, maxzoom: 15,
+        filter: pointClassFilter(["town"]),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[7, 10], [11, 12.5], [15, 15]]), "text-max-width": 8
+        },
+        paint: { "text-color": "#DCD3E4", "text-halo-color": haloDark, "text-halo-width": 1.4, "text-halo-blur": 0.3 } },
+      { id: "place-village", type: "symbol", source: OM, "source-layer": "place", minzoom: 9, maxzoom: 16,
+        filter: pointClassFilter(["village", "hamlet", "isolated_dwelling"]),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[9, 9.5], [13, 12]]), "text-max-width": 7
+        },
+        paint: { "text-color": "#BFB5CA", "text-halo-color": haloDark, "text-halo-width": 1.3 } },
+      { id: "place-suburb", type: "symbol", source: OM, "source-layer": "place", minzoom: 11, maxzoom: 15.5,
+        filter: pointClassFilter(["suburb"]),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[11, 9.5], [14, 12], [17, 13.5]]),
+          "text-transform": "uppercase", "text-letter-spacing": 0.1, "text-max-width": 8
+        },
+        paint: { "text-color": "#B7ABC6", "text-halo-color": haloDark, "text-halo-width": 1.4, "text-halo-blur": 0.3 } },
+      { id: "place-neighbourhood", type: "symbol", source: OM, "source-layer": "place", minzoom: 12.5, maxzoom: 17,
+        filter: pointClassFilter(["neighbourhood", "quarter"]),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[12.5, 9.5], [16, 11.5]]),
+          "text-transform": "uppercase", "text-letter-spacing": 0.06, "text-max-width": 8
+        },
+        paint: { "text-color": "#9C90AC", "text-halo-color": haloDark, "text-halo-width": 1.3 } },
+
+      // --- Etiquetas: calles ---
+      { id: "street-labels", type: "symbol", source: OM, "source-layer": "transportation_name", minzoom: 12,
+        filter: ["all", geomFilter(GEO_LINE), ["!=", ["get", "class"], "motorway"]],
+        layout: {
+          "symbol-placement": "line", "symbol-spacing": 320,
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[12, 8.5], [15, 10.5], [19, 13]]),
+          "text-max-angle": 30, "text-pitch-alignment": "viewport", "text-rotation-alignment": "map", "text-padding": 2
+        },
+        paint: { "text-color": "#A99DB8", "text-halo-color": haloDark, "text-halo-width": 1.5, "text-halo-blur": 0.2, "text-opacity": 0.95 } },
+      { id: "street-labels-motorway", type: "symbol", source: OM, "source-layer": "transportation_name", minzoom: 11,
+        filter: ["all", geomFilter(GEO_LINE), ["==", ["get", "class"], "motorway"]],
+        layout: {
+          "symbol-placement": "line", "symbol-spacing": 400,
+          "text-field": placeName(), "text-font": ["Noto Sans Bold"],
+          "text-size": fs([[11, 9.5], [15, 11.5], [19, 13.5]]),
+          "text-max-angle": 30, "text-pitch-alignment": "viewport", "text-rotation-alignment": "map", "text-padding": 2
+        },
+        paint: { "text-color": "#F0C2CA", "text-halo-color": haloDark, "text-halo-width": 1.6, "text-opacity": 0.95 } },
+
+      // --- Etiquetas: agua ---
+      { id: "water-label-line", type: "symbol", source: OM, "source-layer": "water_name", minzoom: 9,
+        filter: geomFilter(GEO_LINE),
+        layout: {
+          "symbol-placement": "line", "symbol-spacing": 600,
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[9, 10], [14, 12.5]]), "text-rotation-alignment": "map"
+        },
+        paint: { "text-color": "#6E80A6", "text-halo-color": haloDark, "text-halo-width": 1.2 } },
+      { id: "water-label-point", type: "symbol", source: OM, "source-layer": "water_name", minzoom: 9,
+        filter: geomFilter(GEO_POINT),
+        layout: {
+          "text-field": placeName(), "text-font": ["Noto Sans Regular"],
+          "text-size": fs([[9, 10], [14, 12.5]]), "text-letter-spacing": 0.12, "text-max-width": 8
+        },
+        paint: { "text-color": "#6E80A6", "text-halo-color": haloDark, "text-halo-width": 1.2 } }
+    ]
+  };
+}
+
+// Fallback sin clave: raster OSM oscurecido con paint (si el vector tarda o falla).
+const RASTER_FALLBACK_STYLE = {
+  version: 8,
+  name: "CABA Fallback Raster",
+  sources: {
+    osm: {
+      type: "raster",
+      tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: ATTRIBUTION_RASTER
+    }
+  },
+  layers: [
+    { id: "background", type: "background", paint: { "background-color": "#0C0A0E" } },
+    {
+      id: "raster-fallback", type: "raster", source: "osm",
+      paint: {
+        "raster-saturation": -0.72,
+        "raster-contrast": 0.06,
+        "raster-brightness-min": 0.02,
+        "raster-brightness-max": 0.46,
+        "raster-fade-duration": 180
+      }
+    }
+  ]
+};
+
+// Grupos de capas activables. "street-labels*" requiere calles Y etiquetas.
+const LAYER_GROUPS = {
+  buildings: ["building-foot", "building-3d"],
+  parks: ["parks-wood", "parks-grass", "parks-fill", "parks-outline"],
+  streets: ["streets-path", "streets-minor", "streets-secondary", "streets-primary-casing", "streets-primary", "streets-motorway-casing", "streets-motorway", "street-labels", "street-labels-motorway"],
+  transport: ["transport-rail", "transport-transit"],
+  labels: ["place-city", "place-town", "place-village", "place-suburb", "place-neighbourhood", "street-labels", "street-labels-motorway", "water-label-line", "water-label-point"]
+};
+
+function layerShouldShow(id) {
+  for (const g of Object.keys(LAYER_GROUPS)) {
+    if (LAYER_GROUPS[g].indexOf(id) !== -1 && !state.layerGroups[g]) return false;
+  }
+  return true;
+}
+function applyLayerVisibility() {
+  const map = state.map;
+  if (!map || typeof map.getLayer !== "function" || typeof map.setLayoutProperty !== "function") return;
+  for (const g of Object.keys(LAYER_GROUPS)) {
+    for (const id of LAYER_GROUPS[g]) {
+      let layer = null;
+      try { layer = map.getLayer(id); } catch (e) { layer = null; }
+      if (!layer) continue;
+      try {
+        map.setLayoutProperty(id, "visibility", layerShouldShow(id) ? "visible" : "none");
+      } catch (e) {}
+    }
+  }
+}
+
+function post(type, payload) {
+  try {
+    if (window.SpatialBridge && window.SpatialBridge.postEvent) {
+      window.SpatialBridge.postEvent(JSON.stringify(Object.assign({ type }, payload || {})));
+    }
+  } catch (e) {}
+}
+function selectedFeature(k) {
+  const f = DATA.geo.features.find(x => x.properties.key === k);
+  return f ? { type: "FeatureCollection", features: [f] } : { type: "FeatureCollection", features: [] };
+}
+window.setSelectedBarrio = function(key, opts) {
+  if (!key) return;
+  key = String(key).toLowerCase();
+  if (!DATA.bars[key]) return;
+  const changed = state.selected !== key;
+  state.selected = key;
+  if (!state.loaded) { state.pendingSelected = key; return; }
+  applySelection(opts || { fly: changed && !opts?.fromMap });
+};
+function applySelection(opts) {
+  const k = state.selected;
+  const b = DATA.bars[k];
+  if (!b) return;
+  document.getElementById("selChip").textContent = `${b.n} · ${b.sn}/100`;
+  document.getElementById("infoName").textContent = b.n;
+  document.getElementById("infoLine1").textContent = `Alquiler ${b.alq}  ·  ${b.cnt} locales  ·  Alt: ${b.alt_short} (${b.alt_score})`;
+  document.getElementById("infoLine2").textContent = "Micro-polos: " + b.polos;
+  if (state.layersReady && state.map) {
+    try {
+      const src = state.map.getSource("selected");
+      if (src) src.setData(selectedFeature(k));
+    } catch (e) {}
+  }
+  if (opts && opts.fly && state.layersReady && state.map) {
+    const f = DATA.geo.features.find(x => x.properties.key === k);
+    if (f) {
+      state.map.flyTo({ center: [f.properties.centroid_lon, f.properties.centroid_lat], zoom: Math.max(state.map.getZoom(), 12.1), pitch: 38, duration: 1200 });
+    }
+  }
+}
+function renderModes() {
+  const pills = document.getElementById("pills");
+  pills.innerHTML = "";
+  for (const mid of Object.keys(DATA.modes)) {
+    const b = document.createElement("button");
+    b.className = "pill" + (mid === state.mode ? " active" : "");
+    b.textContent = DATA.modes[mid].title;
+    b.onclick = () => {
+      state.mode = mid;
+      renderModes();
+      if (state.layersReady && state.map) {
+        try {
+          if (state.map.getLayer("barrios-fill")) {
+            state.map.setPaintProperty("barrios-fill", "fill-color", ["get", DATA.modes[mid].prop]);
+          }
+        } catch (e) {}
+      }
+      renderLegend();
+    };
+    pills.appendChild(b);
+  }
+}
+function renderLegend() {
+  const el = document.getElementById("legend");
+  el.innerHTML = DATA.modes[state.mode].legend.map(([c, l]) => `<span class="li"><i class="sw" style="background:${c}"></i>${l}</span>`).join("");
+}
+
+// --- API de capas (para Godot via eval_js o postMessage) ---
+window.setMapLayer = function(id, visible) {
+  if (!Object.prototype.hasOwnProperty.call(state.layerGroups, id)) return false;
+  state.layerGroups[id] = !!visible;
+  applyLayerVisibility();
+  post("layers_changed", { layers: window.getMapLayers() });
+  return true;
+};
+window.toggleMapLayer = function(id) {
+  if (!Object.prototype.hasOwnProperty.call(state.layerGroups, id)) return false;
+  return window.setMapLayer(id, !state.layerGroups[id]);
+};
+window.setMapLayers = function(obj) {
+  if (!obj || typeof obj !== "object") return window.getMapLayers();
+  for (const id of Object.keys(state.layerGroups)) {
+    if (Object.prototype.hasOwnProperty.call(obj, id)) state.layerGroups[id] = !!obj[id];
+  }
+  applyLayerVisibility();
+  post("layers_changed", { layers: window.getMapLayers() });
+  return window.getMapLayers();
+};
+window.getMapLayers = function() {
+  return Object.assign({}, state.layerGroups);
+};
+window.spatialMapHandleGesture = function(g) {
+  const m = state.map || (window.spatialMap && window.spatialMap._map);
+  if (!m || !g || typeof g !== "object") return false;
+  if (g.reset_pitch) {
+    m.easeTo({ pitch: 0, bearing: -8, duration: 220 });
+    return true;
+  }
+  if (typeof g.zoom === "number" && g.zoom !== 0) {
+    const nextZ = Math.max(9.5, Math.min(18.5, m.getZoom() + g.zoom));
+    m.easeTo({ zoom: nextZ, duration: 0 });
+  }
+  if (typeof g.pitch === "number" && g.pitch !== 0) {
+    let nextP = Math.max(0, Math.min(65, m.getPitch() + g.pitch));
+    if (nextP < 4.0) nextP = 0;
+    m.easeTo({ pitch: nextP, duration: 0 });
+  }
+  if (typeof g.bearing === "number" && g.bearing !== 0) {
+    m.easeTo({ bearing: m.getBearing() + g.bearing, duration: 0 });
+  }
+  if (g.pan && (g.pan.x || g.pan.y)) {
+    m.panBy([g.pan.x || 0, g.pan.y || 0], { duration: 0, animate: false });
+  }
+  return true;
+};
+window.addEventListener("message", function(ev) {
+  let msg = ev && ev.data;
+  if (typeof msg === "string") {
+    try { msg = JSON.parse(msg); } catch (e) { return; }
+  }
+  if (!msg || typeof msg !== "object") return;
+  const t = String(msg.type || msg.action || "").toLowerCase();
+  if (t === "set_layers" || t === "layers") {
+    window.setMapLayers(msg.layers || msg);
+  } else if (t === "set_layer" || t === "toggle_layer" || t === "layer_toggle") {
+    const id = msg.id || msg.layer || msg.layer_id;
+    if (!id) return;
+    if (typeof msg.visible === "boolean") window.setMapLayer(id, msg.visible);
+    else window.toggleMapLayer(id);
+  }
+});
+
+function addLocalMarkers(map) {
+  for (const loc of DATA.locales) {
+    const el = document.createElement("div");
+    el.className = "loc-dot" + (loc.id === "cdp-3756" ? " hot" : "");
+    el.title = `${loc.shortName} · ${loc.address}`;
+    const wrap = document.createElement("div");
+    wrap.appendChild(el);
+    if (loc.id === "cdp-3756") {
+      const lbl = document.createElement("div");
+      lbl.className = "loc-label";
+      lbl.textContent = "CdP 3756 · $1.9M";
+      wrap.appendChild(lbl);
+    }
+    const popup = new maplibregl.Popup({ offset: 14, closeButton: false }).setHTML(
+      `<b>${loc.shortName}</b><br/>${loc.address}${loc.barrio ? " · " + loc.barrio : ""}<br/>` +
+      (loc.total ? `<b style="color:#86efac">$${(loc.total/1e6).toFixed(1)}M/mes</b> · ${loc.m2Label}<br/>` : "") +
+      (loc.url ? `<a href="${loc.url}" target="_self" rel="noopener">Abrir aviso original →</a>` : "")
+    );
+    new maplibregl.Marker({ element: wrap, anchor: "center" }).setLngLat(loc.coords).setPopup(popup).addTo(map);
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); post("local_selected", { local_id: loc.id }); });
+  }
+}
+
+function clearWatchdog() {
+  if (state.watchdog) {
+    try { clearTimeout(state.watchdog); } catch (e) {}
+    state.watchdog = null;
+  }
+}
+
+function applyRasterFallback(reason) {
+  const map = state.map;
+  if (!map || state.fallbackApplied) return;
+  state.fallbackApplied = true;
+  state.styleKind = "raster";
+  clearWatchdog();
+  try {
+    map.setStyle(RASTER_FALLBACK_STYLE, { diff: false });
+  } catch (e) {
+    try { map.setStyle(RASTER_FALLBACK_STYLE); } catch (e2) {}
+  }
+  try { post("style_fallback", { mode: "raster", reason: reason || "" }); } catch (e) {}
+}
+
+// (Re)agrega las capas propias (barrios por score, seleccion, pines) tras cada
+// carga de estilo, tanto en el estilo vectorial como en el fallback raster.
+function ensureCustomLayers() {
+  const map = state.map;
+  if (!map) return;
+  try {
+    if (!map.getSource("barrios")) map.addSource("barrios", { type: "geojson", data: DATA.geo, promoteId: "key" });
+    if (!map.getSource("selected")) map.addSource("selected", { type: "geojson", data: selectedFeature(state.selected) });
+    const style = map.getStyle();
+    const layers = (style && style.layers) || [];
+    let beforeId;
+    for (const l of layers) { if (l.type === "symbol") { beforeId = l.id; break; } }
+    if (!map.getLayer("barrios-fill")) map.addLayer({
+      id: "barrios-fill", type: "fill", source: "barrios",
+      paint: { "fill-color": ["get", DATA.modes[state.mode].prop], "fill-opacity": 0.56, "fill-outline-color": "#0b1220" }
+    }, beforeId);
+    if (!map.getLayer("barrios-line")) map.addLayer({
+      id: "barrios-line", type: "line", source: "barrios",
+      paint: { "line-color": "#e2e8f0", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.6, 12, 1.2, 15, 2.2], "line-opacity": 0.65 }
+    }, beforeId);
+    if (!map.getLayer("selected-fill")) map.addLayer({
+      id: "selected-fill", type: "fill", source: "selected",
+      paint: { "fill-color": "#ffffff", "fill-opacity": 0.12 }
+    }, beforeId);
+    if (!map.getLayer("selected-line")) map.addLayer({
+      id: "selected-line", type: "line", source: "selected",
+      paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.0, 14, 3.8], "line-opacity": 0.95 }
+    }, beforeId);
+
+    if (!state.barrioEventsBound) {
+      state.barrioEventsBound = true;
+      map.on("mouseenter", "barrios-fill", () => { map.getCanvas().style.cursor = "pointer"; });
+      map.on("mouseleave", "barrios-fill", () => { map.getCanvas().style.cursor = ""; });
+      map.on("click", "barrios-fill", (e) => {
+        const f = e.features && e.features[0];
+        if (!f) return;
+        const k = f.properties.key;
+        window.setSelectedBarrio(k, { fly: false, fromMap: true });
+        post("barrio_selected", { key: k });
+      });
+    }
+    if (!state.markersAdded) {
+      state.markersAdded = true;
+      addLocalMarkers(map);
+    }
+    state.layersReady = true;
+    state.loaded = true;
+    const k = state.pendingSelected || state.selected;
+    state.selected = k;
+    applySelection({ fly: false });
+    renderModes();
+    renderLegend();
+    applyLayerVisibility();
+    if (!state.webReadyPosted) {
+      state.webReadyPosted = true;
+      post("web_ready", { fallback: state.fallbackApplied, style: state.styleKind });
+    }
+  } catch (e) {
+    // Reintento corto: el estilo puede estar en transicion.
+    state.layersReady = false;
+    setTimeout(ensureCustomLayers, 350);
+  }
+}
+
+function initMap() {
+  const map = new maplibregl.Map({
+    container: "map",
+    style: buildVectorStyle(),
+    center: [-58.4584, -34.5940],
+    zoom: 11.2,
+    pitch: 22,
+    bearing: -8,
+    antialias: true,
+    attributionControl: { compact: true }
+  });
+  state.map = map;
+  window.spatialMap = { _map: map };
+  state.styleKind = "vector";
+
+  map.on("style.load", () => {
+    state.layersReady = false;
+    ensureCustomLayers();
+  });
+  map.on("load", () => {
+    ensureCustomLayers();
+  });
+  map.on("sourcedata", (e) => {
+    if (state.styleKind !== "vector" || state.fallbackApplied) return;
+    if (e && e.sourceId === "openmaptiles" && e.tile) {
+      if (!state.vectorTileSeen) {
+        state.vectorTileSeen = true;
+        clearWatchdog();
+      }
+    }
+  });
+  map.on("error", (e) => {
+    if (state.styleKind !== "vector" || state.fallbackApplied || state.vectorTileSeen) return;
+    const src = e && e.sourceId ? String(e.sourceId) : "";
+    const msg = e && e.error ? String(e.error.message || e.error) : "";
+    const url = e && e.url ? String(e.url) : "";
+    if (src === "openmaptiles" || /tiles\.openfreemap\.org\/planet/i.test(url) || /tiles\.openfreemap\.org\/planet/i.test(msg)) {
+      state.vectorErrors += 1;
+      if (state.vectorErrors >= 3) applyRasterFallback("tile-errors");
+    }
+  });
+  state.watchdog = setTimeout(() => {
+    if (state.styleKind === "vector" && !state.fallbackApplied && !state.vectorTileSeen) {
+      applyRasterFallback("timeout");
+    }
+  }, VECTOR_LOAD_TIMEOUT_MS);
+}
+
+renderModes();
+renderLegend();
+applySelection({ fly: false });
+try { initMap(); } catch (e) {
+  document.body.innerHTML = '<div style="padding:24px;font-family:sans-serif">No se pudo cargar MapLibre GL JS: ' + e + '</div>';
+}
+</script>
+</body>
+</html>
